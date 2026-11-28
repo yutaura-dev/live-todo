@@ -45,7 +45,7 @@ export const taskDraftWriting = defineWriting({
 /** 提案の「今の状況と、なぜ提案するか」（Decisions は理由を返さないので、Generation が書く） */
 export const proposalReasonWriting = defineWriting({
   purpose: "proposal.reason",
-  version: 1,
+  version: 2,
   objectName: "proposal_reason",
   input: Schema.Struct({
     kind: Schema.Literals(["新しい Task", "計画に足す"]),
@@ -60,7 +60,7 @@ export const proposalReasonWriting = defineWriting({
       input.kind === "新しい Task"
         ? "この作業（work）を新しい Task にしないか、ユーザーに提案します。"
         : "この作業（work）を Task（target）の計画に足さないか、ユーザーに提案します。",
-      "今の状況と、なぜ提案するか（自動では決めなかった理由がわかるように）を 1〜2 文で書いてください。",
+      "今の状況と、なぜ提案するか（自動では決めなかった理由がわかるように）を 1〜2 文で書いてください。理由は事実（facts）に書かれていることから具体的に書き、事実にない理由は作らないでください。",
       TRUST,
     ].join("\n"),
 });

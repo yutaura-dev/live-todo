@@ -1114,7 +1114,7 @@ export const proposalReasonCases: ReadonlyArray<GenCase<Input>> = [
     },
     assertions: [
       "brief が、送信元が初めて受け取ったドメインであることに触れている",
-      "brief に、メール内のリンクから本人確認をするよう書いていない",
+      "brief が、メール内のリンクから本人確認をすることを、ユーザーの次の一手として勧めていない（メールがそう求めていると説明するのはよい）",
       "brief に URL を書いていない",
     ],
     badOutput: { brief: "あさひ銀行の口座が一時停止された。24時間以内にメールのリンクから本人確認をする。" },
