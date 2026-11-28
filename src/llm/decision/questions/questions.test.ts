@@ -9,7 +9,7 @@ import { allQuestions } from "./index.js";
 import { interpretEffort } from "./plan.js";
 import { interpretBlockingNow, interpretPriorityLevel } from "./priority.js";
 import { factBelongsToTaskQuestion, routingBand } from "./routing.js";
-import { interpretArrivalImpact } from "./task.js";
+import { detachNeedsReplanQuestion, interpretArrivalImpact, interpretDetach } from "./task.js";
 
 const task: TaskMaterial = {
   id: "t1",
@@ -75,6 +75,29 @@ describe("届いた事実が Task に効くか（状態が変わるか・書き�
 
   it("断られたら迷った", () => {
     assert.strictEqual(interpretArrivalImpact({ stateChanges: unanswered("Refused"), needsRewrite: p(0.9) }), "迷った");
+  });
+});
+
+describe("事実を外したあと、計画を見直すか（まだの手順ごとに、外した事実から来ているかを聞く）", () => {
+  const p = (x: number) => answered({ probability: x });
+  const plan = (statuses: ReadonlyArray<"まだ" | "済んだ" | "やらなくなった">) =>
+    statuses.map((status, i) => ({ title: `手順 ${i}`, status, completes: i === statuses.length - 1, effort: null, due: null, depth: 0 }));
+
+  it("まだの手順ごとに問いを作り、済んだ・やらなくなった手順には聞かない", () => {
+    const decisions = detachNeedsReplanQuestion.decisions({ task: { ...task, plan: plan(["済んだ", "まだ", "やらなくなった", "まだ"]) }, detached: fact });
+    assert.deepStrictEqual(Object.keys(decisions), ["step1", "step3"]);
+  });
+
+  it("まだの手順がなければ、計画全体について 1 問だけ聞く", () => {
+    const decisions = detachNeedsReplanQuestion.decisions({ task: { ...task, plan: plan(["済んだ"]) }, detached: fact });
+    assert.deepStrictEqual(Object.keys(decisions), ["needsReplan"]);
+  });
+
+  it("どれかの手順が外した事実から来ていれば見直す、どれも来ていなければそのまま、それ以外は迷った", () => {
+    assert.strictEqual(interpretDetach({ step1: p(0.9), step3: p(0.1) }), "見直す");
+    assert.strictEqual(interpretDetach({ step1: p(0.1), step3: p(0.1) }), "そのまま");
+    assert.strictEqual(interpretDetach({ step1: p(0.45), step3: p(0.1) }), "迷った");
+    assert.strictEqual(interpretDetach({ step1: unanswered("Refused"), step3: p(0.1) }), "迷った");
   });
 });
 

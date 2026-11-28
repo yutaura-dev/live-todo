@@ -32,7 +32,7 @@ describe("残りの問いの答えを、アプリの振る舞いにする", () =
   });
 
   it("事実を外したあと計画を見直すかは、高いと見直し、低いとそのまま、間は迷った", () => {
-    assert.deepStrictEqual([0.9, 0.45, 0.1].map((p) => detachOutcome({ needsReplan: answered({ probability: p }) })), ["計画を見直す", "迷った", "計画はそのまま"]);
+    assert.deepStrictEqual([0.9, 0.45, 0.1].map((p) => detachOutcome({ step0: answered({ probability: p }) })), ["計画を見直す", "迷った", "計画はそのまま"]);
   });
 
   it("他の人を止めているかは、高いと止めている、低いと止めていない、間は迷った", () => {

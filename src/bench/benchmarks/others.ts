@@ -2,8 +2,7 @@ import type { DecisionAnswers } from "../../llm/decision/decisions.js";
 import { optionAspectAnswer, optionAspectsQuestion, interpretOptionAspects, interpretRecommendation, recommendationQuestion } from "../../llm/decision/questions/decision-point.js";
 import { interpretEffort, itemEffortQuestion } from "../../llm/decision/questions/plan.js";
 import { blockingNowQuestion, interpretBlockingNow, interpretPriorityLevel, priorityLevelQuestion } from "../../llm/decision/questions/priority.js";
-import { arrivalImpactQuestion, blocksOthersBand, blocksOthersQuestion, detachNeedsReplanQuestion, detachNeedsReplanThresholds, interpretArrivalImpact } from "../../llm/decision/questions/task.js";
-import { bandOfAnswer } from "../../llm/shared/band.js";
+import { arrivalImpactQuestion, blocksOthersBand, blocksOthersQuestion, detachNeedsReplanQuestion, interpretArrivalImpact, interpretDetach } from "../../llm/decision/questions/task.js";
 import type { Aspect } from "../../llm/shared/vocabulary.js";
 import { type AnyBenchmark, eraseBenchmark } from "../any-benchmark.js";
 import { defineBenchmark } from "../dataset.js";
@@ -27,8 +26,8 @@ export function arrivalImpactOutcome(answers: DecisionAnswers<ReturnType<typeof 
 }
 
 export function detachOutcome(answers: DecisionAnswers<ReturnType<typeof detachNeedsReplanQuestion.decisions>>): string {
-  const band = bandOfAnswer(answers.needsReplan, detachNeedsReplanThresholds);
-  return band === "高い" ? "計画を見直す" : band === "低い" ? "計画はそのまま" : "迷った";
+  const result = interpretDetach(answers);
+  return result === "見直す" ? "計画を見直す" : result === "そのまま" ? "計画はそのまま" : "迷った";
 }
 
 export function blocksOthersOutcome(answers: DecisionAnswers<ReturnType<typeof blocksOthersQuestion.decisions>>): string {
