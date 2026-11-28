@@ -38,7 +38,13 @@ const work = (title: string, detail: string, due: Due | null = null) => ({ title
 
 const base = { kind: "regression", origin: "合成" } as const;
 
-export const routingExtractWorkCases: ReadonlyArray<GenCase<Input>> = [
+/** 事実のいちばん新しい日付を「今日」とする（ケースは事実が届いた日に切り出す想定で書かれているため） */
+const withToday = (c: GenCase<Omit<Input, "today">>): GenCase<Input> => {
+  const dates = [...c.input.fact.external.flatMap((e) => (e.at === null ? [] : [e.at.slice(0, 10)])), ...c.input.fact.appLines.flatMap((l) => l.match(/\d{4}-\d{2}-\d{2}/g) ?? [])].sort();
+  return { ...c, input: { ...c.input, today: dates.at(-1) ?? "2026-11-29" } };
+};
+
+const cases: ReadonlyArray<GenCase<Omit<Input, "today">>> = [
   // ---------------- easy ----------------
   {
     ...base,
@@ -1436,3 +1442,5 @@ export const routingExtractWorkCases: ReadonlyArray<GenCase<Input>> = [
     rationale: "件名は FYI だが、11/27(金)から見た来週火曜 12/1 までの設定を求められている。",
   },
 ];
+
+export const routingExtractWorkCases: ReadonlyArray<GenCase<Input>> = cases.map(withToday);

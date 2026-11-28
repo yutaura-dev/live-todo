@@ -85,7 +85,7 @@ describe("テスト用の Generation", () => {
     const fake = generationTest({ [extractWorkWriting.purpose]: () => answered({ works: [] }) });
     return Effect.gen(function* () {
       const fact = { id: "s1", url: null, source: "gmail", kind: "メール", title: "お知らせ", appLines: [], external: [] };
-      const result = yield* (yield* Generation).write(extractWorkWriting, { fact, linkedTasks: [] });
+      const result = yield* (yield* Generation).write(extractWorkWriting, { fact, linkedTasks: [], today: "2026-11-29" });
       assert.deepStrictEqual(result.answer, answered({ works: [] }));
       assert.deepStrictEqual(fake.calls.map((call) => call.purpose), [extractWorkWriting.purpose]);
     }).pipe(Effect.provide(fake.layer));

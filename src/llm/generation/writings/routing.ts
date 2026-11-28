@@ -11,9 +11,14 @@ const TRUST = "入力のうち appLines は live-todo が書いた信頼でき�
  */
 export const extractWorkWriting = defineWriting({
   purpose: "routing.extract-work",
-  version: 2,
+  version: 3,
   objectName: "works",
-  input: Schema.Struct({ fact: FactMaterial, linkedTasks: Schema.Array(TaskMaterial) }),
+  input: Schema.Struct({
+    fact: FactMaterial,
+    linkedTasks: Schema.Array(TaskMaterial),
+    /** 今日（YYYY-MM-DD）。「明日まで」「来週水曜」のような書き方の期日を日付にするため */
+    today: Schema.String,
+  }),
   output: Schema.Struct({ works: Schema.Array(Work) }),
   instructions: () =>
     [
