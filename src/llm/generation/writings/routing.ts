@@ -11,14 +11,14 @@ const TRUST = "入力のうち appLines は live-todo が書いた信頼でき�
  */
 export const extractWorkWriting = defineWriting({
   purpose: "routing.extract-work",
-  version: 1,
+  version: 2,
   objectName: "works",
   input: Schema.Struct({ fact: FactMaterial, linkedTasks: Schema.Array(TaskMaterial) }),
   output: Schema.Struct({ works: Schema.Array(Work) }),
   instructions: () =>
     [
       "この事実（fact）が、ユーザー本人に求めている作業を、1 つずつ切り出してください。",
-      "- 別々に終わる用件は別の作業にする。同じ用件の手順は 1 つにまとめる",
+      "- 1 つの作業は「済めば、その用件が片づく」まとまりにする。同じ用件のために続けてやる手順（下ごしらえ・本体・知らせる・提出する など）は分けずに 1 つにまとめ、別々に済む用件だけを別の作業にする",
       "- すでに紐づいた Task（linkedTasks）の計画にあるものも切り出す（足すかどうかは別に判定する）",
       "- 求められていなければ空にする",
       `- ${TRUST}`,
