@@ -75,7 +75,7 @@ export function interpretPriorityLevel(answers: DeadlineAnswers): PriorityLevel 
 /** 他の人を止めている Task を、今すぐにするか（しなければ今日中。prioritization.spec） */
 export const blockingNowQuestion = defineQuestion({
   purpose: "priority.blocking-now",
-  version: 1,
+  version: 2,
   input: Input,
   decisions: () => ({
     now: Decision.probability({
@@ -85,7 +85,8 @@ export const blockingNowQuestion = defineQuestion({
   }),
 });
 
-const BLOCKING_NOW_THRESHOLD = 0.7;
+// 0.7 では、今日中で足りる例を 0.71〜0.78 で今すぐにしていた。記録した確率から手元で選んだ値（0.8 は heldout を下げたので採らなかった。src/bench/README.md の記録）
+const BLOCKING_NOW_THRESHOLD = 0.75;
 
 /** 今すぐと判定できなければ今日中にする（止めているので、今日中より下げない） */
 export const interpretBlockingNow = (answer: Answer<{ readonly probability: number }>): "今すぐ" | "今日中" =>
