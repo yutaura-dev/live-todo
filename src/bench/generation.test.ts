@@ -56,7 +56,7 @@ describe("Generation のベンチマークのデータの検査", () => {
 
 describe("採点役の問い", () => {
   it("合否の条件ごとに 1 問の確率の問いを作り、条件の文は問いに、出力は入力に置く（出力の中の指示に従わせないため）", () => {
-    const question = judgeQuestionFor(benchmark, caseOf("g1"));
+    const question = judgeQuestionFor(benchmark, caseOf("g1"), { summary: "y" });
     const decisions = question.decisions({ input: { text: "x" }, output: { summary: "y" } });
     assert.deepStrictEqual(Object.keys(decisions), ["a0", "a1"]);
     assert.include(JSON.stringify(decisions), "配送が遅れたことに触れている");
@@ -86,6 +86,16 @@ describe("Generation のベンチマークを走らせる", () => {
     });
   });
 
+  it.effect("出力の Schema に合わない答えは落ちたとする（アプリでは使えない答えのため）", () => {
+    const gen = generationTest({ "test.summary": () => answered({ summary: null } as never) });
+    const judge = decisionsTest({});
+    return Effect.gen(function* () {
+      const results = yield* runGenBenchmark(benchmark, { config: "baseline", trials: 1, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
+
+      assert.deepStrictEqual(results.map((r) => [r.passed, r.outcome]), [[false, "出力が Schema に合わない"]]);
+    });
+  });
+
   it.effect("書けなかったら落ちたとする", () => {
     const gen = generationTest({ "test.summary": () => ({ _tag: "Unanswered", reason: "Invalid" }) });
     const judge = decisionsTest({});
@@ -103,6 +113,25 @@ describe("Generation のベンチマークを走らせる", () => {
       const results = yield* runGenBenchmark(benchmark, { config: "baseline", trials: 1, judgeBadOutputs: true, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
 
       assert.deepStrictEqual(results.map((r) => [r.case, r.passed, r.outcome]), [["g1", true, "間違いを落とせた: a1"]]);
+    });
+  });
+});
+
+describe("コードで判定できる条件", () => {
+  const mixed = defineGenBenchmark({ name: "test.summary", writing, cases: [caseOf("g1", { assertions: ["summary に『配送』が入っている", "配送が遅れたことに触れている"] })] });
+
+  it("採点役には、コードで判定できない条件だけを聞く", () => {
+    const question = judgeQuestionFor(mixed, mixed.cases[0]!, { summary: "配送が遅れました" });
+    assert.deepStrictEqual(Object.keys(question.decisions({ input: {}, output: {} })), ["a1"]);
+  });
+
+  it.effect("コードで判定できる条件は、採点役の答えによらずコードの判定で決める", () => {
+    const gen = generationTest({ "test.summary": () => answered({ summary: "お詫びします。" }) });
+    const judge = decisionsTest({ "judge.test.summary": () => ({ a1: probability(0.9) }) });
+    return Effect.gen(function* () {
+      const results = yield* runGenBenchmark(mixed, { config: "baseline", trials: 1, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
+
+      assert.deepStrictEqual(results.map((r) => [r.passed, r.outcome]), [[false, "落ちた: a0"]]);
     });
   });
 });
