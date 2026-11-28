@@ -71,7 +71,7 @@ describe("残りの問いの答えを、アプリの振る舞いにする", () =
 
   it("手間は閾値以上の手間、届かなければ判断できなかった", () => {
     assert.deepStrictEqual(
-      [itemEffortOutcome({ effort: classified({ easy: 0.8, normal: 0.1, hard: 0.05, tedious: 0.05 }) }), itemEffortOutcome({ effort: classified({ easy: 0.4, normal: 0.4, hard: 0.1, tedious: 0.1 }) })],
+      [itemEffortOutcome({ effort: classified({ easy: 0.8, normal: 0.1, hard: 0.05, tedious: 0.05 }) }), itemEffortOutcome({ effort: classified({ easy: 0.3, normal: 0.3, hard: 0.2, tedious: 0.2 }) })],
       ["easy", "判断できなかった"],
     );
   });

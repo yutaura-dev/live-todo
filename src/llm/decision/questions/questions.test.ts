@@ -151,7 +151,7 @@ describe("Action Item の手間", () => {
   });
 
   it("決まらなければ判断できなかった（すぐ済むとは扱わない）", () => {
-    assert.strictEqual(interpretEffort(answered({ label: "easy", probabilities: { easy: 0.4, normal: 0.4, hard: 0.1, tedious: 0.1 } })), "判断できなかった");
+    assert.strictEqual(interpretEffort(answered({ label: "easy", probabilities: { easy: 0.3, normal: 0.3, hard: 0.2, tedious: 0.2 } })), "判断できなかった");
   });
 });
 
