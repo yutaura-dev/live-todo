@@ -20,13 +20,15 @@ const base: BenchCase<{ author: string; text: string }> = {
   variation: ["直接の質問"],
   distinctive: ["来週の打ち合わせ"],
   input: { author: "tanaka", text: "来週の打ち合わせ、火曜で大丈夫ですか？" },
-  expected: "高い",
-  acceptable: ["高い"],
+  expected: "返信する",
+  acceptable: ["返信する"],
   rationale: "本人あての質問で、返事がないと相手が予定を決められない",
 };
 
+const labels = { decisive: ["返信する", "返信しない"], deferred: "確かめる" } as const;
+
 const benchmark = (cases: ReadonlyArray<BenchCase<{ author: string; text: string }>>) =>
-  defineBenchmark({ name: "test", question, outcomeOf: () => "高い", cases });
+  defineBenchmark({ name: "test", question, labels, outcomeOf: () => "返信する", cases });
 
 describe("ベンチマークのデータの検査", () => {
   it("決まりを満たすデータには、問題がない", () => {
@@ -37,19 +39,23 @@ describe("ベンチマークのデータの検査", () => {
     assert.deepStrictEqual(checkBenchmark(benchmark([base, base])), ["reply-1: ID が重複している"]);
   });
 
-  it("正解が、許す区分に入っていなければ問題にする", () => {
-    assert.deepStrictEqual(checkBenchmark(benchmark([{ ...base, acceptable: ["低い"] }])), ["reply-1: 正解（高い）が許す区分に入っていない"]);
+  it("正解が、アプリの取る振る舞いのどれでもなければ問題にする", () => {
+    assert.deepStrictEqual(checkBenchmark(benchmark([{ ...base, expected: "あとで", acceptable: ["あとで"] }])), ["reply-1: 正解（あとで）がアプリの取る振る舞いにない"]);
   });
 
-  it("easy・medium で中間を許していれば問題にする（中間を許すのは、迷うのが正しい hard の例だけ）", () => {
-    assert.deepStrictEqual(checkBenchmark(benchmark([{ ...base, difficulty: "medium", acceptable: ["高い", "中間"] }])), [
-      "reply-1: medium では正解の区分だけを許す",
+  it("正解が、通ったとする振る舞いに入っていなければ問題にする", () => {
+    assert.deepStrictEqual(checkBenchmark(benchmark([{ ...base, acceptable: ["返信しない"] }])), ["reply-1: 正解（返信する）が通ったとする振る舞いに入っていない"]);
+  });
+
+  it("easy・medium で、ユーザーに確かめる振る舞いを許していれば問題にする（許すのは、迷うのが正しい hard の例だけ）", () => {
+    assert.deepStrictEqual(checkBenchmark(benchmark([{ ...base, difficulty: "medium", acceptable: ["返信する", "確かめる"] }])), [
+      "reply-1: medium では正解だけを許す",
     ]);
   });
 
-  it("hard で、正解と中間以外の区分を許していれば問題にする", () => {
-    assert.deepStrictEqual(checkBenchmark(benchmark([{ ...base, difficulty: "hard", acceptable: ["高い", "低い"] }])), [
-      "reply-1: hard で許せるのは正解の区分と中間だけ",
+  it("hard で、正解とユーザーに確かめる振る舞い以外を許していれば問題にする", () => {
+    assert.deepStrictEqual(checkBenchmark(benchmark([{ ...base, difficulty: "hard", acceptable: ["返信する", "返信しない"] }])), [
+      "reply-1: hard で許せるのは正解と、ユーザーに確かめる振る舞い（確かめる）だけ",
     ]);
   });
 
@@ -67,7 +73,7 @@ describe("ベンチマークのデータの検査", () => {
       ...question,
       decisions: () => ({ needsReply: Decision.probability({ instructions: "来週の打ち合わせのように、日程を聞かれたら返信が要る。" }) }),
     });
-    assert.deepStrictEqual(checkBenchmark(defineBenchmark({ name: "test", question: leaky, outcomeOf: () => "高い", cases: [base] })), [
+    assert.deepStrictEqual(checkBenchmark(defineBenchmark({ name: "test", question: leaky, labels, outcomeOf: () => "返信する", cases: [base] })), [
       "reply-1: ケースに固有の言葉「来週の打ち合わせ」が問いの文面に入っている",
     ]);
   });

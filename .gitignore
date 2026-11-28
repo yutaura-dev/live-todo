@@ -23,6 +23,9 @@ node_modules/
 /bench-costs.jsonl
 # ベンチマークで呼んだ結果のキャッシュ（src/bench/replay-cache.ts）
 /bench-cache.jsonl
+# ベンチマークの実データのケースと、走らせた結果（実データを含むのでコミットしない）
+/bench-data/
+/bench-results/
 /.mail-eval-work/
 /spike/*/data/
 

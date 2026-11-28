@@ -36,6 +36,7 @@ const caseOf = (id: string, text: string, overrides: Partial<BenchCase<{ text: s
 const benchmark = defineBenchmark({
   name: "reply",
   question,
+  labels: { decisive: ["高い", "低い"], deferred: "中間" },
   outcomeOf: (answers) => bandOfAnswer(answers.needsReply ?? { _tag: "Unanswered", reason: "Missing" }, thresholds),
   cases: [caseOf("c1", "返事ください"), caseOf("c2", "お知らせです", { expected: "低い", acceptable: ["低い"], split: "heldout" })],
 });
