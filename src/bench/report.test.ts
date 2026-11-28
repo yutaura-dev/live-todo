@@ -3,7 +3,7 @@ import { Schema } from "effect";
 import { Decision } from "effect/ai";
 import { defineQuestion } from "../llm/decision/question.js";
 import { type BenchCase, defineBenchmark } from "./dataset.js";
-import { estimateRunUsd, summarizeResults } from "./report.js";
+import { checkBudget, estimateRunUsd, summarizeResults } from "./report.js";
 import type { TrialResult } from "./runner.js";
 
 const question = defineQuestion({
@@ -53,6 +53,16 @@ const row = (overrides: Partial<TrialResult>): TrialResult => ({
   outcome: "高い",
   probabilities: null,
   ...overrides,
+});
+
+describe("全体の予算", () => {
+  it("台帳の累計に今回の見積もりを足して予算を超えるなら、走らせない", () => {
+    assert.deepStrictEqual(checkBudget({ spentUsd: 9.5, estimateUsd: 0.6, budgetUsd: 10 }), { ok: false, remainingUsd: 0.5 });
+  });
+
+  it("予算の内なら走らせる", () => {
+    assert.deepStrictEqual(checkBudget({ spentUsd: 1, estimateUsd: 0.5, budgetUsd: 10 }), { ok: true, remainingUsd: 9 });
+  });
 });
 
 describe("結果のまとめ", () => {

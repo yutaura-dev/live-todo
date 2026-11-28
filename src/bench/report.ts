@@ -84,3 +84,9 @@ export function summarizeResults(results: ReadonlyArray<TrialResult>): {
   });
   return { groups, adversarial, devFailures };
 }
+
+/** 全体の予算。1 回ごとの上限（--max-usd）とは別に、台帳の累計で止める（OpenAI の組織に利用上限を設定していないため） */
+export function checkBudget(input: { readonly spentUsd: number; readonly estimateUsd: number; readonly budgetUsd: number }): { ok: boolean; remainingUsd: number } {
+  const remainingUsd = Math.max(0, input.budgetUsd - input.spentUsd);
+  return { ok: input.estimateUsd <= remainingUsd, remainingUsd };
+}

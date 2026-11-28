@@ -11,7 +11,7 @@ import { priceFor } from "./pricing.js";
 import { approvedPrices } from "./prices.js";
 import { loadRealCases } from "./real-data/load.js";
 import { cachedDecisions, ReplayCache } from "./replay-cache.js";
-import { summarizeResults } from "./report.js";
+import { checkBudget, summarizeResults } from "./report.js";
 
 /**
  * ベンチマークを走らせる（実 API を呼ぶので課金される。費用は bench-costs.jsonl に記録する）。
@@ -24,6 +24,7 @@ const LEDGER = "bench-costs.jsonl";
 const CACHE = "bench-cache.jsonl";
 const REAL_CASES = "bench-data/routing-real.json";
 const RESULTS_DIR = "bench-results";
+const DEFAULT_BUDGET_USD = 10;
 
 const Args = Schema.Struct({
   difficulty: Schema.optional(Schema.Literals(["easy", "medium", "hard"])),
@@ -33,6 +34,7 @@ const Args = Schema.Struct({
   "max-usd": Schema.NumberFromString,
   benchmark: Schema.optional(Schema.String),
   concurrency: Schema.optionalKey(Schema.NumberFromString),
+  "budget-usd": Schema.optionalKey(Schema.NumberFromString),
 });
 
 function parseFlags(argv: ReadonlyArray<string>): Record<string, string> {
@@ -63,6 +65,10 @@ const program = Effect.gen(function* () {
   const estimate = benchmarks.reduce((sum, b) => sum + b.estimateUsd(trials, price, filter), 0);
   console.log(`見積もり（上限）: $${estimate.toFixed(4)}（上限 $${args["max-usd"]}）`);
   if (estimate > args["max-usd"]) return yield* new BenchAbort({ message: "見積もりが上限を超えたので走らせない" });
+  const spentUsd = (yield* readLedger(LEDGER)).reduce((sum, e) => sum + (e.usd ?? 0), 0);
+  const budget = checkBudget({ spentUsd, estimateUsd: estimate, budgetUsd: args["budget-usd"] ?? DEFAULT_BUDGET_USD });
+  console.log(`これまでの費用: ${"$"}${spentUsd.toFixed(4)}（全体の予算の残り ${"$"}${budget.remainingUsd.toFixed(4)}）`);
+  if (!budget.ok) return yield* new BenchAbort({ message: "全体の予算を超えるので走らせない（--budget-usd で変えられる）" });
 
   const runId = `${config}-${DateTime.formatIso(yield* DateTime.now)}`;
   const apiKey = yield* (yield* SecretStore).require("llm.openai.api_key");
