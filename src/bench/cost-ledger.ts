@@ -15,7 +15,7 @@ export const CostEntry = Schema.Struct({
   version: Schema.Number,
   model: Schema.String,
   modelId: Schema.NullOr(Schema.String),
-  outcome: Schema.Literals(["届いた", "届かなかった"]),
+  outcome: Schema.Literals(["届いた", "届かなかった", "キャッシュから"]),
   usage: Usage,
   usd: Schema.NullOr(Schema.Number),
   basis: Schema.NullOr(CostBasis),
@@ -78,16 +78,19 @@ export type CostSummary = {
   /** 届いたのにトークン数が分からず、費用を出せなかった回数（usd の合計に入っていない） */
   readonly unpricedCalls: number;
   readonly unreachableCalls: number;
+  /** AI を呼ばずにキャッシュから返した回数（費用は 0） */
+  readonly cachedCalls: number;
 };
 
 /** 走らせた回ごとのまとめ（台帳に出てきた順） */
 export function summarizeCosts(entries: ReadonlyArray<CostEntry>): ReadonlyArray<CostSummary> {
-  const byRun = new Map<string, { calls: number; usd: number; estimatedCalls: number; unpricedCalls: number; unreachableCalls: number }>();
+  const byRun = new Map<string, { calls: number; usd: number; estimatedCalls: number; unpricedCalls: number; unreachableCalls: number; cachedCalls: number }>();
   for (const entry of entries) {
-    const summary = byRun.get(entry.runId) ?? { calls: 0, usd: 0, estimatedCalls: 0, unpricedCalls: 0, unreachableCalls: 0 };
+    const summary = byRun.get(entry.runId) ?? { calls: 0, usd: 0, estimatedCalls: 0, unpricedCalls: 0, unreachableCalls: 0, cachedCalls: 0 };
     summary.calls += 1;
     if (entry.usd !== null) summary.usd += entry.usd;
     if (entry.outcome === "届かなかった") summary.unreachableCalls += 1;
+    else if (entry.outcome === "キャッシュから") summary.cachedCalls += 1;
     else if (entry.usd === null) summary.unpricedCalls += 1;
     else if (entry.basis === "キャッシュの内訳なし") summary.estimatedCalls += 1;
     byRun.set(entry.runId, summary);

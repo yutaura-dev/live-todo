@@ -62,7 +62,7 @@ describe("費用の台帳（ファイル）", () => {
 });
 
 describe("費用のまとめ", () => {
-  it("走らせた回ごとに、呼んだ回数・費用の合計・概算だった回数・費用が分からなかった回数・届かなかった回数をまとめる", () => {
+  it("走らせた回ごとに、呼んだ回数・費用の合計・概算だった回数・費用が分からなかった回数・届かなかった回数・キャッシュから返した回数をまとめる", () => {
     const unknown = { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null };
     const summary = summarizeCosts([
       entry({ usd: 0.0004 }),
@@ -70,13 +70,14 @@ describe("費用のまとめ", () => {
       entry({ usd: null, usage: unknown }),
       entry({ outcome: "届かなかった", usd: null, usage: unknown }),
       entry({ runId: "run-2", usd: 0.002, basis: "内訳まで" }),
+      entry({ runId: "run-2", outcome: "キャッシュから", usd: 0, basis: null }),
     ]);
 
     assert.deepStrictEqual(
       summary.map((s) => ({ ...s, usd: Math.round(s.usd * 1e6) / 1e6 })),
       [
-        { runId: "run-1", calls: 4, usd: 0.001, estimatedCalls: 1, unpricedCalls: 1, unreachableCalls: 1 },
-        { runId: "run-2", calls: 1, usd: 0.002, estimatedCalls: 0, unpricedCalls: 0, unreachableCalls: 0 },
+        { runId: "run-1", calls: 4, usd: 0.001, estimatedCalls: 1, unpricedCalls: 1, unreachableCalls: 1, cachedCalls: 0 },
+        { runId: "run-2", calls: 2, usd: 0.002, estimatedCalls: 0, unpricedCalls: 0, unreachableCalls: 0, cachedCalls: 1 },
       ],
     );
   });

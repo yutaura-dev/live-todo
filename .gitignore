@@ -21,6 +21,8 @@ node_modules/
 /plan-eval-results-*.json
 # ベンチマークで AI を呼んだ費用の台帳（src/bench/cost-ledger.ts）
 /bench-costs.jsonl
+# ベンチマークで呼んだ結果のキャッシュ（src/bench/replay-cache.ts）
+/bench-cache.jsonl
 /.mail-eval-work/
 /spike/*/data/
 
