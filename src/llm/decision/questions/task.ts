@@ -16,7 +16,7 @@ export const ArrivalImpact = ["関係ない", "列・終わり方が変わる", 
  */
 export const arrivalImpactQuestion = defineQuestion({
   purpose: "task.arrival-impact",
-  version: 1,
+  version: 2,
   input: Schema.Struct({
     task: TaskMaterial,
     arrival: Schema.Literals(["事実が増えた", "事実が変わった"]),
@@ -36,7 +36,8 @@ export const arrivalImpactQuestion = defineQuestion({
   }),
 });
 
-const ARRIVAL_IMPACT_THRESHOLD = 0.6;
+// 3 択なので 2 択の問いより低くする。0.6 では、いちばん確率の高い区分が正しくても届かない答えが多かったため（src/bench/README.md の記録）
+const ARRIVAL_IMPACT_THRESHOLD = 0.55;
 
 /** 閾値に届かない・答えなかったら「迷った」。何も変えずに済ませず、今の状況に「確かめる」を書く（fail closed） */
 export function interpretArrivalImpact(answer: Answer<Decision.ClassifyAnswer<(typeof ArrivalImpact)[number]>>): (typeof ArrivalImpact)[number] | "迷った" {
