@@ -53,23 +53,28 @@ describe("判定 1〜3 の確率を、振り分けの判断表が読む区分に
   });
 });
 
-describe("届いた事実が Task に効くか（関係ない・列・終わり方・文章・計画）", () => {
-  it("いちばん確率の高い区分が閾値以上なら、その区分", () => {
-    assert.strictEqual(
-      interpretArrivalImpact(answered({ label: "文章・計画が変わる", probabilities: { 関係ない: 0.1, "列・終わり方が変わる": 0.1, "文章・計画が変わる": 0.8 } })),
-      "文章・計画が変わる",
-    );
+describe("届いた事実が Task に効くか（状態が変わるか・書き直しが要るかの 2 つの答えから決める）", () => {
+  const p = (x: number) => answered({ probability: x });
+
+  it("状態が変わる確率が高ければ、列・終わり方が変わる", () => {
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.9), needsRewrite: p(0.9) }), "列・終わり方が変わる");
   });
 
-  it("閾値に届かなければ迷った（何も変えずに済ませない）", () => {
-    assert.strictEqual(
-      interpretArrivalImpact(answered({ label: "関係ない", probabilities: { 関係ない: 0.45, "列・終わり方が変わる": 0.1, "文章・計画が変わる": 0.45 } })),
-      "迷った",
-    );
+  it("状態は変わらず、書き直しが要る確率が高ければ、文章・計画が変わる", () => {
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.1), needsRewrite: p(0.9) }), "文章・計画が変わる");
+  });
+
+  it("状態も変わらず、書き直しも要らなければ、関係ない", () => {
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.1), needsRewrite: p(0.1) }), "関係ない");
+  });
+
+  it("どちらかが閾値の間なら迷った（何も変えずに済ませない）", () => {
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.5), needsRewrite: p(0.1) }), "迷った");
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.1), needsRewrite: p(0.5) }), "迷った");
   });
 
   it("断られたら迷った", () => {
-    assert.strictEqual(interpretArrivalImpact(unanswered("Refused")), "迷った");
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: unanswered("Refused"), needsRewrite: p(0.9) }), "迷った");
   });
 });
 

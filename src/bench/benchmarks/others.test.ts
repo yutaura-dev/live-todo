@@ -19,12 +19,13 @@ const classified = <L extends string>(probabilities: Record<L, number>) => {
 
 describe("残りの問いの答えを、アプリの振る舞いにする", () => {
   it("届いた事実で何が変わるかは、task.spec の判断表の振る舞いにし、迷ったら今の状況に確かめるを書く", () => {
+    const p = (x: number) => answered({ probability: x });
     assert.deepStrictEqual(
       [
-        arrivalImpactOutcome({ impact: classified({ 関係ない: 0.9, "列・終わり方が変わる": 0.05, "文章・計画が変わる": 0.05 }) }),
-        arrivalImpactOutcome({ impact: classified({ 関係ない: 0.05, "列・終わり方が変わる": 0.9, "文章・計画が変わる": 0.05 }) }),
-        arrivalImpactOutcome({ impact: classified({ 関係ない: 0.05, "列・終わり方が変わる": 0.05, "文章・計画が変わる": 0.9 }) }),
-        arrivalImpactOutcome({ impact: classified({ 関係ない: 0.4, "列・終わり方が変わる": 0.2, "文章・計画が変わる": 0.4 }) }),
+        arrivalImpactOutcome({ stateChanges: p(0.1), needsRewrite: p(0.1) }),
+        arrivalImpactOutcome({ stateChanges: p(0.9), needsRewrite: p(0.9) }),
+        arrivalImpactOutcome({ stateChanges: p(0.1), needsRewrite: p(0.9) }),
+        arrivalImpactOutcome({ stateChanges: p(0.5), needsRewrite: p(0.1) }),
       ],
       ["何も変えない", "列を変え、今の状況は Generation が書く", "Generation が書く", "今の状況に「確かめる」を書く"],
     );

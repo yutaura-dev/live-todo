@@ -19,7 +19,7 @@ import { itemEffortCases } from "../datasets/others/item-effort.js";
 // 答えからアプリの振る舞いへの対応は、task.spec・prioritization.spec・action-definition.value.ts の判断表に合わせる
 
 export function arrivalImpactOutcome(answers: DecisionAnswers<ReturnType<typeof arrivalImpactQuestion.decisions>>): string {
-  const impact = interpretArrivalImpact(answers.impact);
+  const impact = interpretArrivalImpact(answers);
   if (impact === "関係ない") return "何も変えない";
   if (impact === "列・終わり方が変わる") return "列を変え、今の状況は Generation が書く";
   if (impact === "文章・計画が変わる") return "Generation が書く";
