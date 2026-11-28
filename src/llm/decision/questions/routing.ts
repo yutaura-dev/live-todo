@@ -73,11 +73,11 @@ export const workOutlivesTaskQuestion = defineQuestion({
 /** 判定 3: どの Task の計画にも入らない作業ごとに、自分が新しく行動する必要があるか。識別子（URL・スレッド）は渡さない */
 export const workNeedsNewActionQuestion = defineQuestion({
   purpose: "routing.work-needs-new-action",
-  version: 1,
+  version: 2,
   input: Schema.Struct({ work: Work, fact: FactContent }),
   decisions: () => ({
     needsAction: Decision.probability({
-      instructions: `この作業（work）のために、ユーザー本人が新しく行動する必要があるか（fact はその作業が出てきた事実）。${TRUST}`,
+      instructions: `この作業（work）のために、ユーザー本人が新しく行動する必要があるか（fact はその作業が出てきた事実）。作業の書き方ではなく、事実から、その作業が本人に向けられているか（全員あての依頼でも、本人が条件に当てはまるなら向けられている）・本人がしないと進まないかで決める。${TRUST}`,
       criteria: { true: "本人が行動しないと進まない", false: "本人の行動は要らない（知らせだけ・ほかの人の作業・もう済んだ）" },
     }),
   }),
