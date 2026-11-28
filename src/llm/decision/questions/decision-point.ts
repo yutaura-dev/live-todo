@@ -25,7 +25,7 @@ export type Comparison = (typeof Comparison)[number];
 /** 選択肢ごと・観点ごとに、ほかの選択肢より良い・差がない・悪いを判定する（同じ入力に対する問いなので、1 回のリクエストにまとめる） */
 export const optionAspectsQuestion = defineQuestion({
   purpose: "decision-point.option-aspects",
-  version: 1,
+  version: 2,
   input: Schema.Struct({ task: TaskMaterial, question: Schema.String, options: Schema.Array(OptionDraft), aspects: Schema.Array(Aspect) }),
   decisions: (input) =>
     Object.fromEntries(
@@ -41,7 +41,8 @@ export const optionAspectsQuestion = defineQuestion({
     ),
 });
 
-const ASPECT_THRESHOLD = 0.6;
+// 3 択なので 2 択の問いより低くする（記録した確率から手元で選んだ値。src/bench/README.md の記録）
+const ASPECT_THRESHOLD = 0.55;
 const MAX_POINTS = 3;
 
 export type AspectPoint = { readonly aspect: Aspect; readonly probability: number };
