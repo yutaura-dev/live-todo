@@ -629,3 +629,42 @@ export const factRequestsWorkCases: ReadonlyArray<BenchCase<{ readonly fact: Fac
     rationale: "機能を出したという全体への告知で、自分への依頼はない。",
   }),
 ];
+
+// やりすぎの検出（trap）: 「対応を待っている形のものは作業」に広げたので、同じ形の語を含むが済んでいる知らせを置く
+const trap = (n: number, variation: ReadonlyArray<string>, distinctive: ReadonlyArray<string>, fact: FactContent, rationale: string): BenchCase<{ readonly fact: FactContent }> => ({
+  id: `req-t-${String(n).padStart(2, "0")}`,
+  difficulty: "easy",
+  kind: "trap",
+  split: "dev",
+  origin: "合成",
+  variation,
+  distinctive,
+  input: { fact },
+  expected: "事実として持つだけ",
+  acceptable: ["事実として持つだけ"],
+  rationale,
+});
+
+export const factRequestsWorkTraps: ReadonlyArray<BenchCase<{ readonly fact: FactContent }>> = [
+  trap(1, ["calendar", "招待の返事の通知"], ["定例のふりかえり"], {
+    source: "calendar",
+    kind: "予定",
+    title: "承諾: 定例のふりかえり（金曜 17:00）",
+    appLines: ["自分: 予定の主催者", "通知: 参加者が出欠を回答した"],
+    external: [{ author: "kudo@acme.example.com", at: "2026-11-27T12:10:00+09:00", text: "工藤 さんが招待を承諾しました。" }],
+  }, "自分が主催した予定に相手が出席と答えたという知らせで、自分がすることはない"),
+  trap(2, ["github", "PR", "bot", "マージ済みの通知"], ["Bump zod"], {
+    source: "github",
+    kind: "PR",
+    title: "Bump zod from 3.24.1 to 3.24.2",
+    appLines: ["状態: merged", "作者: dependabot[bot]", "マージした人: 自分", "リポジトリ: acme/tools（自分のリポジトリ）"],
+    external: [],
+  }, "自分のリポジトリの依存更新の PR で、自分がすでにマージ済み"),
+  trap(3, ["gmail", "申請の結果の通知"], ["交通費精算"], {
+    source: "gmail",
+    kind: "メール",
+    title: "【経費】交通費精算が承認されました",
+    appLines: ["自分: To に入っている", "差出人: 経費精算システム"],
+    external: [{ author: "noreply@keihi.example.com", at: "2026-11-26T09:00:00+09:00", text: "あなたの申請（交通費精算 11 月分）が承認されました。お振込みは 12/10 の予定です。対応は不要です。" }],
+  }, "自分の出した申請が承認されたという結果の知らせで、自分がすることはない"),
+];

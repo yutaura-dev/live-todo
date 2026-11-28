@@ -11,7 +11,7 @@ import { type BenchCase, defineBenchmark } from "../dataset.js";
 import { factBelongsToTaskCases } from "../datasets/routing/fact-belongs-to-task.js";
 import { factBelongsToTaskHardCases } from "../datasets/routing/fact-belongs-to-task.hard.js";
 import { factBelongsToTaskMediumCases } from "../datasets/routing/fact-belongs-to-task.medium.js";
-import { factRequestsWorkCases } from "../datasets/routing/fact-requests-work.js";
+import { factRequestsWorkCases, factRequestsWorkTraps } from "../datasets/routing/fact-requests-work.js";
 import { factRequestsWorkHardCases } from "../datasets/routing/fact-requests-work.hard.js";
 import { factRequestsWorkMediumCases } from "../datasets/routing/fact-requests-work.medium.js";
 import { workNeedsNewActionCases } from "../datasets/routing/work-needs-new-action.js";
@@ -57,7 +57,7 @@ export function routingBenchmarks(options: { readonly real: ReadonlyArray<RealCa
         question: factRequestsWorkQuestion,
         labels: { decisive: ["作業を切り出す", "事実として持つだけ"], deferred: null },
         outcomeOf: factRequestsWorkOutcome,
-        cases: [...factRequestsWorkCases, ...factRequestsWorkMediumCases, ...factRequestsWorkHardCases, ...realFor<(typeof factRequestsWorkCases)[number]["input"]>(options.real, factRequestsWorkQuestion.purpose)],
+        cases: [...factRequestsWorkCases, ...factRequestsWorkTraps, ...factRequestsWorkMediumCases, ...factRequestsWorkHardCases, ...realFor<(typeof factRequestsWorkCases)[number]["input"]>(options.real, factRequestsWorkQuestion.purpose)],
       }),
     ),
     eraseBenchmark(

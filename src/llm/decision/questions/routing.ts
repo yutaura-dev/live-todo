@@ -12,13 +12,13 @@ const TRUST = "入力のうち appLines は live-todo が書いた信頼でき�
 /** 判定 1 の手前: この事実は、自分に何か作業を求めているか。低ければ、事実として持つだけにして Generation（作業の切り出し）を呼ばない */
 export const factRequestsWorkQuestion = defineQuestion({
   purpose: "routing.fact-requests-work",
-  version: 1,
+  version: 2,
   input: Schema.Struct({ fact: FactContent }),
   decisions: () => ({
     requestsWork: Decision.probability({
       instructions: `この事実（Source Item）は、ユーザー本人に何かの作業（返信・レビュー・作業・判断・手続き）を求めているか。${TRUST}`,
       criteria: {
-        true: "ユーザー本人が何かをする必要がある",
+        true: "ユーザー本人が何かをする必要がある（明示の依頼文がなくても、招待への返事・PR の取り込み・申請の承認のように、本人の対応を待っているものを含む）",
         false: "知らせ・共有だけ、ほかの人への依頼、すでに済んでいる",
       },
     }),
