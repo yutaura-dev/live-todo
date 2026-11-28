@@ -74,17 +74,23 @@ function canonicalJson(value: unknown): string {
  * 問いの文面（instructions・criteria）までキーに入れる理由: 文面を変えて版を上げ忘れても、古い答えを使わないため。
  * 入力は定義の Schema で JSON の形にしてから入れる（DateTime などを同じ形にそろえる）。
  */
-export function decisionKey<S extends QuestionInput, D extends Record<string, TextDecision>>(question: DecisionQuestion<S, D>, input: S["Type"], model: string): string {
+export function decisionKey<S extends QuestionInput, D extends Record<string, TextDecision>>(
+  question: DecisionQuestion<S, D>,
+  input: S["Type"],
+  model: string,
+  trial: number,
+): string {
   const encoded = Schema.encodeUnknownSync(Schema.toCodecJson(question.input))(input);
-  const material = canonicalJson({ role: "Decisions", purpose: question.purpose, version: question.version, model, decisions: question.decisions(input), input: encoded });
+  const material = canonicalJson({ role: "Decisions", purpose: question.purpose, version: question.version, model, trial, decisions: question.decisions(input), input: encoded });
   return createHash("sha256").update(material).digest("hex");
 }
 
 /**
- * 同じ問い・版・文面・モデル・入力なら、AI を呼ばずに前の答えを返す Decisions。キャッシュから返した呼び出しも台帳に費用 0 で記録する。
+ * 同じ問い・版・文面・モデル・試行の番号・入力なら、AI を呼ばずに前の答えを返す Decisions。試行の番号をキーに入れる理由:
+ * 同じ入力を何回か聞いて答えの揺れを測るとき、2 回目以降もキャッシュから返すと揺れが見えなくなるため。キャッシュから返した呼び出しも台帳に費用 0 で記録する。
  * 届かなかった呼び出し（AiUnreachableError）はキャッシュしない。答えなかった（断られた・形に合わない）はキャッシュする（同じ入力では同じになりやすく、呼び直すと課金されるため）。
  */
-export const cachedDecisions = (options: { readonly runId: string; readonly model: string }) =>
+export const cachedDecisions = (options: { readonly runId: string; readonly model: string; readonly trial: number }) =>
   Layer.effect(
     Decisions,
     Effect.gen(function* () {
@@ -94,7 +100,7 @@ export const cachedDecisions = (options: { readonly runId: string; readonly mode
       return Decisions.of({
         ask: <S extends QuestionInput, D extends Record<string, TextDecision>>(question: DecisionQuestion<S, D>, input: S["Type"]) =>
           Effect.gen(function* () {
-            const key = decisionKey(question, input, options.model);
+            const key = decisionKey(question, input, options.model, options.trial);
             const hit = yield* cache.get(key).pipe(Effect.orDie);
             if (Option.isSome(hit)) {
               yield* ledger

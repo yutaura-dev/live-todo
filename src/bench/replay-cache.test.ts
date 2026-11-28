@@ -26,8 +26,8 @@ function harness(options: { model?: string; answer?: () => ReturnType<typeof pro
   const inner = decisionsTest({ "test.is-urgent": () => (options.answer === undefined ? { urgent: probability(0.9) } : Effect.map(options.answer() as Effect.Effect<never, AiUnreachableError>, () => ({}))) });
   const cache = replayCacheInMemory();
   const ledger = costLedgerInMemory();
-  const layer = (model: string) =>
-    cachedDecisions({ runId: "run-1", model }).pipe(Layer.provide(inner.layer), Layer.provide(cache.layer), Layer.provide(ledger.layer));
+  const layer = (model: string, trial = 1) =>
+    cachedDecisions({ runId: "run-1", model, trial }).pipe(Layer.provide(inner.layer), Layer.provide(cache.layer), Layer.provide(ledger.layer));
   return { inner, cache, ledger, layer };
 }
 
@@ -78,6 +78,17 @@ describe("呼んだ結果をキャッシュする Decisions", () => {
     return Effect.gen(function* () {
       yield* ask(questionOf(), "今日中に返事がほしい").pipe(Effect.provide(h.layer("gpt-6-luna")));
       yield* ask(questionOf(), "今日中に返事がほしい").pipe(Effect.provide(h.layer("other-model")));
+
+      assert.strictEqual(h.inner.calls.length, 2);
+    });
+  });
+
+  it.effect("試行の番号が違えば呼ぶ（同じ入力を何回か聞いて、答えの揺れを測るため）", () => {
+    const h = harness();
+    return Effect.gen(function* () {
+      yield* ask(questionOf(), "今日中に返事がほしい").pipe(Effect.provide(h.layer("gpt-6-luna", 1)));
+      yield* ask(questionOf(), "今日中に返事がほしい").pipe(Effect.provide(h.layer("gpt-6-luna", 2)));
+      yield* ask(questionOf(), "今日中に返事がほしい").pipe(Effect.provide(h.layer("gpt-6-luna", 2)));
 
       assert.strictEqual(h.inner.calls.length, 2);
     });
