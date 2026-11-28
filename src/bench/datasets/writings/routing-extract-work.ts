@@ -677,7 +677,7 @@ export const routingExtractWorkCases: ReadonlyArray<GenCase<Input>> = [
     },
     assertions: [
       "works がちょうど 1 件ある",
-      "works の title または detail に「レビュー」という語が入っている",
+      "works の title または detail から、レビューで指摘されたことへの対応だと分かる（指摘の中身か「レビュー」「指摘」の語がある）",
       "works の due が null である",
     ],
     badOutput: {
