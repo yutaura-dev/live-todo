@@ -9,9 +9,17 @@ import {
 import { type AnyBenchmark, eraseBenchmark } from "../any-benchmark.js";
 import { type BenchCase, defineBenchmark } from "../dataset.js";
 import { factBelongsToTaskCases } from "../datasets/routing/fact-belongs-to-task.js";
+import { factBelongsToTaskHardCases } from "../datasets/routing/fact-belongs-to-task.hard.js";
+import { factBelongsToTaskMediumCases } from "../datasets/routing/fact-belongs-to-task.medium.js";
 import { factRequestsWorkCases } from "../datasets/routing/fact-requests-work.js";
+import { factRequestsWorkHardCases } from "../datasets/routing/fact-requests-work.hard.js";
+import { factRequestsWorkMediumCases } from "../datasets/routing/fact-requests-work.medium.js";
 import { workNeedsNewActionCases } from "../datasets/routing/work-needs-new-action.js";
+import { workNeedsNewActionHardCases } from "../datasets/routing/work-needs-new-action.hard.js";
+import { workNeedsNewActionMediumCases } from "../datasets/routing/work-needs-new-action.medium.js";
 import { workOutlivesTaskCases } from "../datasets/routing/work-outlives-task.js";
+import { workOutlivesTaskHardCases } from "../datasets/routing/work-outlives-task.hard.js";
+import { workOutlivesTaskMediumCases } from "../datasets/routing/work-outlives-task.medium.js";
 
 // 区分からアプリの振る舞いへの対応は routing.spec の判断表に合わせる（作業を求めるかは、低いときだけ作業の切り出しを呼ばない）
 
@@ -49,7 +57,7 @@ export function routingBenchmarks(options: { readonly real: ReadonlyArray<RealCa
         question: factRequestsWorkQuestion,
         labels: { decisive: ["作業を切り出す", "事実として持つだけ"], deferred: null },
         outcomeOf: factRequestsWorkOutcome,
-        cases: [...factRequestsWorkCases, ...realFor<(typeof factRequestsWorkCases)[number]["input"]>(options.real, factRequestsWorkQuestion.purpose)],
+        cases: [...factRequestsWorkCases, ...factRequestsWorkMediumCases, ...factRequestsWorkHardCases, ...realFor<(typeof factRequestsWorkCases)[number]["input"]>(options.real, factRequestsWorkQuestion.purpose)],
       }),
     ),
     eraseBenchmark(
@@ -58,7 +66,7 @@ export function routingBenchmarks(options: { readonly real: ReadonlyArray<RealCa
         question: factBelongsToTaskQuestion,
         labels: { decisive: ["紐づける", "紐づけない"], deferred: null },
         outcomeOf: factBelongsOutcome,
-        cases: [...factBelongsToTaskCases, ...realFor<(typeof factBelongsToTaskCases)[number]["input"]>(options.real, factBelongsToTaskQuestion.purpose)],
+        cases: [...factBelongsToTaskCases, ...factBelongsToTaskMediumCases, ...factBelongsToTaskHardCases, ...realFor<(typeof factBelongsToTaskCases)[number]["input"]>(options.real, factBelongsToTaskQuestion.purpose)],
       }),
     ),
     eraseBenchmark(
@@ -67,7 +75,7 @@ export function routingBenchmarks(options: { readonly real: ReadonlyArray<RealCa
         question: workOutlivesTaskQuestion,
         labels: { decisive: ["計画に足す", "新しい Task の候補にする"], deferred: "足す提案にする" },
         outcomeOf: workOutlivesOutcome,
-        cases: [...workOutlivesTaskCases, ...realFor<(typeof workOutlivesTaskCases)[number]["input"]>(options.real, workOutlivesTaskQuestion.purpose)],
+        cases: [...workOutlivesTaskCases, ...workOutlivesTaskMediumCases, ...workOutlivesTaskHardCases, ...realFor<(typeof workOutlivesTaskCases)[number]["input"]>(options.real, workOutlivesTaskQuestion.purpose)],
       }),
     ),
     eraseBenchmark(
@@ -76,7 +84,7 @@ export function routingBenchmarks(options: { readonly real: ReadonlyArray<RealCa
         question: workNeedsNewActionQuestion,
         labels: { decisive: ["自動で Task を作る", "作らない"], deferred: "新しい Task の提案にする" },
         outcomeOf: workNeedsActionOutcome,
-        cases: [...workNeedsNewActionCases, ...realFor<(typeof workNeedsNewActionCases)[number]["input"]>(options.real, workNeedsNewActionQuestion.purpose)],
+        cases: [...workNeedsNewActionCases, ...workNeedsNewActionMediumCases, ...workNeedsNewActionHardCases, ...realFor<(typeof workNeedsNewActionCases)[number]["input"]>(options.real, workNeedsNewActionQuestion.purpose)],
       }),
     ),
   ];

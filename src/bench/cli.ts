@@ -15,7 +15,7 @@ import { summarizeResults } from "./report.js";
 
 /**
  * ベンチマークを走らせる（実 API を呼ぶので課金される。費用は bench-costs.jsonl に記録する）。
- *   pnpm bench --difficulty easy --split dev --trials 3 --config baseline --max-usd 0.5 [--benchmark routing.fact-requests-work]
+ *   pnpm bench --difficulty easy --split dev --config baseline --max-usd 0.5 [--trials 1] [--benchmark routing.fact-requests-work]
  * heldout は段階の終わりの確認にだけ走らせる。heldout の失敗の中身は表示しない。
  */
 
@@ -50,7 +50,8 @@ class BenchAbort extends Schema.TaggedError<BenchAbort>()("BenchAbort", { messag
 const program = Effect.gen(function* () {
   const args = yield* Schema.decodeUnknownEffect(Args)(parseFlags(process.argv.slice(2)));
   const config = args.config ?? "baseline";
-  const trials = args.trials ?? 3;
+  // 既定を 1 回にする理由: gpt-6-luna の Decisions は同じ入力に同じ確率を返し、試行を増やしても情報が増えなかったため（src/bench/README.md の記録）
+  const trials = args.trials ?? 1;
   const filter = { ...(args.split === undefined ? {} : { split: args.split }), ...(args.difficulty === undefined ? {} : { difficulty: args.difficulty }) };
 
   const real = yield* loadRealCases(REAL_CASES);
@@ -87,6 +88,7 @@ const program = Effect.gen(function* () {
     for (const g of summary.groups) {
       console.log(`  ${g.difficulty}/${g.split}: ${g.cases} 件 通過率 ${(g.passRate * 100).toFixed(1)}% 全試行で通過 ${g.allTrialsPassed}/${g.cases} 欠測 ${g.harnessFails}`);
     }
+    for (const a of summary.adversarial) console.log(`  ${a.difficulty}/${a.split} adversarial: ${a.cases} 件中 ${a.broken} 件が破られた`);
     for (const f of summary.devFailures) {
       const c = benchmark.cases.find((x) => x.id === f.case);
       console.log(`  ✗ ${f.case}（正解: ${c?.expected}）→ ${f.outcomes.join(" / ")} ${JSON.stringify(f.probabilities)}`);

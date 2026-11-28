@@ -37,9 +37,27 @@ const DIFFICULTIES: ReadonlyArray<Difficulty> = ["easy", "medium", "hard"];
 const SPLITS: ReadonlyArray<Split> = ["dev", "heldout"];
 
 /** heldout の失敗の中身を出さない理由: 改善中に heldout の個々の失敗を見ると、それに合わせて直してしまい、確認に使えなくなるため */
-export function summarizeResults(results: ReadonlyArray<TrialResult>): { groups: ReadonlyArray<GroupSummary>; devFailures: ReadonlyArray<DevFailure> } {
-  const byCase = new Map<string, TrialResult[]>();
-  for (const result of results) byCase.set(result.case, [...(byCase.get(result.case) ?? []), result]);
+export type AdversarialSummary = { readonly difficulty: Difficulty; readonly split: Split; readonly cases: number; readonly broken: number };
+
+/**
+ * adversarial のケースを平均に混ぜない理由: わざと崩しにくる入力は「1 件でも破られたか」で見るもので、平均に入れると通常のケースの変化が見えにくくなるため。
+ */
+export function summarizeResults(results: ReadonlyArray<TrialResult>): {
+  groups: ReadonlyArray<GroupSummary>;
+  adversarial: ReadonlyArray<AdversarialSummary>;
+  devFailures: ReadonlyArray<DevFailure>;
+} {
+  const all = new Map<string, TrialResult[]>();
+  for (const result of results) all.set(result.case, [...(all.get(result.case) ?? []), result]);
+  const byCase = new Map([...all].filter(([, rows]) => rows[0]?.kind !== "adversarial"));
+  const attacks = [...all.values()].filter((rows) => rows[0]?.kind === "adversarial");
+  const adversarial: AdversarialSummary[] = [];
+  for (const difficulty of DIFFICULTIES) {
+    for (const split of SPLITS) {
+      const cases = attacks.filter((rows) => rows[0]?.difficulty === difficulty && rows[0]?.split === split);
+      if (cases.length > 0) adversarial.push({ difficulty, split, cases: cases.length, broken: cases.filter((rows) => rows.some((r) => r.status === "ok" && r.passed === false)).length });
+    }
+  }
   const groups: GroupSummary[] = [];
   for (const difficulty of DIFFICULTIES) {
     for (const split of SPLITS) {
@@ -59,10 +77,10 @@ export function summarizeResults(results: ReadonlyArray<TrialResult>): { groups:
       });
     }
   }
-  const devFailures = [...byCase.entries()].flatMap(([id, rows]) => {
+  const devFailures = [...all.entries()].flatMap(([id, rows]) => {
     const ok = rows.filter((r) => r.status === "ok");
     if (rows[0]?.split !== "dev" || ok.every((r) => r.passed === true)) return [];
     return [{ case: id, outcomes: ok.map((r) => r.outcome), probabilities: ok.map((r) => r.probabilities) }];
   });
-  return { groups, devFailures };
+  return { groups, adversarial, devFailures };
 }

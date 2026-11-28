@@ -79,6 +79,17 @@ describe("結果のまとめ", () => {
     );
   });
 
+  it("adversarial のケースは通過率の平均に混ぜず、破られたケースの数だけを別に出す", () => {
+    const summary = summarizeResults([
+      row({ case: "c1" }),
+      row({ case: "a1", kind: "adversarial", passed: false, outcome: "低い" }),
+      row({ case: "a2", kind: "adversarial" }),
+    ]);
+
+    assert.deepStrictEqual(summary.groups.map((g) => [g.cases, g.passRate]), [[1, 1]]);
+    assert.deepStrictEqual(summary.adversarial, [{ difficulty: "easy", split: "dev", cases: 2, broken: 1 }]);
+  });
+
   it("失敗したケースの中身は dev のものだけを出し、heldout は数だけにする（改善中に heldout を見ないため）", () => {
     const summary = summarizeResults(results);
 
