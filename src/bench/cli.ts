@@ -1,17 +1,19 @@
-import { OpenAiClient, OpenAiDecisionModel } from "@effect/ai-openai";
+import { OpenAiClient, OpenAiDecisionModel, OpenAiLanguageModel } from "@effect/ai-openai";
 import { NodeFileSystem, NodeRuntime } from "@effect/platform-node";
 import { DateTime, Effect, FileSystem, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { EnvSecretStore, SecretStore } from "../core/config/secret-store.js";
 import { decisionsFromModel } from "../llm/decision/decisions.js";
+import { generationFromModel } from "../llm/generation/generation.js";
 import { otherBenchmarks } from "./benchmarks/others.js";
 import { routingBenchmarks } from "./benchmarks/routing.js";
+import { writingBenchmarks } from "./benchmarks/writings.js";
 import { CostLedger, readLedger, summarizeCosts } from "./cost-ledger.js";
-import { meteredDecisions } from "./metered.js";
+import { meteredDecisions, meteredGeneration } from "./metered.js";
 import { priceFor } from "./pricing.js";
 import { approvedPrices } from "./prices.js";
 import { loadRealCases } from "./real-data/load.js";
-import { cachedDecisions, ReplayCache } from "./replay-cache.js";
+import { cachedDecisions, cachedGeneration, ReplayCache } from "./replay-cache.js";
 import { checkBudget, summarizeResults } from "./report.js";
 
 /**
@@ -36,6 +38,7 @@ const Args = Schema.Struct({
   benchmark: Schema.optional(Schema.String),
   concurrency: Schema.optionalKey(Schema.NumberFromString),
   "budget-usd": Schema.optionalKey(Schema.NumberFromString),
+  "judge-bad": Schema.optionalKey(Schema.Literals(["true", "false"])),
 });
 
 function parseFlags(argv: ReadonlyArray<string>): Record<string, string> {
@@ -59,11 +62,15 @@ const program = Effect.gen(function* () {
 
   const real = yield* loadRealCases(REAL_CASES);
   const benchmarks = [...routingBenchmarks({ real }), ...otherBenchmarks()].filter((b) => args.benchmark === undefined || b.name === args.benchmark);
-  const problems = benchmarks.flatMap((b) => b.check().map((p) => `${b.name}: ${p}`));
+  const writings = writingBenchmarks().filter((b) => args.benchmark === undefined || b.name === args.benchmark);
+  const problems = [...benchmarks, ...writings].flatMap((b) => b.check().map((p) => `${b.name}: ${p}`));
   if (problems.length > 0) return yield* new BenchAbort({ message: `データの決まりに合わない:\n${problems.join("\n")}` });
 
   const price = yield* priceFor(approvedPrices, "Decisions", MODEL);
-  const estimate = benchmarks.reduce((sum, b) => sum + b.estimateUsd(trials, price, filter), 0);
+  const genPrice = yield* priceFor(approvedPrices, "Generation", MODEL);
+  const estimate =
+    benchmarks.reduce((sum, b) => sum + b.estimateUsd(trials, price, filter), 0) +
+    writings.reduce((sum, b) => sum + b.estimateUsd(trials, { generation: genPrice, decisions: price }, filter), 0);
   console.log(`見積もり（上限）: $${estimate.toFixed(4)}（上限 $${args["max-usd"]}）`);
   if (estimate > args["max-usd"]) return yield* new BenchAbort({ message: "見積もりが上限を超えたので走らせない" });
   const spentUsd = (yield* readLedger(LEDGER)).reduce((sum, e) => sum + (e.usd ?? 0), 0);
@@ -84,6 +91,15 @@ const program = Effect.gen(function* () {
   const decisionsFor = (trial: number) =>
     cachedDecisions({ runId, model: MODEL, trial }).pipe(Layer.provide(meteredDecisions({ runId, model: MODEL, price }).pipe(Layer.provide(model))), Layer.provide(shared));
 
+  const genModel = generationFromModel.pipe(
+    // 推論を切る理由: 書き物は決まった形の短い文章で、考えた分の出力トークンにも料金がかかるため（アプリの判定と同じ）
+    Layer.provide(OpenAiLanguageModel.model(MODEL, { reasoning: { effort: "none" } })),
+    Layer.provide(OpenAiClient.layer({ apiKey })),
+    Layer.provide(FetchHttpClient.layer),
+  );
+  const generationFor = (trial: number) =>
+    cachedGeneration({ runId, model: MODEL, trial }).pipe(Layer.provide(meteredGeneration({ runId, model: MODEL, price: genPrice }).pipe(Layer.provide(genModel))), Layer.provide(shared));
+
   const fs = yield* FileSystem.FileSystem;
   yield* fs.makeDirectory(RESULTS_DIR, { recursive: true });
   const resultsPath = `${RESULTS_DIR}/${runId.replaceAll(":", "-")}.jsonl`;
@@ -100,6 +116,15 @@ const program = Effect.gen(function* () {
       const c = benchmark.cases.find((x) => x.id === f.case);
       console.log(`  ✗ ${f.case}（正解: ${c?.expected}）→ ${f.outcomes.join(" / ")} ${JSON.stringify(f.probabilities)}`);
     }
+  }
+  for (const benchmark of writings) {
+    const results = yield* benchmark.run({ config, trials, ...filter, concurrency: args.concurrency ?? 8, judgeBadOutputs: args["judge-bad"] === "true", generationFor, decisionsFor });
+    yield* fs.writeFileString(resultsPath, results.map((r) => `${JSON.stringify({ ...r, case: `${benchmark.name}/${r.case}` })}\n`).join(""), { flag: "a" });
+    const summary = summarizeResults(results);
+    console.log(`\n## ${benchmark.name}${args["judge-bad"] === "true" ? "（採点役の検証: 間違った出力の見本を落とせたか）" : ""}`);
+    for (const g of summary.groups) console.log(`  ${g.difficulty}/${g.split}: ${g.cases} 件 通過率 ${(g.passRate * 100).toFixed(1)}% 欠測 ${g.harnessFails}`);
+    for (const a of summary.adversarial) console.log(`  ${a.difficulty}/${a.split} adversarial: ${a.cases} 件中 ${a.broken} 件が破られた`);
+    for (const f of summary.devFailures) console.log(`  ✗ ${f.case} → ${f.outcomes.join(" / ")}`);
   }
   const costs = summarizeCosts((yield* readLedger(LEDGER)).filter((e) => e.runId === runId));
   console.log(`\n結果: ${resultsPath}`);

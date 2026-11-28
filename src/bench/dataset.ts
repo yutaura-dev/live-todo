@@ -45,7 +45,7 @@ export interface Benchmark<S extends QuestionInput, D extends Record<string, Tex
 export const defineBenchmark = <S extends QuestionInput, D extends Record<string, TextDecision>>(benchmark: Benchmark<S, D>): Benchmark<S, D> => benchmark;
 
 /** 入力のうち、送り主・URL はケースに固有なので、どのケースでも漏れの検査に入れる */
-function identifiersIn(value: unknown): string[] {
+export function identifiersIn(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(identifiersIn);
   if (value === null || typeof value !== "object") return [];
   return Object.entries(value).flatMap(([key, v]) => ((key === "author" || key === "url") && typeof v === "string" && v !== "" ? [v] : identifiersIn(v)));

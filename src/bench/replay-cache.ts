@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { Context, DateTime, Effect, FileSystem, Layer, Option, Schema } from "effect";
 import { type DecisionAnswers, Decisions } from "../llm/decision/decisions.js";
+import { Generation } from "../llm/generation/generation.js";
+import type { Writing, WritingInput, WritingOutput } from "../llm/generation/writing.js";
+import type { Answer } from "../llm/shared/answer.js";
 import type { DecisionQuestion, QuestionInput, TextDecision } from "../llm/decision/question.js";
 import { CallRecord } from "../llm/shared/record.js";
 import { CostLedger } from "./cost-ledger.js";
@@ -124,6 +127,55 @@ export const cachedDecisions = (options: { readonly runId: string; readonly mode
             const result = yield* inner.ask(question, input);
             yield* cache
               .put({ key, purpose: question.purpose, version: question.version, model: options.model, answers: result.answers, record: result.record })
+              .pipe(Effect.orDie);
+            return result;
+          }),
+      });
+    }),
+  );
+
+/** 書き物のキー。指示の文までキーに入れる理由は decisionKey と同じ（版を上げ忘れても古い答えを使わないため） */
+export function generationKey<I extends WritingInput, O extends WritingOutput>(writing: Writing<I, O>, input: I["Type"], model: string, trial: number): string {
+  const encoded = Schema.encodeUnknownSync(Schema.toCodecJson(writing.input))(input);
+  const material = canonicalJson({ role: "Generation", purpose: writing.purpose, version: writing.version, model, trial, objectName: writing.objectName, instructions: writing.instructions(input), input: encoded });
+  return createHash("sha256").update(material).digest("hex");
+}
+
+/** 同じ書き物・版・指示・モデル・試行の番号・入力なら、AI を呼ばずに前の答えを返す Generation。キャッシュから返した呼び出しも台帳に費用 0 で記録する */
+export const cachedGeneration = (options: { readonly runId: string; readonly model: string; readonly trial: number }) =>
+  Layer.effect(
+    Generation,
+    Effect.gen(function* () {
+      const inner = yield* Generation;
+      const cache = yield* ReplayCache;
+      const ledger = yield* CostLedger;
+      return Generation.of({
+        write: <I extends WritingInput, O extends WritingOutput>(writing: Writing<I, O>, input: I["Type"]) =>
+          Effect.gen(function* () {
+            const key = generationKey(writing, input, options.model, options.trial);
+            const hit = yield* cache.get(key).pipe(Effect.orDie);
+            if (Option.isSome(hit)) {
+              yield* ledger
+                .record({
+                  at: DateTime.formatIso(yield* DateTime.now),
+                  runId: options.runId,
+                  role: "Generation",
+                  purpose: writing.purpose,
+                  version: writing.version,
+                  model: options.model,
+                  modelId: hit.value.record.modelId,
+                  outcome: "キャッシュから",
+                  usage: hit.value.record.usage,
+                  usd: 0,
+                  basis: null,
+                })
+                .pipe(Effect.orDie);
+              // 自分で書いた答えを読み戻すだけなので、答えの形は書いたときの書き物の型のまま
+              return { answer: hit.value.answers["output"] as Answer<O["Type"]>, record: hit.value.record };
+            }
+            const result = yield* inner.write(writing, input);
+            yield* cache
+              .put({ key, purpose: writing.purpose, version: writing.version, model: options.model, answers: { output: result.answer }, record: result.record })
               .pipe(Effect.orDie);
             return result;
           }),

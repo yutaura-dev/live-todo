@@ -31,7 +31,7 @@ export type RunOptions = {
   readonly decisionsFor: (trial: number) => Layer.Layer<Decisions>;
 };
 
-export const selectCases = <I>(cases: ReadonlyArray<BenchCase<I>>, filter: { readonly split?: Split; readonly difficulty?: Difficulty }) =>
+export const selectCases = <C extends { readonly split: Split; readonly difficulty: Difficulty }>(cases: ReadonlyArray<C>, filter: { readonly split?: Split; readonly difficulty?: Difficulty }) =>
   cases.filter((c) => (filter.split === undefined || c.split === filter.split) && (filter.difficulty === undefined || c.difficulty === filter.difficulty));
 
 /**

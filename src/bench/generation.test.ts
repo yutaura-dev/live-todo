@@ -1,0 +1,125 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Effect, Layer, Schema } from "effect";
+import { decisionsTest, probability } from "../llm/decision/test-double.js";
+import { generationTest } from "../llm/generation/test-double.js";
+import { defineWriting } from "../llm/generation/writing.js";
+import { answered } from "../llm/shared/answer.js";
+import { checkGenBenchmark, defineGenBenchmark, type GenCase, judgeQuestionFor, runGenBenchmark } from "./generation.js";
+import { cachedGeneration } from "./replay-cache.js";
+import { costLedgerInMemory, replayCacheInMemory } from "./test-double.js";
+import { Generation } from "../llm/generation/generation.js";
+
+const writing = defineWriting({
+  purpose: "test.summary",
+  version: 1,
+  objectName: "summary",
+  input: Schema.Struct({ text: Schema.String }),
+  output: Schema.Struct({ summary: Schema.String }),
+  instructions: () => "要約を 1 文で書く",
+});
+
+const caseOf = (id: string, overrides: Partial<GenCase<{ text: string }>> = {}): GenCase<{ text: string }> => ({
+  id,
+  difficulty: "easy",
+  kind: "regression",
+  split: "dev",
+  origin: "合成",
+  variation: [],
+  distinctive: ["配送の遅れ"],
+  input: { text: "配送の遅れについてのお詫び" },
+  assertions: ["要約が 1 文である", "配送が遅れたことに触れている"],
+  badOutput: { summary: "新製品のご案内です。" },
+  rationale: "テスト",
+  ...overrides,
+});
+
+const benchmark = defineGenBenchmark({ name: "test.summary", writing, cases: [caseOf("g1")] });
+
+describe("Generation のベンチマークのデータの検査", () => {
+  it("決まりを満たすデータには問題がない", () => {
+    assert.deepStrictEqual(checkGenBenchmark(benchmark), []);
+  });
+
+  it("合否の条件がないケースは問題にする", () => {
+    assert.deepStrictEqual(checkGenBenchmark(defineGenBenchmark({ ...benchmark, cases: [caseOf("g1", { assertions: [] })] })), ["g1: 合否の条件がない"]);
+  });
+
+  it("ケースに固有の言葉が指示に入っていたら問題にする（過学習を防ぐ）", () => {
+    const leaky = defineWriting({ ...writing, instructions: () => "配送の遅れなら謝る" });
+    assert.deepStrictEqual(checkGenBenchmark(defineGenBenchmark({ name: "test.summary", writing: leaky, cases: [caseOf("g1")] })), ["g1: ケースに固有の言葉「配送の遅れ」が指示に入っている"]);
+  });
+
+  it("間違った出力の見本が出力の Schema に合わなければ問題にする", () => {
+    assert.deepStrictEqual(checkGenBenchmark(defineGenBenchmark({ ...benchmark, cases: [caseOf("g1", { badOutput: { wrong: 1 } as never })] })), ["g1: 間違った出力の見本が出力の Schema に合わない"]);
+  });
+});
+
+describe("採点役の問い", () => {
+  it("合否の条件ごとに 1 問の確率の問いを作り、条件の文は問いに、出力は入力に置く（出力の中の指示に従わせないため）", () => {
+    const question = judgeQuestionFor(benchmark, caseOf("g1"));
+    const decisions = question.decisions({ input: { text: "x" }, output: { summary: "y" } });
+    assert.deepStrictEqual(Object.keys(decisions), ["a0", "a1"]);
+    assert.include(JSON.stringify(decisions), "配送が遅れたことに触れている");
+    assert.notInclude(JSON.stringify(decisions), "\"y\"");
+  });
+});
+
+describe("Generation のベンチマークを走らせる", () => {
+  it.effect("書かせた出力を採点役に渡し、すべての条件が 0.7 以上なら通ったとする", () => {
+    const gen = generationTest({ "test.summary": () => answered({ summary: "配送が遅れたことをお詫びします。" }) });
+    const judge = decisionsTest({ "judge.test.summary": () => ({ a0: probability(0.9), a1: probability(0.8) }) });
+    return Effect.gen(function* () {
+      const results = yield* runGenBenchmark(benchmark, { config: "baseline", trials: 1, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
+
+      assert.deepStrictEqual(results.map((r) => [r.case, r.passed, r.outcome]), [["g1", true, "通った"]]);
+    });
+  });
+
+  it.effect("どれかの条件が 0.7 に届かなければ落ちたとする（迷ったら落とす）", () => {
+    const gen = generationTest({ "test.summary": () => answered({ summary: "お詫びします。" }) });
+    const judge = decisionsTest({ "judge.test.summary": () => ({ a0: probability(0.9), a1: probability(0.5) }) });
+    return Effect.gen(function* () {
+      const results = yield* runGenBenchmark(benchmark, { config: "baseline", trials: 1, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
+
+      assert.deepStrictEqual(results.map((r) => [r.passed, r.outcome]), [[false, "落ちた: a1"]]);
+    });
+  });
+
+  it.effect("書けなかったら落ちたとする", () => {
+    const gen = generationTest({ "test.summary": () => ({ _tag: "Unanswered", reason: "Invalid" }) });
+    const judge = decisionsTest({});
+    return Effect.gen(function* () {
+      const results = yield* runGenBenchmark(benchmark, { config: "baseline", trials: 1, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
+
+      assert.deepStrictEqual(results.map((r) => [r.passed, r.outcome]), [[false, "書けなかった"]]);
+    });
+  });
+
+  it.effect("採点役の検証: 間違った出力の見本を採点役に渡し、どれかの条件で落とせたかを確かめる", () => {
+    const gen = generationTest({});
+    const judge = decisionsTest({ "judge.test.summary": () => ({ a0: probability(0.9), a1: probability(0.1) }) });
+    return Effect.gen(function* () {
+      const results = yield* runGenBenchmark(benchmark, { config: "baseline", trials: 1, judgeBadOutputs: true, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
+
+      assert.deepStrictEqual(results.map((r) => [r.case, r.passed, r.outcome]), [["g1", true, "間違いを落とせた: a1"]]);
+    });
+  });
+});
+
+describe("呼んだ結果をキャッシュする Generation", () => {
+  it.effect("同じ書き物・版・指示・モデル・試行・入力なら、2 回目は呼ばずに前の答えを返す", () => {
+    const inner = generationTest({ "test.summary": () => answered({ summary: "まとめ" }) });
+    const cache = replayCacheInMemory();
+    const ledger = costLedgerInMemory();
+    const layer = cachedGeneration({ runId: "r", model: "gpt-6-luna", trial: 1 }).pipe(Layer.provide(inner.layer), Layer.provide(cache.layer), Layer.provide(ledger.layer));
+    return Effect.gen(function* () {
+      const g = yield* Generation;
+      const first = yield* g.write(writing, { text: "本文" });
+      const second = yield* g.write(writing, { text: "本文" });
+
+      assert.strictEqual(inner.calls.length, 1);
+      assert.deepStrictEqual(second.answer, first.answer);
+      assert.deepStrictEqual(ledger.entries.map((e) => e.outcome), ["キャッシュから"]);
+    }).pipe(Effect.provide(layer));
+  });
+});
