@@ -96,7 +96,7 @@ pnpm bench --difficulty easy --split dev --trials 1 --max-usd 0.2 --config basel
 - 採点役（Decisions）は、語が入っているか・日付が同じかを確率では正しく答えられない（「工数報告」の題に「工数」が入っているかを 0.05 と答える、JST 23:00 と 14:00Z を別の時点と読む）。こうした条件はコードで判定する
 - 採点役に「文字列が含まれていれば満たす」のような読み方を足すと、採点が甘くなって間違った見本を通すようになった
 - 書き物の指示に条件付きの一文を足すと、関係のない種類の入力の書き方まで変わり、回帰することが多い。入力で指示を切り替える（`instructions(input)`）と副作用は抑えられるが、狙った失敗には効かなかった
-- plan.draft は推論を low にしても良くならなかった（勝ち 5 / 負け 6）
+- plan.draft は推論を low にしても良くならなかった（勝ち 5 / 負け 6）。catalog の操作と待つ条件を指示の側に並べる案も、勝ち 8 / 負け 7（h-07 が 3/3 → 0/3）で採らなかった
 - temperature 0（`--gen-temperature 0`）は、extract-work では揺れが消えて勝ち 4 / 負け 0（medium 25/30 → 27/30）だったが、plan.draft（easy 11/20）・proposal.reason（easy 17/20）・task.rewrite（medium 12/20）では同じか悪くなった。temperature 0 でも試行の食い違いは残る（plan.draft で 9 ケース）。全体の既定にはしない
 - Generation の層は、出力の Schema に合わない答えを 1 回だけ書き直させ、それでも合わなければ書けなかった（Invalid）にする。Schema に合わない答えは dev で 6 試行 → 0 試行になった
 
