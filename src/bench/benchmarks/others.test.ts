@@ -39,13 +39,12 @@ describe("残りの問いの答えを、アプリの振る舞いにする", () =
     assert.deepStrictEqual([0.9, 0.45, 0.1].map((p) => blocksOthersOutcome({ blocksOthers: answered({ probability: p }) })), ["止めている", "迷った", "止めていない"]);
   });
 
-  it("優先度は、閾値以上のラベル、届かなければラベル未定", () => {
-    type Level = "それより先でよい" | "30 日以内" | "10 日以内" | "3 日以内" | "今日中" | "今すぐ";
-    const rate = (probabilities: Record<Level, number>) => answered({ rating: 0, label: "今日中" as Level, probabilities });
+  it("優先度は、期限ごとの答えから決めたラベル、決まらなければラベル未定", () => {
+    const p = (x: number) => answered({ probability: x });
     assert.deepStrictEqual(
       [
-        priorityLevelOutcome({ level: rate({ それより先でよい: 0, "30 日以内": 0, "10 日以内": 0, "3 日以内": 0.1, 今日中: 0.8, 今すぐ: 0.1 }) }),
-        priorityLevelOutcome({ level: rate({ それより先でよい: 0.2, "30 日以内": 0.2, "10 日以内": 0.2, "3 日以内": 0.2, 今日中: 0.1, 今すぐ: 0.1 }) }),
+        priorityLevelOutcome({ now: p(0.05), today: p(0.9), within3: p(0.95), within10: p(0.95), within30: p(0.95) }),
+        priorityLevelOutcome({ now: p(0.05), today: p(0.45), within3: p(0.9), within10: p(0.95), within30: p(0.95) }),
       ],
       ["今日中", "ラベル未定"],
     );

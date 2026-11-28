@@ -8,6 +8,7 @@ import { type AnyBenchmark, eraseBenchmark } from "../any-benchmark.js";
 import { defineBenchmark } from "../dataset.js";
 import { arrivalImpactCases } from "../datasets/others/arrival-impact.js";
 import { detachNeedsReplanCases } from "../datasets/others/detach-needs-replan.js";
+import { detachNeedsReplanHeldoutExtraCases } from "../datasets/others/detach-needs-replan.heldout-extra.js";
 import { blocksOthersCases } from "../datasets/others/blocks-others.js";
 import { priorityLevelCases } from "../datasets/others/priority-level.js";
 import { blockingNowCases } from "../datasets/others/blocking-now.js";
@@ -35,7 +36,7 @@ export function blocksOthersOutcome(answers: DecisionAnswers<ReturnType<typeof b
   return band === "高い" ? "止めている" : band === "低い" ? "止めていない" : "迷った";
 }
 
-export const priorityLevelOutcome = (answers: DecisionAnswers<ReturnType<typeof priorityLevelQuestion.decisions>>): string => interpretPriorityLevel(answers.level);
+export const priorityLevelOutcome = (answers: DecisionAnswers<ReturnType<typeof priorityLevelQuestion.decisions>>): string => interpretPriorityLevel(answers);
 
 export const blockingNowOutcome = (answers: DecisionAnswers<ReturnType<typeof blockingNowQuestion.decisions>>): string => interpretBlockingNow(answers.now);
 
@@ -80,7 +81,7 @@ export function otherBenchmarks(): ReadonlyArray<AnyBenchmark> {
         question: detachNeedsReplanQuestion,
         labels: { decisive: ["計画を見直す", "計画はそのまま"], deferred: "迷った" },
         outcomeOf: detachOutcome,
-        cases: detachNeedsReplanCases,
+        cases: [...detachNeedsReplanCases, ...detachNeedsReplanHeldoutExtraCases],
       }),
     ),
     eraseBenchmark(

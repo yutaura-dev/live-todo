@@ -101,23 +101,25 @@ describe("事実を外したあと、計画を見直すか（まだの手順ご�
   });
 });
 
-describe("優先度のラベル", () => {
-  it("いちばん確率の高いラベルが閾値以上なら、そのラベル", () => {
-    assert.strictEqual(
-      interpretPriorityLevel(
-        answered({ rating: 2, label: "10 日以内", probabilities: { それより先でよい: 0.05, "30 日以内": 0.1, "10 日以内": 0.7, "3 日以内": 0.1, 今日中: 0.05, 今すぐ: 0 } }),
-      ),
-      "10 日以内",
-    );
+describe("優先度のラベル（期限ごとに、そこまで待つと間に合わないかを聞いて決める）", () => {
+  const p = (x: number) => answered({ probability: x });
+  const by = (now: number, today: number, within3: number, within10: number, within30: number) => ({ now: p(now), today: p(today), within3: p(within3), within10: p(within10), within30: p(within30) });
+
+  it("早い方から見て、最初に高くなった期限をラベルにする（それより早い期限はすべて低い）", () => {
+    assert.strictEqual(interpretPriorityLevel(by(0.05, 0.1, 0.2, 0.9, 0.95)), "10 日以内");
+    assert.strictEqual(interpretPriorityLevel(by(0.9, 0.95, 0.95, 0.95, 0.95)), "今すぐ");
   });
 
-  it("閾値に届かなければラベル未定（低い優先度とは扱わない）", () => {
-    assert.strictEqual(
-      interpretPriorityLevel(
-        answered({ rating: 2, label: "10 日以内", probabilities: { それより先でよい: 0.2, "30 日以内": 0.2, "10 日以内": 0.3, "3 日以内": 0.2, 今日中: 0.1, 今すぐ: 0 } }),
-      ),
-      "ラベル未定",
-    );
+  it("どの期限も低ければ、それより先でよい", () => {
+    assert.strictEqual(interpretPriorityLevel(by(0.01, 0.02, 0.05, 0.1, 0.2)), "それより先でよい");
+  });
+
+  it("最初に高くなる期限の手前に間の期限があれば、ラベル未定（低い優先度とは扱わない）", () => {
+    assert.strictEqual(interpretPriorityLevel(by(0.05, 0.45, 0.9, 0.95, 0.95)), "ラベル未定");
+  });
+
+  it("答えなかった期限があれば、ラベル未定", () => {
+    assert.strictEqual(interpretPriorityLevel({ ...by(0.05, 0.1, 0.2, 0.9, 0.95), today: unanswered("Refused") }), "ラベル未定");
   });
 
   it("他の人を止めている Task は、今すぐと判定できなければ今日中（今日中より下げない）", () => {
