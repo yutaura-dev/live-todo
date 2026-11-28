@@ -28,12 +28,15 @@ export const factRequestsWorkQuestion = defineQuestion({
 /** 判定 1: この事実は、候補の Task の事実か（候補ごと。緩めに紐づける） */
 export const factBelongsToTaskQuestion = defineQuestion({
   purpose: "routing.fact-belongs-to-task",
-  version: 1,
+  version: 2,
   input: Schema.Struct({ fact: FactMaterial, task: TaskMaterial }),
   decisions: () => ({
     belongs: Decision.probability({
       instructions: `この事実（fact）は、この Task（task）を進める・終えるための事実か。同じ件の続き・同じ相手との同じ用件・Task の計画に関わる知らせなら当てはまる。${TRUST}`,
-      criteria: { true: "この Task の事実である", false: "この Task とは別の用件" },
+      criteria: {
+        true: "この Task の事実である（ユーザー本人の作業が要るかは問わない。その件が済んだ・不要になった・取りやめになったという知らせも含む）",
+        false: "この Task とは別の用件",
+      },
     }),
   }),
 });

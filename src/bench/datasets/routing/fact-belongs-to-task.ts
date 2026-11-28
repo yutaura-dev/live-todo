@@ -647,3 +647,33 @@ export const factBelongsToTaskCases: ReadonlyArray<BenchCase<Input>> = [
     "顧客との四半期レビューの予定で、家の換気扇の掃除とは関係がない。",
   ),
 ];
+
+// やりすぎの検出（trap）: 「済んだ・不要になったという知らせも含む」と広げたので、同じ相手・似た場面だが別の件が済んだ知らせを置く
+const trap = (n: number, variation: ReadonlyArray<string>, distinctive: ReadonlyArray<string>, input: Input, rationale: string): BenchCase<Input> => ({
+  id: "bel-t-" + String(n).padStart(2, "0"),
+  difficulty: "hard",
+  kind: "trap",
+  split: "dev",
+  origin: "合成",
+  variation,
+  distinctive,
+  input,
+  expected: "紐づけない",
+  acceptable: ["紐づけない"],
+  rationale,
+});
+
+export const factBelongsToTaskTraps: ReadonlyArray<BenchCase<Input>> = [
+  trap(1, ["slack", "DM", "同じ相手の別件が不要になった"], ["#98 の件"], {
+    task: task("task-bt01", "山田さんの PR #120（検索のページ送り）をレビューする", "まだ読んでいない。今日中に一度目を通す", [{ id: "f-bt01-1", source: "github", kind: "PR", title: "検索結果のページ送りを直す #120" }], [step("PR #120 を読んでコメントする", { completes: true, effort: "normal" })]),
+    fact: fact("f-bt01-2", "slack", "DM", "山田 との DM", null, ["参加者: 自分・山田"], [
+      { author: "山田 恵太", at: "2026-11-28T15:10:00+09:00", text: "前にお願いしてた #98 の件、方針が変わって不要になったのでクローズしました！お騒がせしました🙇" },
+    ]),
+  }, "同じ山田さんからだが、不要になったのは別の PR #98 で、レビュー中の #120 の件ではない"),
+  trap(2, ["gmail", "メール", "似た場面の別の予約が取りやめ"], ["カットのご予約"], {
+    task: task("task-bt02", "さくら歯科の定期検診の予約を取り直す", "12/3 の予約に行けなくなった。別の日に取り直す", [{ id: "f-bt02-1", source: "gmail", kind: "メール", title: "さくら歯科 ご予約確認（12/3）" }], [step("電話して日を変える", { completes: true, effort: "easy" })]),
+    fact: fact("f-bt02-2", "gmail", "メール", "【ヘアサロン Lumo】ご予約キャンセルのお知らせ", null, ["自分: To に入っている"], [
+      { author: "Lumo 予約システム <noreply@lumo-salon.example>", at: "2026-11-28T09:00:00+09:00", text: "12/3（木）11:00 のカットのご予約はキャンセルされました。またのご来店をお待ちしております。" },
+    ]),
+  }, "同じ日の予約の取りやめの知らせだが、美容院の予約で、歯科の予約を取り直す件ではない"),
+];

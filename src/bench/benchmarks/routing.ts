@@ -8,7 +8,7 @@ import {
 } from "../../llm/decision/questions/routing.js";
 import { type AnyBenchmark, eraseBenchmark } from "../any-benchmark.js";
 import { type BenchCase, defineBenchmark } from "../dataset.js";
-import { factBelongsToTaskCases } from "../datasets/routing/fact-belongs-to-task.js";
+import { factBelongsToTaskCases, factBelongsToTaskTraps } from "../datasets/routing/fact-belongs-to-task.js";
 import { factBelongsToTaskHardCases } from "../datasets/routing/fact-belongs-to-task.hard.js";
 import { factBelongsToTaskMediumCases } from "../datasets/routing/fact-belongs-to-task.medium.js";
 import { factRequestsWorkCases, factRequestsWorkTraps } from "../datasets/routing/fact-requests-work.js";
@@ -66,7 +66,7 @@ export function routingBenchmarks(options: { readonly real: ReadonlyArray<RealCa
         question: factBelongsToTaskQuestion,
         labels: { decisive: ["紐づける", "紐づけない"], deferred: null },
         outcomeOf: factBelongsOutcome,
-        cases: [...factBelongsToTaskCases, ...factBelongsToTaskMediumCases, ...factBelongsToTaskHardCases, ...realFor<(typeof factBelongsToTaskCases)[number]["input"]>(options.real, factBelongsToTaskQuestion.purpose)],
+        cases: [...factBelongsToTaskCases, ...factBelongsToTaskTraps, ...factBelongsToTaskMediumCases, ...factBelongsToTaskHardCases, ...realFor<(typeof factBelongsToTaskCases)[number]["input"]>(options.real, factBelongsToTaskQuestion.purpose)],
       }),
     ),
     eraseBenchmark(
