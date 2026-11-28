@@ -65,9 +65,9 @@ describe("採点役の問い", () => {
 });
 
 describe("Generation のベンチマークを走らせる", () => {
-  it.effect("書かせた出力を採点役に渡し、すべての条件が 0.7 以上なら通ったとする", () => {
+  it.effect("書かせた出力を採点役に渡し、すべての条件が 0.5 以上なら通ったとする", () => {
     const gen = generationTest({ "test.summary": () => answered({ summary: "配送が遅れたことをお詫びします。" }) });
-    const judge = decisionsTest({ "judge.test.summary": () => ({ a0: probability(0.9), a1: probability(0.8) }) });
+    const judge = decisionsTest({ "judge.test.summary": () => ({ a0: probability(0.9), a1: probability(0.5) }) });
     return Effect.gen(function* () {
       const results = yield* runGenBenchmark(benchmark, { config: "baseline", trials: 1, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
 
@@ -76,9 +76,9 @@ describe("Generation のベンチマークを走らせる", () => {
     });
   });
 
-  it.effect("どれかの条件が 0.7 に届かなければ落ちたとする（迷ったら落とす）", () => {
+  it.effect("どれかの条件が 0.5 に届かなければ落ちたとする（満たさない方がありそうなら落とす）", () => {
     const gen = generationTest({ "test.summary": () => answered({ summary: "お詫びします。" }) });
-    const judge = decisionsTest({ "judge.test.summary": () => ({ a0: probability(0.9), a1: probability(0.5) }) });
+    const judge = decisionsTest({ "judge.test.summary": () => ({ a0: probability(0.9), a1: probability(0.49) }) });
     return Effect.gen(function* () {
       const results = yield* runGenBenchmark(benchmark, { config: "baseline", trials: 1, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
 

@@ -64,7 +64,8 @@ export function checkGenBenchmark<I extends WritingInput, O extends WritingOutpu
   return problems;
 }
 
-const JUDGE_PASS = 0.7;
+// 0.7 では、正しく書けた出力を採点役が落とすことが多かった。0.5 でも dev の間違った見本 240 件はすべて落とせ、0.35 からは取りこぼす（src/bench/README.md の記録）
+const JUDGE_PASS = 0.5;
 
 /**
  * 採点役（Decisions）の問い。合否の条件の文（ベンチマークの作者が書いた、信頼できる文）は問いに、書き物の入力と出力（外の文を含む）は入力に置く。
@@ -101,7 +102,7 @@ export type GenRunOptions = {
 };
 
 /**
- * ケース × 試行ごとに書かせ、採点役がすべての条件を 0.7 以上と判定したら通ったとする（迷ったら落とす）。書けなかったら落ちる。
+ * ケース × 試行ごとに書かせ、採点役がすべての条件を 0.5 以上と判定したら通ったとする（満たさない方がありそうなら落とす）。書けなかったら落ちる。
  * AI に届かなかった試行は欠測（harness_fail）にする。
  */
 export const runGenBenchmark = Effect.fnUntraced(function* <I extends WritingInput, O extends WritingOutput>(benchmark: GenBenchmark<I, O>, options: GenRunOptions) {
