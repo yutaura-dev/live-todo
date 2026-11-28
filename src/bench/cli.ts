@@ -39,6 +39,8 @@ const Args = Schema.Struct({
   concurrency: Schema.optionalKey(Schema.NumberFromString),
   "budget-usd": Schema.optionalKey(Schema.NumberFromString),
   "judge-bad": Schema.optionalKey(Schema.Literals(["true", "false"])),
+  /** 書き物の推論の深さ（既定は none）。アプリの既定と違う設定を試すときだけ使う */
+  "gen-reasoning": Schema.optionalKey(Schema.Literals(["none", "low", "medium"])),
 });
 
 function parseFlags(argv: ReadonlyArray<string>): Record<string, string> {
@@ -91,14 +93,17 @@ const program = Effect.gen(function* () {
   const decisionsFor = (trial: number) =>
     cachedDecisions({ runId, model: MODEL, trial }).pipe(Layer.provide(meteredDecisions({ runId, model: MODEL, price }).pipe(Layer.provide(model))), Layer.provide(shared));
 
+  const genReasoning = args["gen-reasoning"] ?? "none";
+  // 推論の設定が違えば答えも違うので、キャッシュのキーのモデル名に含める（既定の none はキーを変えない）
+  const genCacheModel = genReasoning === "none" ? MODEL : `${MODEL}+reasoning:${genReasoning}`;
   const genModel = generationFromModel.pipe(
     // 推論を切る理由: 書き物は決まった形の短い文章で、考えた分の出力トークンにも料金がかかるため（アプリの判定と同じ）
-    Layer.provide(OpenAiLanguageModel.model(MODEL, { reasoning: { effort: "none" } })),
+    Layer.provide(OpenAiLanguageModel.model(MODEL, { reasoning: { effort: genReasoning } })),
     Layer.provide(OpenAiClient.layer({ apiKey })),
     Layer.provide(FetchHttpClient.layer),
   );
   const generationFor = (trial: number) =>
-    cachedGeneration({ runId, model: MODEL, trial }).pipe(Layer.provide(meteredGeneration({ runId, model: MODEL, price: genPrice }).pipe(Layer.provide(genModel))), Layer.provide(shared));
+    cachedGeneration({ runId, model: genCacheModel, trial }).pipe(Layer.provide(meteredGeneration({ runId, model: MODEL, price: genPrice }).pipe(Layer.provide(genModel))), Layer.provide(shared));
 
   const fs = yield* FileSystem.FileSystem;
   yield* fs.makeDirectory(RESULTS_DIR, { recursive: true });

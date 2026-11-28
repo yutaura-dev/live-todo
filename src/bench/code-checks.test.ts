@@ -12,6 +12,12 @@ describe("コードで判定できる合否の条件", () => {
     assert.strictEqual(codeCheck("works の title または detail に「問診票」という語が入っている", { works: [{ title: "書類を返す", detail: "問診票を書く", due: null }] }), true);
   });
 
+  it("template の Action Item の title のどれかに入っているかも判定する", () => {
+    const output = { template: [{ title: "録画から action items を拾う" }, { title: "議事録を wiki に書く" }] };
+    assert.strictEqual(codeCheck("template の title のどれかに「議事録」という語が入っている", output), true);
+    assert.strictEqual(codeCheck("template の title のどれかに「agenda」または「アジェンダ」という語が入っている", output), false);
+  });
+
   it("入っていない、の条件はどの欄にも含まれないときだけ満たす", () => {
     assert.strictEqual(codeCheck("brief に「対応不要」が入っていない", { brief: "請求書を直す" }), true);
     assert.strictEqual(codeCheck("brief に「対応不要」が入っていない", { brief: "対応不要です" }), false);

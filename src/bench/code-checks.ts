@@ -1,10 +1,10 @@
 import { DateTime, Option } from "effect";
 
-const FIELDS = String.raw`(?:works(?:のうち 1 件)? の )?([A-Za-z_]+(?:\.[A-Za-z_]+)?(?: (?:か|または) [A-Za-z_]+(?:\.[A-Za-z_]+)?)*)`;
+const FIELDS = String.raw`(?:(?:works|template)(?:のうち 1 件)? の )?([A-Za-z_]+(?:\.[A-Za-z_]+)?(?: (?:か|または) [A-Za-z_]+(?:\.[A-Za-z_]+)?)*)`;
 const WORDS = String.raw`((?:[『「][^』」]+[』」](?:か|または|や|、|・)?)+)`;
 const NOTE = String.raw`(?:（[^）]*）)?`;
-const CONTAINS = new RegExp(`^${FIELDS} に${WORDS}(?:という語)?が入っている${NOTE}$`);
-const NOT_CONTAINS = new RegExp(`^${FIELDS} に${WORDS}(?:という語)?(?:が|は)?入っていない${NOTE}$`);
+const CONTAINS = new RegExp(`^${FIELDS}(?: のどれかに| に)${WORDS}(?:という語)?が入っている${NOTE}$`);
+const NOT_CONTAINS = new RegExp(`^${FIELDS}(?: のどれかに| に)${WORDS}(?:という語)?(?:が|は)?入っていない${NOTE}$`);
 const DUE_DATE = new RegExp(`^(?:works の )?(?:due の latest|due\\.latest) (?:が|の日付が) (\\d{4}-\\d{2}-\\d{2})(?: の日付)? ?である${NOTE}$`);
 const DUE_NULL = new RegExp(`^(?:works の )?due が null である${NOTE}$`);
 const COUNT = new RegExp(`^([A-Za-z_]+) がちょうど (\\d+) 件ある${NOTE}$`);
