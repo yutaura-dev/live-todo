@@ -45,14 +45,23 @@ export const factBelongsToTaskQuestion = defineQuestion({
  * 判定 2: 紐づけた Task ごとに、事実が求める作業が、Task の完了条件をすべて満たしたあとも意味を持つか。
  * 「一緒に終わるか」と未来を推測させず、手元の完了条件（plan の completes）と比べさせる（routing.spec）。
  */
+// 完了条件がもう満たされていることを、アプリが持つ状態から問いに書き添える。文面の言い換えで直らなかったため（src/bench/README.md の記録）。
+// 書き添えるのは列挙値から作った文だけで、外の人の文は入れない
+const COMPLETION_MET = "この Task の完了条件は、すでにすべて満たされている。";
+const completionMet = (task: TaskMaterial) => {
+  const conditions = task.plan.filter((line) => line.completes);
+  return task.completion === "満たした" || (conditions.length > 0 && conditions.every((line) => line.status !== "まだ"));
+};
+
 export const workOutlivesTaskQuestion = defineQuestion({
   purpose: "routing.work-outlives-task",
-  version: 2,
+  version: 3,
   input: Schema.Struct({ work: Work, task: TaskMaterial }),
-  decisions: () => ({
+  decisions: (input) => ({
     outlives: Decision.probability({
       instructions:
-        "この作業（work）は、この Task（task）の完了条件（plan のうち completes が true のもの）をすべて満たしたあとも、まだやる必要が残っている作業か。完了条件を満たすために先に済ませる作業（前提・途中の手順）は残らない。完了条件と関係のない別の用件の作業は、完了条件を満たしても残る。作業の成果があとまで役に立つかではなく、完了条件を満たしたあとにやる必要が残るかで決める。",
+        "この作業（work）は、この Task（task）の完了条件（plan のうち completes が true のもの）をすべて満たしたあとも、まだやる必要が残っている作業か。完了条件を満たすために先に済ませる作業（前提・途中の手順）は残らない。完了条件と関係のない別の用件の作業は、完了条件を満たしても残る。作業の成果があとまで役に立つかではなく、完了条件を満たしたあとにやる必要が残るかで決める。" +
+        (completionMet(input.task) ? COMPLETION_MET : ""),
       criteria: {
         true: "完了条件を満たしても、この作業はまだやる必要が残る（別の Task にする）",
         false: "完了条件を満たすまでに済ませるか、満たせば要らなくなる（この Task の計画に足す）",

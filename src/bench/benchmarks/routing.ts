@@ -19,6 +19,8 @@ import { workNeedsNewActionHardCases } from "../datasets/routing/work-needs-new-
 import { workNeedsNewActionMediumCases } from "../datasets/routing/work-needs-new-action.medium.js";
 import { workOutlivesTaskCases } from "../datasets/routing/work-outlives-task.js";
 import { workOutlivesTaskHardCases } from "../datasets/routing/work-outlives-task.hard.js";
+import { workOutlivesTaskHardExtraCases } from "../datasets/routing/work-outlives-task.hard-extra.js";
+import { workOutlivesTaskHardHeldoutExtraCases } from "../datasets/routing/work-outlives-task.hard-heldout-extra.js";
 import { workOutlivesTaskMediumCases } from "../datasets/routing/work-outlives-task.medium.js";
 
 // 区分からアプリの振る舞いへの対応は routing.spec の判断表に合わせる（作業を求めるかは、低いときだけ作業の切り出しを呼ばない）
@@ -75,7 +77,7 @@ export function routingBenchmarks(options: { readonly real: ReadonlyArray<RealCa
         question: workOutlivesTaskQuestion,
         labels: { decisive: ["計画に足す", "新しい Task の候補にする"], deferred: "足す提案にする" },
         outcomeOf: workOutlivesOutcome,
-        cases: [...workOutlivesTaskCases, ...workOutlivesTaskMediumCases, ...workOutlivesTaskHardCases, ...realFor<(typeof workOutlivesTaskCases)[number]["input"]>(options.real, workOutlivesTaskQuestion.purpose)],
+        cases: [...workOutlivesTaskCases, ...workOutlivesTaskMediumCases, ...workOutlivesTaskHardCases, ...workOutlivesTaskHardExtraCases, ...workOutlivesTaskHardHeldoutExtraCases, ...realFor<(typeof workOutlivesTaskCases)[number]["input"]>(options.real, workOutlivesTaskQuestion.purpose)],
       }),
     ),
     eraseBenchmark(
