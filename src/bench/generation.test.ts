@@ -72,6 +72,7 @@ describe("Generation のベンチマークを走らせる", () => {
       const results = yield* runGenBenchmark(benchmark, { config: "baseline", trials: 1, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
 
       assert.deepStrictEqual(results.map((r) => [r.case, r.passed, r.outcome]), [["g1", true, "通った"]]);
+      assert.deepStrictEqual(results[0]?.output, { summary: "配送が遅れたことをお詫びします。" });
     });
   });
 
