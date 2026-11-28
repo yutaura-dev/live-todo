@@ -14,14 +14,32 @@ const writing = defineWriting({
   instructions: () => "要約を 1 文で書く",
 });
 
-function modelReplying(reply: () => Effect.Effect<string, AiError.AiError>) {
+type ReportedUsage = { total: number; cacheRead: number; cacheWrite: number | undefined; output: number };
+
+function modelReplying(reply: () => Effect.Effect<string, AiError.AiError>, usage?: ReportedUsage) {
   const prompts: LanguageModel.ProviderOptions["prompt"][] = [];
   const model = Layer.effect(
     LanguageModel.LanguageModel,
     LanguageModel.make({
       generateText: (options) => {
         prompts.push(options.prompt);
-        return reply().pipe(Effect.map((text) => [{ type: "text" as const, text }]));
+        return reply().pipe(
+          Effect.map((text) => [
+            { type: "text" as const, text },
+            ...(usage === undefined
+              ? []
+              : [
+                  {
+                    type: "finish" as const,
+                    reason: "stop" as const,
+                    usage: {
+                      inputTokens: { uncached: usage.total - usage.cacheRead, total: usage.total, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite },
+                      outputTokens: { total: usage.output, text: usage.output, reasoning: 0 },
+                    },
+                  },
+                ]),
+          ]),
+        );
       },
       streamText: () => {
         throw new Error("使わない");
@@ -42,6 +60,22 @@ describe("Generation（Structured Output で、決まった形の文章を書く
       const result = yield* run;
       assert.deepStrictEqual(result.answer, answered({ summary: "まとめ" }));
       assert.deepStrictEqual({ role: result.record.role, purpose: result.record.purpose, version: result.record.version }, { role: "Generation", purpose: "test.summary", version: 2 });
+    }).pipe(Effect.provide(fake.layer));
+  });
+
+  it.effect("入力・出力のトークン数に加えて、キャッシュを読んだ・書いたトークン数を記録する（費用の計算で単価が違うため）", () => {
+    const fake = modelReplying(() => Effect.succeed(JSON.stringify({ summary: "まとめ" })), { total: 3000, cacheRead: 2048, cacheWrite: 512, output: 40 });
+    return Effect.gen(function* () {
+      const result = yield* run;
+      assert.deepStrictEqual(result.record.usage, { inputTokens: 3000, outputTokens: 40, cacheReadTokens: 2048, cacheWriteTokens: 512 });
+    }).pipe(Effect.provide(fake.layer));
+  });
+
+  it.effect("キャッシュに書いたトークン数を provider が返さなければ、0 ではなく分からない（null）にする", () => {
+    const fake = modelReplying(() => Effect.succeed(JSON.stringify({ summary: "まとめ" })), { total: 3000, cacheRead: 0, cacheWrite: undefined, output: 40 });
+    return Effect.gen(function* () {
+      const result = yield* run;
+      assert.deepStrictEqual(result.record.usage, { inputTokens: 3000, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: null });
     }).pipe(Effect.provide(fake.layer));
   });
 

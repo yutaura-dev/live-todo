@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import { LanguageModel } from "effect/ai";
 import { type Answer, answered, fromAiError } from "../shared/answer.js";
 import { AiUnreachableError } from "../shared/errors.js";
-import type { CallRecord } from "../shared/record.js";
+import type { CallRecord, Usage } from "../shared/record.js";
 import type { Writing, WritingInput, WritingOutput } from "./writing.js";
 
 export interface GenerationResult<A> {
@@ -21,7 +21,7 @@ export class Generation extends Context.Service<
 const recordOf = (
   writing: { readonly purpose: string; readonly version: number },
   answer: Answer<unknown>,
-  usage: { inputTokens: number | null; outputTokens: number | null },
+  usage: Usage,
 ): CallRecord => ({
   role: "Generation",
   purpose: writing.purpose,
@@ -48,7 +48,12 @@ export const generationFromModel = Layer.effect(
             { role: "user", content: JSON.stringify(encoded) },
           ],
         });
-        const usage = { inputTokens: response.usage.inputTokens.total ?? null, outputTokens: response.usage.outputTokens.total ?? null };
+        const usage: Usage = {
+          inputTokens: response.usage.inputTokens.total ?? null,
+          outputTokens: response.usage.outputTokens.total ?? null,
+          cacheReadTokens: response.usage.inputTokens.cacheRead ?? null,
+          cacheWriteTokens: response.usage.inputTokens.cacheWrite ?? null,
+        };
         const answer = answered(response.value as O["Type"]);
         return { answer, record: recordOf(writing, answer, usage) };
       }).pipe(
@@ -57,7 +62,7 @@ export const generationFromModel = Layer.effect(
           if (classified._tag === "Unreachable") {
             return Effect.fail(new AiUnreachableError({ role: "Generation", purpose: writing.purpose, reason: classified.reason }));
           }
-          return Effect.succeed({ answer: classified, record: recordOf(writing, classified, { inputTokens: null, outputTokens: null }) });
+          return Effect.succeed({ answer: classified, record: recordOf(writing, classified, { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null }) });
         }),
       ) as Effect.Effect<GenerationResult<O["Type"]>, AiUnreachableError>;
     return Generation.of({ write });
