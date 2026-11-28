@@ -47,12 +47,16 @@ export const factBelongsToTaskQuestion = defineQuestion({
  */
 export const workOutlivesTaskQuestion = defineQuestion({
   purpose: "routing.work-outlives-task",
-  version: 1,
+  version: 2,
   input: Schema.Struct({ work: Work, task: TaskMaterial }),
   decisions: () => ({
     outlives: Decision.probability({
-      instructions: "この作業（work）は、この Task（task）の完了条件（plan のうち completes が true のもの）をすべて満たしたあとも、やる意味が残るか。",
-      criteria: { true: "完了条件を満たしても、この作業はまだ要る（別の Task にする）", false: "完了条件を満たせば、この作業も要らなくなる（この Task の計画に足す）" },
+      instructions:
+        "この作業（work）は、この Task（task）の完了条件（plan のうち completes が true のもの）をすべて満たしたあとも、まだやる必要が残っている作業か。完了条件を満たすために先に済ませる作業（前提・途中の手順）は残らない。完了条件と関係のない別の用件の作業は、完了条件を満たしても残る。作業の成果があとまで役に立つかではなく、完了条件を満たしたあとにやる必要が残るかで決める。",
+      criteria: {
+        true: "完了条件を満たしても、この作業はまだやる必要が残る（別の Task にする）",
+        false: "完了条件を満たすまでに済ませるか、満たせば要らなくなる（この Task の計画に足す）",
+      },
     }),
   }),
 });
