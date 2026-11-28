@@ -28,7 +28,7 @@ export const extractWorkWriting = defineWriting({
 /** 新しい Task の題・今の状況・期日（自動で作る Task と、新しい Task の提案の両方）。他の人を止めているかは Decisions が判定する */
 export const taskDraftWriting = defineWriting({
   purpose: "task.draft",
-  version: 1,
+  version: 2,
   objectName: "task_draft",
   input: Schema.Struct({ work: Work, facts: Schema.Array(FactMaterial) }),
   output: Schema.Struct({ title: Schema.String, brief: Schema.String, due: Schema.NullOr(DueDate) }),
@@ -36,7 +36,7 @@ export const taskDraftWriting = defineWriting({
     [
       "この作業（work）を、ユーザー本人の Task として書いてください。",
       "- title: 何をするか。Source の言葉ではなく、自分がやることの言い方で短く",
-      "- brief: 今の状況と次の一手を 1〜2 文で",
+      "- brief: 今の状況と次の一手を 1〜2 文で。事実（facts）に、この作業に効く事情（期日の変更・材料どうしの食い違い・遅れたときの影響・やるかどうかの条件）が書かれていれば、それも入れる",
       "- due: 事実に期日が書かれているときだけ。元の書き方を text に残す",
       `- ${TRUST}`,
     ].join("\n"),
