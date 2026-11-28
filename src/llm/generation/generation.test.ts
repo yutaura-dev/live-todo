@@ -54,6 +54,25 @@ const run = Effect.gen(function* () {
 });
 
 describe("Generation（Structured Output で、決まった形の文章を書く）", () => {
+  it.effect("出力の Schema に合わない答えが返ったら、1 回だけ書き直させる", () => {
+    let calls = 0;
+    const fake = modelReplying(() => Effect.sync(() => (++calls === 1 ? JSON.stringify({ summary: null }) : JSON.stringify({ summary: "まとめ" }))));
+    return Effect.gen(function* () {
+      const result = yield* run;
+      assert.deepStrictEqual(result.answer, answered({ summary: "まとめ" }));
+      assert.strictEqual(calls, 2);
+    }).pipe(Effect.provide(fake.layer));
+  });
+
+  it.effect("書き直しても Schema に合わなければ、書けなかった（Invalid）にする（使えない答えをアプリに渡さないため）", () => {
+    const fake = modelReplying(() => Effect.succeed(JSON.stringify({ summary: null })));
+    return Effect.gen(function* () {
+      const result = yield* run;
+      assert.deepStrictEqual(result.answer, unanswered("Invalid"));
+      assert.strictEqual(fake.prompts.length, 2);
+    }).pipe(Effect.provide(fake.layer));
+  });
+
   it.effect("出力の Schema に合う答えを返し、書き物の ID と版を記録する", () => {
     const fake = modelReplying(() => Effect.succeed(JSON.stringify({ summary: "まとめ" })));
     return Effect.gen(function* () {

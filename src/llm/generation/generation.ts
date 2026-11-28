@@ -1,6 +1,6 @@
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Exit, Layer, Schema } from "effect";
 import { LanguageModel } from "effect/ai";
-import { type Answer, answered, fromAiError } from "../shared/answer.js";
+import { type Answer, answered, fromAiError, unanswered } from "../shared/answer.js";
 import { AiUnreachableError } from "../shared/errors.js";
 import type { CallRecord, Usage } from "../shared/record.js";
 import type { Writing, WritingInput, WritingOutput } from "./writing.js";
@@ -54,7 +54,9 @@ export const generationFromModel = Layer.effect(
           cacheReadTokens: response.usage.inputTokens.cacheRead ?? null,
           cacheWriteTokens: response.usage.inputTokens.cacheWrite ?? null,
         };
-        const answer = answered(response.value as O["Type"]);
+        // provider によっては、出力の Schema に合わない値（数のはずの欄が null など）をそのまま返すので、ここで確かめる
+        const valid = Exit.isSuccess(Schema.encodeUnknownExit(Schema.toCodecJson(writing.output))(response.value));
+        const answer: Answer<O["Type"]> = valid ? answered(response.value as O["Type"]) : unanswered("Invalid");
         return { answer, record: recordOf(writing, answer, usage) };
       }).pipe(
         Effect.catchTag("AiError", (error) => {
@@ -65,6 +67,22 @@ export const generationFromModel = Layer.effect(
           return Effect.succeed({ answer: classified, record: recordOf(writing, classified, { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null }) });
         }),
       ) as Effect.Effect<GenerationResult<O["Type"]>, AiUnreachableError>;
-    return Generation.of({ write });
+
+    // 形に合わない答えは、同じ依頼でも次は合うことが多いので 1 回だけ書き直させる（何度も繰り返すと費用がかさむため 1 回まで）
+    const writeWithRetry = <I extends WritingInput, O extends WritingOutput>(writing: Writing<I, O>, input: I["Type"]) =>
+      Effect.gen(function* () {
+        const first = yield* write(writing, input);
+        if (first.answer._tag === "Answered" || first.answer.reason !== "Invalid") return first;
+        const second = yield* write(writing, input);
+        return { answer: second.answer, record: { ...second.record, usage: addUsage(first.record.usage, second.record.usage) } };
+      });
+    return Generation.of({ write: writeWithRetry });
   }),
 );
+
+const sum = (a: number | null, b: number | null): number | null => (a === null && b === null ? null : (a ?? 0) + (b ?? 0));
+
+/** 書き直した呼び出しの費用も数えるため、両方の使用量を足す */
+function addUsage(a: Usage, b: Usage): Usage {
+  return { inputTokens: sum(a.inputTokens, b.inputTokens), outputTokens: sum(a.outputTokens, b.outputTokens), cacheReadTokens: sum(a.cacheReadTokens, b.cacheReadTokens), cacheWriteTokens: sum(a.cacheWriteTokens, b.cacheWriteTokens) };
+}

@@ -134,10 +134,13 @@ export const cachedDecisions = (options: { readonly runId: string; readonly mode
     }),
   );
 
+/** Generation の層の振る舞い（Schema に合わない答えを書き直させる、など）を変えたら上げる。上げないと、変える前の答えがキャッシュから返る */
+const GENERATION_LAYER_VERSION = 2;
+
 /** 書き物のキー。指示の文までキーに入れる理由は decisionKey と同じ（版を上げ忘れても古い答えを使わないため） */
 export function generationKey<I extends WritingInput, O extends WritingOutput>(writing: Writing<I, O>, input: I["Type"], model: string, trial: number): string {
   const encoded = Schema.encodeUnknownSync(Schema.toCodecJson(writing.input))(input);
-  const material = canonicalJson({ role: "Generation", purpose: writing.purpose, version: writing.version, model, trial, objectName: writing.objectName, instructions: writing.instructions(input), input: encoded });
+  const material = canonicalJson({ role: "Generation", layer: GENERATION_LAYER_VERSION, purpose: writing.purpose, version: writing.version, model, trial, objectName: writing.objectName, instructions: writing.instructions(input), input: encoded });
   return createHash("sha256").update(material).digest("hex");
 }
 
