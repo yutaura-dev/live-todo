@@ -4,6 +4,7 @@ import { DateTime, Effect, FileSystem, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { EnvSecretStore, SecretStore } from "../core/config/secret-store.js";
 import { decisionsFromModel } from "../llm/decision/decisions.js";
+import { otherBenchmarks } from "./benchmarks/others.js";
 import { routingBenchmarks } from "./benchmarks/routing.js";
 import { CostLedger, readLedger, summarizeCosts } from "./cost-ledger.js";
 import { meteredDecisions } from "./metered.js";
@@ -57,7 +58,7 @@ const program = Effect.gen(function* () {
   const filter = { ...(args.split === undefined ? {} : { split: args.split }), ...(args.difficulty === undefined ? {} : { difficulty: args.difficulty }) };
 
   const real = yield* loadRealCases(REAL_CASES);
-  const benchmarks = routingBenchmarks({ real }).filter((b) => args.benchmark === undefined || b.name === args.benchmark);
+  const benchmarks = [...routingBenchmarks({ real }), ...otherBenchmarks()].filter((b) => args.benchmark === undefined || b.name === args.benchmark);
   const problems = benchmarks.flatMap((b) => b.check().map((p) => `${b.name}: ${p}`));
   if (problems.length > 0) return yield* new BenchAbort({ message: `データの決まりに合わない:\n${problems.join("\n")}` });
 

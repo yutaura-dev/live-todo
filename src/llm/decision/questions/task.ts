@@ -61,12 +61,12 @@ export const detachNeedsReplanThresholds = makeThresholds({ highAtLeast: 0.6, lo
 /** 自分の返事が他の人を止めているか（PR のレビュー・返信するだけのもの・自分がブロッカーになっているもの）。優先度の材料 */
 export const blocksOthersQuestion = defineQuestion({
   purpose: "task.blocks-others",
-  version: 1,
+  version: 2,
   input: Schema.Struct({ task: Schema.Struct({ title: Schema.String, brief: Schema.String }), facts: Schema.Array(FactMaterial) }),
   decisions: () => ({
     blocksOthers: Decision.probability({
       instructions: `この Task（task）について、ユーザー本人の返事・作業を待って、ほかの人の作業が止まっているか（facts はその Task の事実）。${TRUST}`,
-      criteria: { true: "本人が返事・作業をするまで、ほかの人が先に進めない", false: "本人を待っている人はいない" },
+      criteria: { true: "本人が返事・作業をするまで、ほかの人が先に進めない", false: "本人を待っている人はいない（待っているのが bot や自動の仕組みだけのときも含む）" },
     }),
   }),
 });
