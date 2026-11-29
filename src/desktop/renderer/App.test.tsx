@@ -340,6 +340,14 @@ describe("アカウント", () => {
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddGitHubAccount", key: "work", label: "会社の GitHub" }]));
   });
 
+  it("つないでいるのに取り込みを止めているアカウントは、止めていることと、再開のしかたを出す", async () => {
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "止めている" }] };
+    const { api } = fakeApi(cards, undefined, {}, inbox);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    assert.isNotNull(await screen.findByText(/取り込みを止めています。外して足し直すと/));
+  });
+
   it("一度にたくさん消えたアカウントは、反映するか、間違いとして止めるかを選べる", async () => {
     const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "ユーザー待ち" }] };
     const { api, inboxSent } = fakeApi(cards, undefined, {}, inbox);

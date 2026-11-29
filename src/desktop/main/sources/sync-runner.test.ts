@@ -16,7 +16,7 @@ import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
-import { TaskStore } from "../../../store/task-store.js";
+import { StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Delivery } from "../ingest/delivery.js";
 import { Ingestor, type ObservedChange } from "../ingest/ingestor.js";
@@ -45,14 +45,15 @@ type AiScripts = { decisions: Parameters<typeof decisionsTest>[0]; generation: P
 type Viewer = Effect.Effect<Option.Option<{ login: string; teams: string[] }>, SourceFetchError>;
 
 function layerWith(
-  fetch: () => Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>,
+  fetch: (cursor: unknown) => Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>,
   viewer: Option.Option<{ login: string; teams: string[] }> | Viewer = Option.some({ login: "me", teams: [] }),
   scripts?: AiScripts,
   gmailEmail: Option.Option<string> | (() => Option.Option<string>) = Option.some("me@example.com"),
   slackUser: Option.Option<{ userId: string; team: string }> | (() => Option.Option<{ userId: string; team: string }>) = Option.some({ userId: "U0", team: "acme" }),
+  wrapDelivery: (real: Delivery["Service"]) => Delivery["Service"] = (real) => real,
 ) {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: () => fetch() }));
+  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: (_account, cursor) => fetch(cursor) }));
   const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest(scripts.decisions).layer, generationTest(scripts.generation).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway).pipe(Layer.provideMerge(stores));
@@ -60,7 +61,7 @@ function layerWith(
   const router = Router.layer.pipe(Layer.provideMerge(deps));
   const ingestor = Ingestor.layer.pipe(Layer.provide(deps));
   const receiver = Receiver.layer.pipe(Layer.provide(deps));
-  const delivery = Delivery.layer.pipe(Layer.provide(Layer.mergeAll(deps, router, receiver)));
+  const delivery = Layer.effect(Delivery, Effect.gen(function* () { return wrapDelivery(yield* Delivery); })).pipe(Layer.provide(Delivery.layer.pipe(Layer.provide(Layer.mergeAll(deps, router, receiver)))));
   return Layer.mergeAll(SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(deps, ingestor, delivery))), AccountService.layer.pipe(Layer.provide(deps))).pipe(Layer.provideMerge(router));
 }
 
@@ -264,14 +265,29 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
   const many = (n: number): ObservedChange[] =>
     Array.from({ length: n }, (_, i) => ({ kind: "upserted", item: { ...pr.item, externalId: `pr${i}`, uri: `github://me@github.com/acme/app/pull/${i}` } }) as ObservedChange);
   const gone = (n: number): ObservedChange[] => Array.from({ length: n }, (_, i) => ({ kind: "removed", externalId: `pr${i}` }));
-  const world = { changes: [] as ObservedChange[], fetched: 0 };
-  const scripted = () =>
-    layerWith(() =>
-      Effect.sync(() => {
-        world.fetched += 1;
-        return { changes: world.changes, nextCursor: { n: world.fetched } };
-      }),
+  const world = { changes: [] as ObservedChange[], fetched: 0, cursors: [] as unknown[], rejecting: false };
+  const scripted = (wrapDelivery?: (real: Delivery["Service"]) => Delivery["Service"]) =>
+    layerWith(
+      (cursor) =>
+        world.rejecting
+          ? Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))
+          : Effect.sync(() => {
+              world.fetched += 1;
+              world.cursors.push(cursor);
+              return { changes: world.changes, nextCursor: { n: world.fetched } };
+            }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      wrapDelivery,
     );
+  const reset = (changes: ObservedChange[]) => {
+    world.changes = changes;
+    world.fetched = 0;
+    world.cursors = [];
+    world.rejecting = false;
+  };
   const presentCount = Effect.gen(function* () {
     const store = yield* SourceItemStore;
     let n = 0;
@@ -279,8 +295,7 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
     return n;
   });
   const holdMassRemoval = Effect.gen(function* () {
-    world.changes = many(10);
-    world.fetched = 0;
+    reset(many(10));
     yield* start;
     const runner = yield* SyncRunner;
     yield* runner.runOnce();
@@ -330,8 +345,7 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
 
   it.effect(specOf(SyncSpec.end) + "：外したアカウントは取り込まない（カーソルは残す）", () =>
     Effect.gen(function* () {
-      world.changes = [];
-      world.fetched = 0;
+      reset([]);
       yield* start;
       const runner = yield* SyncRunner;
       yield* runner.runOnce();
@@ -340,6 +354,71 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
       yield* runner.runOnce();
       const record = Option.getOrThrow(yield* syncs.find("github-work"));
       assert.deepStrictEqual([record.status, record.cursor], ["外した", { n: 1 }]);
+    }).pipe(Effect.provide(scripted())));
+  const reconnect = Effect.gen(function* () {
+    const service = yield* AccountService;
+    yield* service.remove("github-work");
+    return yield* service.addGitHub({ key: "work", label: "会社の GitHub" });
+  });
+
+  it.effect(specOf(SyncSpec.resume) + "：トークンが通らずに止まったアカウントを外し、tick を挟まずに足し直すと、次の回で取り込む", () =>
+    Effect.gen(function* () {
+      reset([]);
+      world.rejecting = true;
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      world.rejecting = false;
+      yield* reconnect;
+      yield* runner.runOnce();
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([record.status, world.fetched], ["待っている", 1]);
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.rejectRemoval) + "：間違いだとして止めた取り込みは、外して足し直したら、続きのカーソルから再開する", () =>
+    Effect.gen(function* () {
+      const runner = yield* holdMassRemoval;
+      yield* runner.rejectRemoval("github-work");
+      yield* reconnect;
+      yield* runner.runOnce();
+      assert.deepStrictEqual(world.cursors, [null, { n: 1 }, { n: 1 }]);
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.end) + "：アカウントを外したら、次の回を待たずに取り込みを止める", () =>
+    Effect.gen(function* () {
+      reset([]);
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      yield* (yield* AccountService).remove("github-work");
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.strictEqual(record.status, "外した");
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.interrupt) + "：取り込んだ変化を Task に届けられずに抜けたら、次の回に同じカーソルからやり直す", () => {
+    let deliveries = 0;
+    return Effect.gen(function* () {
+      reset([pr]);
+      yield* start;
+      const runner = yield* SyncRunner;
+      const first = yield* runner.runOnce().pipe(Effect.result);
+      yield* runner.runOnce();
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([first._tag, world.cursors, record.status, record.cursor], ["Failure", [null, null], "待っている", { n: 2 }]);
+    }).pipe(
+      Effect.provide(
+        scripted((real) => Delivery.of({ ...real, deliver: (ingested) => (++deliveries === 1 ? Effect.fail(new StoreCorrupted({ taskId: "t1", message: "読めない" })) : real.deliver(ingested)) })),
+      ),
+    );
+  });
+
+  it.effect(specOf(SyncSpec.confirmRemoval) + "：預かった変化が今の形に合わなければ、反映せずに読めないとする", () =>
+    Effect.gen(function* () {
+      const runner = yield* holdMassRemoval;
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      yield* syncs.save({ ...record, pending: { cursor: { n: 2 }, changes: [{ kind: "upserted", item: { externalId: "pr0" } }] } });
+      const confirmed = yield* runner.confirmRemoval("github-work").pipe(Effect.result);
+      const after = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([confirmed._tag === "Failure" ? confirmed.failure._tag : confirmed._tag, after.status, yield* presentCount], ["StoreCorrupted", "ユーザー待ち", 10]);
     }).pipe(Effect.provide(scripted())));
 });
 

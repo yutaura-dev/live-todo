@@ -1,13 +1,13 @@
-import { Context, DateTime, Duration, Effect, Layer, Option } from "effect";
+import { Context, DateTime, Duration, Effect, Layer, Option, Schema } from "effect";
 import { type Account, reject as rejectAccount } from "../../../domain/account/account.js";
-import { confirmRemoval as confirmSyncRemoval, end, fail, interrupt, massRemoval, reject, rejectRemoval as rejectSyncRemoval, restart, start, startSync, succeed, type SyncError } from "../../../domain/sync/sync.js";
+import { confirmRemoval as confirmSyncRemoval, end, fail, interrupt, massRemoval, reject, rejectRemoval as rejectSyncRemoval, restart, start, startSync, succeed, type Sync, type SyncError } from "../../../domain/sync/sync.js";
 import { DocumentStore } from "../../../store/document-store.js";
-import { syncs } from "./syncs.js";
+import { lockSync, syncs } from "./syncs.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
-import type { StoreCorrupted } from "../../../store/task-store.js";
+import { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { Delivery } from "../ingest/delivery.js";
-import { Ingestor, type ObservedChange } from "../ingest/ingestor.js";
+import { Ingestor, ObservedChanges } from "../ingest/ingestor.js";
 import { accounts } from "./account-service.js";
 import { SourceGateway } from "./gateway.js";
 
@@ -31,6 +31,10 @@ const sync = { kind: "sync" } as const;
 
 /** 何を取り込むか（アカウントの Source ごとに 1 つ） */
 const streamOf = (account: Account) => ({ gmail: "受信トレイ", slack: "To-do・Saved" })[account.origin.split("://")[0] ?? ""] ?? "通知";
+
+const decodeChanges = Schema.decodeUnknownEffect(ObservedChanges);
+const decodePending = (record: Sync) =>
+  decodeChanges(record.pending?.changes ?? []).pipe(Effect.mapError((error) => new StoreCorrupted({ taskId: `sync:${record.id}`, message: error.message })));
 
 /** つないでいるアカウントのうち、時刻が来たものを取り込み、届いた事実を振り分ける（sync.spec の段階で進める） */
 export class SyncRunner extends Context.Service<
@@ -57,40 +61,76 @@ export class SyncRunner extends Context.Service<
       const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
       const after = (duration: Duration.Duration) => Effect.map(DateTime.now, (now) => DateTime.formatIso(DateTime.addDuration(now, duration)));
 
-      const runAccount = (account: Account) =>
+      // 取りに行くのを待つあいだに、外す・つなぎ直す・後始末が記録を変えていることがあるので、保存の直前に読み直して当て直す（古い写しで上書きしない）
+      const updateRunning = (id: string, change: (latest: Sync) => Effect.Effect<Sync>) =>
+        lockSync(id)(
+          Effect.gen(function* () {
+            const latest = Option.getOrUndefined(yield* syncs.find(id));
+            if (latest === undefined || latest.status !== "取り込んでいる") return;
+            yield* syncs.save(yield* change(latest));
+          }),
+        );
+
+      const begin = (account: Account) =>
+        lockSync(account.id)(
+          Effect.gen(function* () {
+            const found = Option.getOrUndefined(yield* syncs.find(account.id));
+            let record = found ?? (yield* Effect.orDie(startSync(app, account.id, streamOf(account), yield* nowIso)));
+            if (record.status === "外した") record = yield* Effect.orDie(restart(record, app, yield* nowIso));
+            const started = yield* start(record, app, yield* nowIso).pipe(Effect.option);
+            if (Option.isNone(started)) {
+              if (record !== found) yield* syncs.save(record);
+              return started;
+            }
+            yield* syncs.save(started.value);
+            return started;
+          }),
+        );
+
+      const rejectStillConnected = (account: Account) =>
         Effect.gen(function* () {
-          const skipped = { accountId: account.id, result: "まだ", changedTaskIds: [] } as SyncOutcome;
-          const found = Option.getOrUndefined(yield* syncs.find(account.id));
-          let record = found ?? (yield* Effect.orDie(startSync(app, account.id, streamOf(account), yield* nowIso)));
-          if (record.status === "外した") record = yield* Effect.orDie(restart(record, app, yield* nowIso));
-          const started = yield* start(record, app, yield* nowIso).pipe(Effect.option);
-          if (Option.isNone(started)) {
-            if (record !== found) yield* syncs.save(record);
-            return skipped;
-          }
-          yield* syncs.save(started.value);
-          const fetched = yield* gateway.fetch(account, started.value.cursor).pipe(Effect.result);
+          const latest = Option.getOrUndefined(yield* accounts.find(account.id));
+          if (latest?.status === "つないでいる") yield* accounts.save(yield* Effect.orDie(rejectAccount(latest, sync, rejectedAs(latest))));
+        });
+
+      const fetchAndApply = (account: Account, started: Sync) =>
+        Effect.gen(function* () {
+          const fetched = yield* gateway.fetch(account, started.cursor).pipe(Effect.result);
           if (fetched._tag === "Failure") {
             const reason = fetched.failure.reason;
             if (reason === "トークンが通らない") {
-              yield* syncs.save(yield* Effect.orDie(reject(started.value, source)));
-              yield* accounts.save(yield* Effect.orDie(rejectAccount(account, sync, rejectedAs(account))));
+              yield* updateRunning(account.id, (latest) => Effect.orDie(reject(latest, source)));
+              yield* rejectStillConnected(account);
             } else {
-              yield* syncs.save(yield* Effect.orDie(fail(started.value, source, reason as SyncError, yield* after(backoffAfter(started.value.failures + 1)))));
+              const retryAt = yield* after(backoffAfter(started.failures + 1));
+              yield* updateRunning(account.id, (latest) => Effect.orDie(fail(latest, source, reason as SyncError, retryAt)));
             }
             return { accountId: account.id, result: "取り込めなかった", changedTaskIds: [] } as SyncOutcome;
           }
           const changes = fetched.success.changes;
           const removed = changes.filter((change) => change.kind === "removed").length;
+          const nextRunAt = yield* after(INTERVAL);
           // 権限の範囲が変わって空の一覧が返った などで、まとめて消さないよう、反映もカーソルも止めて確かめる
           if (massRemoval(yield* items.countPresent(account.id), removed) === "一度に大量に消えた") {
-            yield* syncs.save(yield* Effect.orDie(succeed(started.value, source, "一度に大量に消えた", fetched.success.nextCursor, yield* after(INTERVAL), changes)));
+            yield* updateRunning(account.id, (latest) => Effect.orDie(succeed(latest, source, "一度に大量に消えた", fetched.success.nextCursor, nextRunAt, changes)));
             return { accountId: account.id, result: "確かめてほしい", changedTaskIds: [] } as SyncOutcome;
           }
           const changed = yield* delivery.deliver(yield* ingestor.ingest(account.id, changes));
           // カーソルは、変化を事実に反映したあとで進める（反映だけが失敗して取りこぼさないように。sync.spec）
-          yield* syncs.save(yield* Effect.orDie(succeed(started.value, source, "ふつう", fetched.success.nextCursor, yield* after(INTERVAL))));
+          yield* updateRunning(account.id, (latest) => Effect.orDie(succeed(latest, source, "ふつう", fetched.success.nextCursor, nextRunAt)));
           return { accountId: account.id, result: "取り込めた", changedTaskIds: changed } as SyncOutcome;
+        });
+
+      const runAccount = (account: Account) =>
+        Effect.gen(function* () {
+          const started = yield* begin(account);
+          if (Option.isNone(started)) return { accountId: account.id, result: "まだ", changedTaskIds: [] } as SyncOutcome;
+          // 取り込んでいるのまま抜けると、次の回の start が断られ続けるので、カーソルを進めずに待っているへ戻す（sync.spec の interrupt）
+          const backToWaiting = Effect.gen(function* () {
+            const now = yield* nowIso;
+            yield* updateRunning(account.id, (latest) => Effect.orDie(interrupt(latest, app, now)));
+          }).pipe(Effect.ignore);
+          return yield* fetchAndApply(account, started.value).pipe(Effect.onError(() => backToWaiting));
         });
 
       const runOnce = () =>
@@ -106,29 +146,37 @@ export class SyncRunner extends Context.Service<
 
       const recover = () =>
         Effect.gen(function* () {
-          for (const record of (yield* syncs.all()).filter((s) => s.status === "取り込んでいる")) yield* syncs.save(yield* Effect.orDie(interrupt(record, app, yield* nowIso)));
+          for (const record of (yield* syncs.all()).filter((s) => s.status === "取り込んでいる")) {
+            const now = yield* nowIso;
+            yield* updateRunning(record.id, (latest) => Effect.orDie(interrupt(latest, app, now)));
+          }
         }).pipe(Effect.provideService(DocumentStore, docs));
 
       const confirmRemoval = (accountId: string) =>
-        Effect.gen(function* () {
-          const record = Option.getOrUndefined(yield* syncs.find(accountId));
-          if (record === undefined) return { ok: false, reason: "取り込みが見つかりません" } as const;
-          const confirmed = yield* confirmSyncRemoval(record, user, yield* after(INTERVAL)).pipe(Effect.result);
-          if (confirmed._tag === "Failure") return { ok: false, reason: confirmed.failure.reason } as const;
-          yield* delivery.deliver(yield* ingestor.ingest(accountId, (record.pending?.changes ?? []) as ReadonlyArray<ObservedChange>));
-          yield* syncs.save(confirmed.success);
-          return { ok: true, value: null } as const;
-        }).pipe(Effect.provideService(DocumentStore, docs));
+        lockSync(accountId)(
+          Effect.gen(function* () {
+            const record = Option.getOrUndefined(yield* syncs.find(accountId));
+            if (record === undefined) return { ok: false, reason: "取り込みが見つかりません" } as const;
+            const confirmed = yield* confirmSyncRemoval(record, user, yield* after(INTERVAL)).pipe(Effect.result);
+            if (confirmed._tag === "Failure") return { ok: false, reason: confirmed.failure.reason } as const;
+            const changes = yield* decodePending(record);
+            yield* delivery.deliver(yield* ingestor.ingest(accountId, changes));
+            yield* syncs.save(confirmed.success);
+            return { ok: true, value: null } as const;
+          }),
+        ).pipe(Effect.provideService(DocumentStore, docs));
 
       const rejectRemoval = (accountId: string) =>
-        Effect.gen(function* () {
-          const record = Option.getOrUndefined(yield* syncs.find(accountId));
-          if (record === undefined) return { ok: false, reason: "取り込みが見つかりません" } as const;
-          const rejected = yield* rejectSyncRemoval(record, user).pipe(Effect.result);
-          if (rejected._tag === "Failure") return { ok: false, reason: rejected.failure.reason } as const;
-          yield* syncs.save(rejected.success);
-          return { ok: true, value: null } as const;
-        }).pipe(Effect.provideService(DocumentStore, docs));
+        lockSync(accountId)(
+          Effect.gen(function* () {
+            const record = Option.getOrUndefined(yield* syncs.find(accountId));
+            if (record === undefined) return { ok: false, reason: "取り込みが見つかりません" } as const;
+            const rejected = yield* rejectSyncRemoval(record, user).pipe(Effect.result);
+            if (rejected._tag === "Failure") return { ok: false, reason: rejected.failure.reason } as const;
+            yield* syncs.save(rejected.success);
+            return { ok: true, value: null } as const;
+          }),
+        ).pipe(Effect.provideService(DocumentStore, docs));
 
       return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, retryPending: () => delivery.retryPending() });
     }),

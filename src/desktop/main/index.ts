@@ -113,9 +113,13 @@ app.whenReady().then(async () => {
       yield* (yield* WriteService).recover();
       // やっているまま止まっていた Claude Code の作業は、アプリを閉じたので止まったにする（agent-run.spec）
       yield* (yield* AgentService).recover();
-      // 取り込んでいるまま止まっていた取り込みは、カーソルを進めずにすぐやり直す（sync.spec）
-      yield* (yield* SyncRunner).recover();
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("書き込みの後始末ができなかった", cause))),
+  );
+  // 取り込んでいるまま止まっていた取り込みは、カーソルを進めずにすぐやり直す（sync.spec）。ほかの後始末が失敗しても、取り込みが止まったままにならないよう分けて呼ぶ
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* SyncRunner).recover();
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("取り込みの後始末ができなかった", cause))),
   );
   runtime.runFork(
     Effect.gen(function* () {
