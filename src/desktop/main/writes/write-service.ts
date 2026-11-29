@@ -137,7 +137,7 @@ export class WriteService extends Context.Service<
                 {
                   id: yield* ids.next,
                   subject: { uri: how.subjectUri },
-                  place: null,
+                  place: how.place ?? null,
                   operation: how.operation,
                   params,
                   version: inspection.version,
@@ -263,7 +263,7 @@ export class WriteService extends Context.Service<
         Effect.gen(function* () {
           if (Option.isNone(paramsOf(effect.operation, effect.params))) return { effect: yield* Effect.orDie(failedEffect(effect, app)), problem: UNREADABLE_PARAMS };
           const inspection = yield* provider.inspect(effect.subject.uri, effect.operation, effect.params);
-          // 見せたときの版を持たない（計画から作った）ものは、書き込み先が版を持つなら、見せたあとに変わったかを確かめられないので、変わったとして書き込まない（fail closed）
+          // 見せたときの版を持たない（版を持たせる前に保存した・書き込み先に聞けなかった）ものは、書き込み先が版を持つなら、見せたあとに変わったかを確かめられないので、変わったとして書き込まない（fail closed）
           const version = effect.version === inspection.version ? (effect.version === null ? "版を持たない" : "見せた版のまま") : "変わった";
           const asked = yield* lock(`effect:${effect.id}`)(
             Effect.gen(function* () {
@@ -426,7 +426,7 @@ export class WriteService extends Context.Service<
                     {
                       id: yield* ids.next,
                       subject: { uri: how.subjectUri },
-                      place: null,
+                      place: how.place ?? null,
                       operation: how.operation,
                       params,
                       version: inspection.version,
@@ -441,8 +441,7 @@ export class WriteService extends Context.Service<
                       sameAsDefinition: true,
                       openWrite: earlier.some((w) => OPEN_STAGES.has(w.stage)),
                       policy: decision,
-                      // 計画を立てたときの版を Action Item がまだ持たないので、版を持つ操作は確かめられないとして自動では書かない（fail closed）
-                      planVersion: inspection.version === null ? "計画の版のまま" : "変わった",
+                      planVersion: (how.version ?? null) === inspection.version ? "計画の版のまま" : "変わった",
                       taskColumn: "やること",
                       trigger: how.trigger,
                       autoTried: earlier.some((w) => w.approval?.by === "自動でやってよい範囲"),
