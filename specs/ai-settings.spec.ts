@@ -52,6 +52,7 @@ export function initial(actor: Actor): AiSettings {
  * 使い道を 1 つ設定する・選び直す・直す（どれを使うかを選び、認証を確かめて通ったときだけ）
  *
  * 3 つとも設定して確かめたら、アプリを使えるようにする。認証が通らなかった使い道を直したときも、使えるようにする。
+ * 使えないあいだに、認証が通らなかったのとは別の使い道だけを設定し直しても、使えないのまま（通らない使い道が残っているので）。
  */
 export function configure(settings: AiSettings, actor: Actor, use: "decisions" | "generation" | "agent", check: "通った" | "通らない"): AiSettings {
   ensure(actor.kind === "user", "ユーザーだけ");
@@ -59,8 +60,11 @@ export function configure(settings: AiSettings, actor: Actor, use: "decisions" |
   const uses = { ...settings.uses, [use]: CHOICES[use] };
   const complete = uses.decisions !== null && uses.generation !== null && uses.agent !== null;
   if (!complete) return { ...settings, uses };
+  if (settings.status === "使えない" && settings.problem !== null && USE_KEY[settings.problem.use] !== use) return { ...settings, uses };
   return { status: "使える", uses, problem: null };
 }
+
+const USE_KEY = { Decisions: "decisions", Generation: "generation", Agent: "agent" } as const;
 
 const CHOICES: Record<"decisions" | "generation" | "agent", Choice> = {
   decisions: { provider: "openai", model: "gpt-6-luna" },
@@ -68,7 +72,11 @@ const CHOICES: Record<"decisions" | "generation" | "agent", Choice> = {
   agent: { provider: "claude-code", model: null },
 };
 
-/** 認証が通らなかった（呼んだら断られた）。直すまで、アプリ全体を使えない */
+/**
+ * 認証が通らなかった（呼んだら断られた）。直すまで、アプリ全体を使えない
+ *
+ * 起動したときに保存した選択につなげない（預かったキーがない・読めない）のも同じに扱う。理由は「API キーが切れた」にする（つなぐときは確かめないので、権限がないかは分からない）
+ */
 export function reject(settings: AiSettings, actor: Actor): AiSettings {
   ensure(actor.kind === "app", "アプリだけ");
   ensure(settings.status === "使える", "使えるときだけ");
@@ -86,23 +94,13 @@ export const invariants = {
 };
 
 export const reviewed = {
+  "equivalent-states:初期設定中 · { agent: {…}, decisions: なし, generation: {…} } · problem=なし/使えない · { agent: {…}, decisions: {…}, generation: {…} } · { use: Decisions }": "どちらも Decisions を設定する（直す）まで使えない、という同じ振る舞いになる。画面では初めての設定と、通らなくなったキーの直しとで案内を分けるので、状態は分けて持つ",
   "unused-field:uses": "どれを使うかは呼び出し先を決めるもので、操作の可否は変えない。3 つとも設定してあるときだけ使えることを、不変条件で確かめるために読んでいる",
   "anytime:configure": "どれを使うかは、いつでも選び直せる（初期設定中・使える・使えない のどれでも）。使えないときに直すのも、これで行う",
   "unused-field:problem": "どの使い道で・なぜ通らないかは、ユーザーに見せるもので、可否は変えない。使えないときだけあることを、不変条件で確かめるために読んでいる",
 };
 
-export const questions = [
-  {
-    ask: "使えないときに configure したら、直したのが認証の通らなかった使い道（problem.use）でなくても使えるに戻すか？（今の configure は、どの使い道を直したかを見ずに、3 つとも揃えば使えるにする）",
-    about: configure,
-    note: "実装は fail closed にしている: つなげない・認証が通らない使い道が残っていれば、ほかの使い道を設定してもアプリが reject し直して使えないのままにする。spec で configure が problem.use を見るかを決めたい",
-  },
-  {
-    ask: "起動したときに保存した選択につなげない（.env.local のキーがない など）のは、reject（アプリが認証が通らないことに気づく）と同じに扱ってよいか？理由は「API キーが切れた」でよいか？",
-    about: reject,
-    note: "実装は reject と同じに扱い、理由は「API キーが切れた」にしている（つなぐときは確かめないので、権限がないかは分からない）",
-  },
-];
+export const questions = [];
 
 export const scenarios = {
   "3 つとも設定したら、アプリを使えるようになる": [
@@ -122,6 +120,7 @@ export const scenarios = {
     { do: reject, by: "ユーザー", denied: "アプリだけ" },
     { do: reject, by: "アプリ", expect: { status: "使えない", problem: { use: "Decisions" } } },
     { do: reject, by: "アプリ", denied: "使えるときだけ" },
+    { do: configure, by: "ユーザー", input: "Generation", expect: { status: "使えない", problem: { use: "Decisions" } } },
     { do: configure, by: "ユーザー", input: "Decisions", expect: { status: "使える", problem: null } },
   ],
   "設定を始めるのはアプリだけ": [{ do: initial, by: "ユーザー", denied: "アプリだけ" }],

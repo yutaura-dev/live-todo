@@ -44,9 +44,11 @@ describe(specOf(Spec.connect), () => {
       assert.strictEqual(yield* reasonOf(connect(yield* fresh(), sync, "通った")), "ユーザーだけ");
     }));
 
-  it.effect(specOf(Spec.connect, "つないでいない・つなぎ直しが要るときだけ"), () =>
+  it.effect(specOf(Spec.connect, "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ"), () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* reasonOf(connect(yield* connected, user, "通った")), "つないでいない・つなぎ直しが要るときだけ");
+      assert.strictEqual(yield* reasonOf(connect(yield* connected, user, "通った", "止めていない")), "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ");
+      const resumed = yield* connect(yield* connected, user, "通った", "間違いとして止めている");
+      assert.deepStrictEqual({ status: resumed.status, problem: resumed.problem }, { status: "つないでいる", problem: null });
     }));
 
   it.effect(specOf(Spec.connect, "認証が通ったときだけ"), () =>
