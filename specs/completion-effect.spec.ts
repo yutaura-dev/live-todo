@@ -240,9 +240,4 @@ export const reviewed = {
   "unused-field:version": "版は、完了のボタンを押したときに、書き込み（Write）が今の版と比べる。足したあと変わらないことを、不変条件で確かめるために読んでいる",
 };
 
-export const questions = [
-  {
-    ask: "ルールは CompletionEffect にどう関わるか？（ルールが足す・ルールは関わらない など）。Write のルールの経路もいったん外したので、Rule を捉え直すときに一緒に決める",
-    about: initial,
-  },
-];
+export const questions = [];
