@@ -243,7 +243,7 @@ export const revisePlan = Effect.fn("Task.revisePlan")(function* (task: Task, ac
   const completion = completionOf(plan);
   return yield* noted(task, actor, [{ field: "計画", before: null, after: null, target: null }, { field: "完了条件", before: task.completion, after: completion, target: null }], {
     plan,
-    previousPlans: task.plan === null ? task.previousPlans : [...task.previousPlans, task.plan],
+    previousPlans: task.plan === null ? task.previousPlans : [...task.previousPlans, retire(task.plan)],
     completion,
   });
 });

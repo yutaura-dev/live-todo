@@ -652,3 +652,21 @@ describe("Task をやらないことにした・終えた書き込みの Action 
     }).pipe(Effect.provide(layer));
   });
 });
+
+describe("計画を立て直して外れた書き込みの Action Item（action-item.spec の skip「計画を立て直して外れた」→ write の withdraw）", () => {
+  it.effect("立て直す前の計画の書き込みが承認待ちなら取りやめ、承認しても書き込まない", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "読む", effort: "easy", due: null, completes: true, how: { type: "human" } }] }, () => "b1");
+      yield* (yield* TaskStore).save(yield* revisePlan(yield* taskOf, { kind: "agent" }, plan));
+      yield* service.withdrawSkipped("t1");
+      const writeId = requested.ok ? requested.value.id : "";
+      assert.strictEqual(Option.getOrThrow(yield* writes.find(writeId)).stage, "取りやめた");
+      assert.deepStrictEqual(yield* service.approve(writeId), { ok: false, reason: "確認中のときだけ" });
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+});

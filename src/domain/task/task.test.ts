@@ -368,6 +368,15 @@ describe(specOf(Spec.revisePlan), () => {
       assert.strictEqual(twice.previousPlans.length, 1);
     }));
 
+  it.effect("立て直したら、前の計画のまだの Action Item はやらなくなる（済んだものは済んだまま）", () =>
+    Effect.gen(function* () {
+      const once = yield* revisePlan(yield* byHand(), ai, twoStepPlan());
+      const first = itemsOf(once.plan!)[0]!.id;
+      const progressed = { ...once, plan: yield* completeItem(once.plan!, first, user) };
+      const twice = yield* revisePlan(progressed, ai, twoStepPlan());
+      assert.deepStrictEqual(itemsOf(twice.previousPlans[0]!).map((item) => item.status), ["済んだ", "やらなくなった"]);
+    }));
+
   it.effect(specOf(Spec.revisePlan, "AI だけ"), () =>
     Effect.gen(function* () {
       assert.strictEqual(yield* denied(revisePlan(yield* byHand(), user, twoStepPlan())), "AI だけ");
