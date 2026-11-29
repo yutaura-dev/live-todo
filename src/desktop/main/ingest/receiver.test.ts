@@ -109,6 +109,21 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
       assert.isTrue(result.reroute);
     }).pipe(Effect.provide(layerWith({}))));
 
+  it.effect("効くかの判定と書き直しには、Task が持つ事実の見出しを渡す", () =>
+    Effect.gen(function* () {
+      yield* (yield* Receiver).receive(yield* seed());
+      assert.deepStrictEqual((seen as { task: { facts: unknown } }).task.facts, [{ id: "s1", source: "github", kind: "", title: "Fix login" }]);
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          impact: (input) => {
+            seen = input;
+            return { stateChanges: probability(0.05), needsRewrite: probability(0.05) };
+          },
+        }),
+      ),
+    ));
+
   it.effect("同じ出来事が 2 度届いても、反映は 1 回にする", () =>
     Effect.gen(function* () {
       const item = yield* seed();

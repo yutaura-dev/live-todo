@@ -60,11 +60,12 @@ export class Receiver extends Context.Service<
             last?.kind === "removed" ? [{ before: "Source に: ある", after: "Source に: 見えなくなった" }] : last?.kind === "restored" ? [{ before: "Source に: 見えなくなった", after: "Source に: ある" }] : [];
           const lines = [...changedLines, ...presenceLine];
           const fact = factMaterialOf(item);
-          const asked = yield* decisions.value.ask(arrivalImpactQuestion, { task: taskMaterialOf(task), arrival: "事実が変わった", fact, changedLines: lines });
+          const material = taskMaterialOf(task, yield* items.findMany(task.sourceItemIds));
+          const asked = yield* decisions.value.ask(arrivalImpactQuestion, { task: material, arrival: "事実が変わった", fact, changedLines: lines });
           const impact = interpretArrivalImpact(asked.answers);
           if (impact === "関係ない") return task;
           if (impact === "迷った") return yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause));
-          const written = yield* generation.value.write(rewriteTaskWriting, { task: taskMaterialOf(task), arrival: { kind: "事実が変わった", fact, changedLines: lines, agentOutcome: null } });
+          const written = yield* generation.value.write(rewriteTaskWriting, { task: material, arrival: { kind: "事実が変わった", fact, changedLines: lines, agentOutcome: null } });
           if (written.answer._tag === "Unanswered") return yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause));
           return yield* Effect.orDie(receive(task, agent, "事実", { title: written.answer.value.title, brief: written.answer.value.brief }, cause));
         });

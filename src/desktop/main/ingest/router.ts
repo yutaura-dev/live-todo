@@ -16,6 +16,7 @@ import { extractWorkWriting, proposalReasonWriting, taskDraftWriting } from "../
 import type { Work } from "../../../llm/shared/materials.js";
 import type { CallRecord } from "../../../llm/shared/record.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
+import { SourceItemStore } from "../../../store/source-item-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
@@ -64,6 +65,9 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const calendar = yield* Calendar;
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
+      const items = yield* SourceItemStore;
+
+      const materialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts));
 
       const decide = (item: SourceItem, open: ReadonlyArray<Task>) =>
         Effect.gen(function* () {
@@ -85,7 +89,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               plan.links.push(task);
               continue;
             }
-            const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: taskMaterialOf(task) });
+            const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: yield* materialOf(task) });
             noted(result as never);
             const band = routingBand(factBelongsToTaskQuestion, result.answers.belongs);
             const decided = linkTo({ 識別子: "一致しない", 関係するかの確率: band === "中間" ? "中くらい" : band });
@@ -98,7 +102,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           noted(asks as never);
           if (routingBand(factRequestsWorkQuestion, asks.answers.requestsWork) === "低い") return plan;
 
-          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: plan.links.map((task) => taskMaterialOf(task)), today: yield* calendar.today });
+          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: yield* Effect.forEach(plan.links, materialOf), today: yield* calendar.today });
           plan.records.push(extracted.record);
           if (extracted.answer._tag === "Unanswered") return { ...plan, undecided: true };
 
@@ -106,7 +110,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             // 判定 2: 紐づけた Task ごとに、完了条件を満たしたあとも残るかで、その Task で受けるかを決める
             let placed = false;
             for (const task of plan.links) {
-              const outlives = yield* decisions.ask(workOutlivesTaskQuestion, { work, task: taskMaterialOf(task) });
+              const outlives = yield* decisions.ask(workOutlivesTaskQuestion, { work, task: yield* materialOf(task) });
               noted(outlives as never);
               const placement = placeWork({
                 事実が求める作業: "ある",
@@ -124,7 +128,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
                 placed = true;
               }
               if (placement === "足す提案にする") {
-                const reason = yield* generation.write(proposalReasonWriting, { kind: "計画に足す", work, facts: [fact], target: taskMaterialOf(task) });
+                const reason = yield* generation.write(proposalReasonWriting, { kind: "計画に足す", work, facts: [fact], target: yield* materialOf(task) });
                 plan.records.push(reason.record);
                 plan.propose.push({ kind: "既存の Task に足す", title: work.title, brief: reason.answer._tag === "Answered" ? reason.answer.value.brief : work.detail, targetTaskId: task.id });
                 placed = true;

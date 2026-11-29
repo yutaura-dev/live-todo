@@ -1,14 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import {
   factBelongsToTaskQuestion,
   factRequestsWorkQuestion,
+  itemEffortQuestion,
   priorityLevelQuestion,
   workNeedsNewActionQuestion,
   workOutlivesTaskQuestion,
 } from "../../../llm/decision/questions/index.js";
-import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
+import { classified, decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { extractWorkWriting, proposalReasonWriting, taskDraftWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
@@ -63,6 +66,52 @@ const routingStatus = Effect.gen(function* () {
 });
 const allTasks = Effect.gen(function* () {
   return yield* (yield* TaskStore).listForBoard();
+});
+
+const otherFact = Effect.gen(function* () {
+  const item = yield* capture(
+    {
+      id: "s0",
+      uri: "github://me@github.com/acme/app/issues/7",
+      url: "https://github.com/acme/app/issues/7",
+      stream: "通知",
+      snapshot: { title: "ログインできない", author: "bob", fact: { trusted: [{ key: "種類", value: "Issue" }], body: "直してください" }, sourceUpdatedAt: null },
+    },
+    { kind: "sync" },
+  );
+  yield* (yield* SourceItemStore).save(item, { accountId: "github-work", externalId: "issue7" });
+  return item;
+});
+
+describe(specOf(RoutingSpec.route) + "（判定に渡す Task の材料）", () => {
+  it.effect("判定 1・2 には、Task の題・今の状況に加えて、まだ済んでいない計画と完了条件、Task が持つ事実の見出しを渡す", () => {
+    const { decisions, layer } = layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+        [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }),
+        [itemEffortQuestion.purpose]: () => ({ effort: classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }) }),
+        [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
+      },
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }) },
+    });
+    return Effect.gen(function* () {
+      yield* otherFact;
+      const store = yield* TaskStore;
+      const task = yield* create({ id: "t1", title: "ログインの不具合を直す", actor: { kind: "user" }, origin: "手で足した", sourceItemIds: ["s0"] });
+      let n = 0;
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "直す", effort: "easy", due: null, completes: true, how: { type: "human" } }] }, () => `p${++n}`);
+      yield* store.save(yield* revisePlan(task, { kind: "agent" }, plan));
+      yield* (yield* Router).route(yield* arrive);
+      const material = (purpose: string) => (decisions.calls.find((call) => call.purpose === purpose)?.input as { task: { plan: unknown; facts: unknown } }).task;
+      const expected = {
+        plan: [{ title: "直す", status: "まだ", completes: true, effort: "easy", due: null, depth: 0 }],
+        facts: [{ id: "s0", source: "github", kind: "Issue", title: "ログインできない" }],
+      };
+      assert.deepStrictEqual({ plan: material(factBelongsToTaskQuestion.purpose).plan, facts: material(factBelongsToTaskQuestion.purpose).facts }, expected);
+      assert.deepStrictEqual({ plan: material(workOutlivesTaskQuestion.purpose).plan, facts: material(workOutlivesTaskQuestion.purpose).facts }, expected);
+    }).pipe(Effect.provide(layer));
+  });
 });
 
 describe("Router（届いた事実を振り分ける）", () => {
