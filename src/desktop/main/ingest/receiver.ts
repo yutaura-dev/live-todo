@@ -1,15 +1,12 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { factChanged } from "../../../domain/routing/routing.js";
 import { autoAccept, repropose, type TaskProposal, withdraw } from "../../../domain/proposal/task-proposal.js";
-import { appendItem } from "../../../domain/plan/plan.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
-import { attachFact, create, noteProgress, receive, type Task } from "../../../domain/task/task.js";
+import { create, receive, type Task } from "../../../domain/task/task.js";
 import {
   arrivalImpactQuestion,
   factRequestsWorkQuestion,
   interpretArrivalImpact,
-  interpretEffort,
-  itemEffortQuestion,
   routingBand,
   workNeedsNewActionQuestion,
   workOutlivesTaskQuestion,
@@ -24,6 +21,7 @@ import { factContentOf, factMaterialOf, taskMaterialOf } from "../materials.js";
 import { TaskIds } from "../task-service.js";
 import { Planner } from "../plan/planner.js";
 import { Prioritizer } from "../prioritizer.js";
+import { addWorkToTarget } from "../proposals/add-to-target.js";
 import type { PlanDraft } from "../../../llm/generation/writings/index.js";
 import { proposals, routings } from "./router.js";
 
@@ -75,29 +73,10 @@ export class Receiver extends Context.Service<
             yield* planner.revise(Option.getOrElse(yield* tasks.find(created.id), () => created));
             return true;
           }
-          const target = yield* tasks.find(proposal.targetTaskId);
-          if (Option.isNone(target)) return false;
           const rated = yield* decisionsOrNull;
+          // 自動で受け入れるのは AI が判定したときだけなので、手間を聞けないなら足さずに提案のまま置く
           if (rated === null) return false;
-          const asked = yield* rated.ask(itemEffortQuestion, { task: taskMaterialOf(target.value, yield* items.findMany(target.value.sourceItemIds)), item: { title: work.title, how: "人がやる" } });
-          const effort = interpretEffort(asked.answers.effort);
-          const itemId = yield* ids.next;
-          let added = false;
-          yield* tasks.update(proposal.targetTaskId, (latest) =>
-            Effect.gen(function* () {
-              let next = latest;
-              for (const id of proposal.sourceItemIds) next = yield* attachFact(next, agent, id);
-              // 待つあいだに計画がなくなった寄せ先には足せない（受け入れずに提案のまま置く）
-              if (next.plan === null) return latest;
-              const sourceItemId = proposal.sourceItemIds[0] ?? null;
-              // 決まらなければ重いほうに倒す（すぐ済むと扱うと、優先度を低く見積もる）
-              const plan = appendItem(next.plan, { id: itemId, status: "まだ", definition: { title: work.title, effort: effort === "判断できなかった" ? "hard" : effort, due: null, completes: false, how: { type: "human" } }, addedFrom: sourceItemId, chosen: null });
-              const progressed = yield* prioritizer.refresh(yield* noteProgress(next, agent, plan, sourceItemId ?? itemId));
-              added = true;
-              return progressed;
-            }),
-          ).pipe(Effect.option);
-          return added;
+          return yield* addWorkToTarget({ store: tasks, items, prioritizer, ids }, { proposal, targetTaskId: proposal.targetTaskId, work, actor: agent, decisions: rated });
         });
 
       const decisionsOrNull = Effect.map(ai.decisions, Option.getOrNull);
