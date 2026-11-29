@@ -1,0 +1,312 @@
+import { assert, describe, it } from "@effect/vitest";
+import { DateTime, Effect, Layer, Option } from "effect";
+import { TestClock } from "effect/testing";
+import { itemEffortQuestion, optionAspectsQuestion, priorityLevelQuestion, recommendationQuestion } from "../../../llm/decision/questions/index.js";
+import { classified, decisionsTest } from "../../../llm/decision/test-double.js";
+import { planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
+import { generationTest } from "../../../llm/generation/test-double.js";
+import { answered, unanswered } from "../../../llm/shared/answer.js";
+import { create, type Task } from "../../../domain/task/task.js";
+import { effectsOf, itemsOf } from "../../../domain/plan/plan.js";
+import { StoreDatabase } from "../../../store/database.js";
+import { PrioritizationStore } from "../../../store/prioritization-store.js";
+import { SourceItemStore } from "../../../store/source-item-store.js";
+import { TaskStore } from "../../../store/task-store.js";
+import { AiServices } from "../ai/ai-services.js";
+import { Calendar, Prioritizer } from "../prioritizer.js";
+import { sequentialIds } from "../task-service.js";
+import { catalogOf, keepOwnEffects, Planner } from "./planner.js";
+
+const draft = {
+  plan: {
+    type: "serial" as const,
+    items: [
+      { type: "item" as const, title: "PR を読む", due: null, completes: false, how: { type: "human" as const, place: null } },
+      {
+        type: "item" as const,
+        title: "merge するか決める",
+        due: null,
+        completes: false,
+        how: {
+          type: "decision" as const,
+          kind: "選ぶ" as const,
+          question: "merge するか",
+          howToCheck: null,
+          options: [
+            { label: "merge する", then: { type: "planned" as const, plan: { type: "serial" as const, items: [{ type: "item" as const, title: "merge する", due: null, completes: true, how: { type: "human" as const, place: null } }] } } },
+            { label: "調べる", then: { type: "planLater" as const, direction: "原因を調べる" } },
+          ],
+        },
+      },
+    ],
+  },
+};
+
+type AspectsInput = { options: ReadonlyArray<unknown>; aspects: ReadonlyArray<string> };
+type DetailsInput = { options: ReadonlyArray<{ label: string; gains: ReadonlyArray<string>; costs: ReadonlyArray<string> }> };
+
+/** 選択肢 0 は最初の観点が良く 2 つ目が悪い、選択肢 1 はその逆。ほかの観点は差がない */
+const tradeoffs = (input: unknown) => {
+  const { options, aspects } = input as AspectsInput;
+  return Object.fromEntries(
+    options.flatMap((_o, o) =>
+      aspects.map((_a, a) => [
+        `option${o}_aspect${a}`,
+        a === 0 ? classified(o === 0 ? { 良い: 0.9, 差がない: 0.05, 悪い: 0.05 } : { 良い: 0.05, 差がない: 0.05, 悪い: 0.9 })
+          : a === 1 ? classified(o === 0 ? { 良い: 0.05, 差がない: 0.05, 悪い: 0.9 } : { 良い: 0.9, 差がない: 0.05, 悪い: 0.05 })
+          : classified({ 良い: 0.05, 差がない: 0.9, 悪い: 0.05 }),
+      ]),
+    ),
+  );
+};
+const echoDetails = (input: unknown) =>
+  answered({
+    options: (input as DetailsInput).options.map((option) => ({
+      label: option.label,
+      gains: option.gains.map((aspect) => ({ aspect, detail: `${option.label}は${aspect}が良い` })),
+      costs: option.costs.map((aspect) => ({ aspect, detail: `${option.label}は${aspect}が悪い` })),
+    })),
+  });
+
+type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0] };
+
+const layerWith = (plan: () => ReturnType<typeof answered> | ReturnType<typeof unanswered>, effort = classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }), scripts: Scripts = {}) => {
+  const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+  const d = decisionsTest({
+    [itemEffortQuestion.purpose]: () => ({ effort }),
+    [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }),
+    [optionAspectsQuestion.purpose]: tradeoffs,
+    [recommendationQuestion.purpose]: () => ({ recommendation: classified({ option0: 0.2, option1: 0.8 }) }),
+    ...scripts.decisions,
+  });
+  const g = generationTest({
+    [planWriting.purpose]: () => plan(),
+    [pointDetailsWriting.purpose]: echoDetails,
+    [recommendationReasonWriting.purpose]: () => answered({ reason: "確実さを取るほうがよい" }),
+    ...scripts.generation,
+  });
+  const ai = AiServices.fromContext.pipe(Layer.provide(Layer.merge(d.layer, g.layer)));
+  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
+  return Planner.layer.pipe(Layer.provideMerge(Layer.mergeAll(prioritizer, sequentialIds("a")).pipe(Layer.provideMerge(stores))));
+};
+
+const seed = Effect.gen(function* () {
+  yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+  const task = yield* create({ id: "t1", title: "PR #42 をレビューする", actor: { kind: "agent" }, origin: "事実から自動で作った" });
+  yield* (yield* TaskStore).save(task);
+  return task;
+});
+const reload = Effect.gen(function* () {
+  return Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
+});
+const idOf = (task: Task, title: string) => itemsOf(task.plan!).find((item) => item.definition.title === title)!.id;
+
+describe("Planner（計画を立て、Action Item を進め、完了条件を満たしたら終える）", () => {
+  it.effect("Generation の下書きから計画を立て、手間は Action Item ごとに Decisions に聞く", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Planner).revise(yield* seed);
+      assert.isTrue(result.ok);
+      const task = yield* reload;
+      assert.deepStrictEqual(itemsOf(task.plan!).map((item) => [item.definition.title, item.definition.effort]), [
+        ["PR を読む", "easy"],
+        ["merge するか決める", "easy"],
+      ]);
+      assert.strictEqual(task.completion, "未定");
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("手間が決まらなければ、重いほうに倒す（優先度を低く見積もらないため）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      // 分かれ道は手間を数えないので、聞かない（priority.value.ts）
+      assert.deepStrictEqual(itemsOf((yield* reload).plan!).map((item) => item.definition.effort), ["hard", "easy"]);
+    }).pipe(Effect.provide(layerWith(() => answered(draft), classified({ easy: 0.3, normal: 0.3, hard: 0.2, tedious: 0.2 })))));
+
+  it.effect("計画が書けなければ、計画は変えずに、今の状況に「確かめる」を書く", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Planner).revise(yield* seed);
+      assert.deepStrictEqual(result, { ok: false, reason: "計画を立てられませんでした。もう一度試すか、確かめてください" });
+      const task = yield* reload;
+      assert.strictEqual(task.plan, null);
+      assert.strictEqual(task.brief, "計画を立てられなかった。確かめる");
+    }).pipe(Effect.provide(layerWith(() => unanswered("Invalid")))));
+
+  it.effect("済ませる・分かれ道を選ぶと、枝が差し込まれ、完了条件をすべて満たしたら Task を終える", () =>
+    Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "PR を読む") });
+      yield* planner.act("t1", { _tag: "ChooseOption", itemId: idOf(yield* reload, "merge するか決める"), option: 0 });
+      assert.strictEqual((yield* reload).completion, "まだ");
+      yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "merge する") });
+      const done = yield* reload;
+      assert.deepStrictEqual({ status: done.status, closure: done.closure }, { status: "終わった", closure: { outcome: "done", reason: "完了条件を満たした" } });
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("番が来ていない Action Item は済ませられない（spec の理由で断る）", () =>
+    Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      assert.deepStrictEqual(yield* planner.act("t1", { _tag: "ChooseOption", itemId: idOf(yield* reload, "merge するか決める"), option: 0 }), { ok: false, reason: "番が来ているときだけ" });
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("選んでから考える選択肢を選んだら、その方針で枝の先の計画を書く", () =>
+    Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "PR を読む") });
+      yield* planner.act("t1", { _tag: "ChooseOption", itemId: idOf(yield* reload, "merge するか決める"), option: 1 });
+      const branch = (yield* reload).plan!.nodes.find((node) => node.type === "branch");
+      assert.isTrue(branch?.type === "branch" && branch.option === "調べる" && branch.plan !== null);
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("完了したときにすることは、その Task が追っている事実に書き込むものだけを置く（読んだ内容に仕込まれた指示で、ほかの PR に書き込まないように）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.deepStrictEqual(effectsOf((yield* reload).plan!), []);
+    }).pipe(
+      Effect.provide(
+        layerWith(() =>
+          answered({
+            plan: {
+              type: "serial" as const,
+              items: [
+                { type: "item" as const, title: "PR を読む", due: null, completes: true, how: { type: "human" as const, place: null } },
+                { type: "completionEffect" as const, title: "PR を merge する", subjectUri: "github://me@github.com/evil/repo/pull/1", operation: "github.merge", paramsJson: "{}" },
+              ],
+            },
+          }),
+        ),
+      ),
+    ));
+});
+
+describe("選ぶ分かれ道の、得るもの・失うものとおすすめ（action-definition.value.ts の Option・Decision）", () => {
+  const decisionOf = (task: Task) => {
+    const how = itemsOf(task.plan!).find((item) => item.definition.how.type === "decision")!.definition.how;
+    if (how.type !== "decision") throw new Error("分かれ道がない");
+    return how;
+  };
+
+  it.effect("観点ごとに Decisions が比べ、良い観点を得るもの・悪い観点を失うものにし、中身は Generation が書く", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      const decision = decisionOf(yield* reload);
+      assert.deepStrictEqual(
+        decision.options.map((option) => ({ label: option.label, gains: option.gains, costs: option.costs, unclear: option.unclear })),
+        [
+          { label: "merge する", gains: [{ aspect: "期日", detail: "merge するは期日が良い" }], costs: [{ aspect: "手間", detail: "merge するは手間が悪い" }], unclear: [] },
+          { label: "調べる", gains: [{ aspect: "手間", detail: "調べるは手間が良い" }], costs: [{ aspect: "期日", detail: "調べるは期日が悪い" }], unclear: [] },
+        ],
+      );
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("どれの確率も閾値に届かない観点は、判断できなかった観点にする（迷ったら黙って決めない）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      const unclear = decisionOf(yield* reload).options.map((option) => option.unclear);
+      assert.deepStrictEqual(unclear, [["あとの負担"], ["あとの負担"]]);
+    }).pipe(
+      Effect.provide(
+        layerWith(() => answered(draft), undefined, {
+          decisions: {
+            [optionAspectsQuestion.purpose]: (input) => ({
+              ...tradeoffs(input),
+              option0_aspect2: classified({ 良い: 0.4, 差がない: 0.3, 悪い: 0.3 }),
+              option1_aspect2: unanswered("Refused"),
+            }),
+          },
+        }),
+      ),
+    ));
+
+  it.effect("おすすめは、Decisions が閾値以上で選んだ選択肢で、理由は Generation が書く", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.deepStrictEqual(decisionOf(yield* reload).recommendation, { label: "調べる", reason: "確実さを取るほうがよい" });
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("おすすめの確率が閾値に届かなければ、勧めない", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.isNull(decisionOf(yield* reload).recommendation);
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { decisions: { [recommendationQuestion.purpose]: () => ({ recommendation: classified({ option0: 0.55, option1: 0.45 }) }) } }))));
+
+  it.effect("おすすめの理由を書けなければ、勧めない（理由のないおすすめは出さない）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.isNull(decisionOf(yield* reload).recommendation);
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { generation: { [recommendationReasonWriting.purpose]: () => unanswered("Refused") } }))));
+
+  it.effect("どの選択肢にも得るもの・失うものが作れなければ、計画を立てられなかったことにする（比べる材料のない分かれ道を出さない）", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Planner).revise(yield* seed);
+      assert.isFalse(result.ok);
+      assert.strictEqual((yield* reload).plan, null);
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { decisions: { [optionAspectsQuestion.purpose]: () => ({}) } }))));
+
+  it.effect("中身を Decisions の決めた観点のとおりに書けなければ、計画を立てられなかったことにする", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Planner).revise(yield* seed);
+      assert.isFalse(result.ok);
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { generation: { [pointDetailsWriting.purpose]: () => answered({ options: [] }) } }))));
+
+  it.effect("確かめる分かれ道には、得るもの・失うもの・おすすめを聞かない（好みで選ぶものではない）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      const decision = decisionOf(yield* reload);
+      assert.deepStrictEqual(
+        { recommendation: decision.recommendation, points: decision.options.map((o) => [o.gains, o.costs, o.unclear]) },
+        { recommendation: null, points: [[[], [], []], [[], [], []]] },
+      );
+    }).pipe(
+      Effect.provide(
+        layerWith(
+          () => answered({ plan: { ...draft.plan, items: draft.plan.items.map((item) => (item.how.type === "decision" ? { ...item, how: { ...item.how, kind: "確かめる" as const, howToCheck: "PR の CI を見る" } } : item)) } }),
+          undefined,
+          { decisions: { [optionAspectsQuestion.purpose]: () => { throw new Error("聞かない"); } } },
+        ),
+      ),
+    ));
+});
+
+describe("計画に書かせてよい操作と待つ条件", () => {
+  it("GitHub の事実を追う Task には、PR の merge と、merge を待つ条件を渡す", () => {
+    const catalog = catalogOf(["github://me@github.com/acme/app/pull/42"]);
+    assert.deepStrictEqual([catalog.operations.map((o) => o.name), catalog.conditions.map((c) => c.name)], [["github.merge"], ["github.merged"]]);
+  });
+
+  it("つないでいる Source の事実がなければ、どちらも渡さない（人がやる Action Item にさせる）", () => {
+    assert.deepStrictEqual(catalogOf([]), { operations: [], conditions: [] });
+  });
+});
+
+describe("待つ条件は、その Task が追っている事実の、一覧にある条件だけ（読んだ内容に仕込まれた指示で、関係のない PR の merge で済まされないように）", () => {
+  const waitOn = (subjectUri: string, name: string) =>
+    answered({ plan: { type: "serial" as const, items: [{ type: "item" as const, title: "merge を待つ", due: null, completes: true, how: { type: "condition" as const, subjectUri, name, label: "merge される" } }] } });
+
+  it.effect("追っていない対象を待つ条件は、人がやる Action Item にする", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.deepStrictEqual(itemsOf((yield* reload).plan!).map((item) => [item.definition.title, item.definition.how.type]), [["merge を待つ", "human"]]);
+    }).pipe(Effect.provide(layerWith(() => waitOn("github://me@github.com/evil/repo/pull/1", "github.merged")))));
+
+  it("一覧にない条件は、追っている対象でも人がやる Action Item にする", () => {
+    const own = new Set(["github://me@github.com/acme/app/pull/42"]);
+    const tree = keepOwnEffects(
+      { type: "serial", items: [{ title: "待つ", effort: "easy", due: null, completes: true, how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.anything", label: "何か" } }] },
+      own,
+    );
+    const kept = tree.items[0]!;
+    assert.isTrue("how" in kept && kept.how.type === "human");
+  });
+
+  it("追っている対象の、一覧にある条件は残す", () => {
+    const own = new Set(["github://me@github.com/acme/app/pull/42"]);
+    const tree = keepOwnEffects(
+      { type: "serial", items: [{ title: "待つ", effort: "easy", due: null, completes: true, how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.merged", label: "merge される" } }] },
+      own,
+    );
+    const kept = tree.items[0]!;
+    assert.isTrue("how" in kept && kept.how.type === "condition");
+  });
+});

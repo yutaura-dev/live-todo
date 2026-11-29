@@ -1,0 +1,191 @@
+import { Effect, Schema } from "effect";
+import { AiCommand, Command, InboxCommand, type InboxView, Query, RecurringCommand, type RecurringScreen, type Reply } from "../shared/api.js";
+import { RecurringService } from "./recurring/recurring-service.js";
+import { ProposalService } from "./proposals/proposal-service.js";
+import { AccountService } from "./sources/account-service.js";
+import { SyncRunner } from "./sources/sync-runner.js";
+import { WriteService } from "./writes/write-service.js";
+import { AiSettingsService } from "./ai/ai-settings-service.js";
+import { TaskService } from "./task-service.js";
+import { AgentService } from "./agent/agent-service.js";
+import { WatchService } from "./watch/watch-service.js";
+
+const decodeCommand = Schema.decodeUnknownEffect(Command);
+const decodeQuery = Schema.decodeUnknownEffect(Query);
+const decodeAiCommand = Schema.decodeUnknownEffect(AiCommand);
+const decodeInboxCommand = Schema.decodeUnknownEffect(InboxCommand);
+const decodeRecurringCommand = Schema.decodeUnknownEffect(RecurringCommand);
+
+export const handleCommand = (raw: unknown) =>
+  Effect.gen(function* () {
+    const service = yield* TaskService;
+    const agents = yield* AgentService;
+    return yield* decodeCommand(raw).pipe(
+      Effect.matchEffect({
+        onFailure: () => Effect.succeed({ ok: false, reason: "操作の形が正しくありません" } as const),
+        onSuccess: (command) =>
+          service.command(command).pipe(
+            // 済ませた・やらなくなった Action Item の作業をやめ、番が来た Action Item をやり遂げていた作業で果たす
+            Effect.tap((reply) => (reply.ok && "id" in command ? settleAgents(agents, service, command.id) : Effect.void)),
+          ),
+      }),
+    );
+  });
+
+const settleAgents = (agents: AgentService["Service"], tasks: TaskService["Service"], taskId: string) =>
+  Effect.gen(function* () {
+    yield* agents.settleFinished(taskId);
+    yield* agents.autoStart();
+    yield* agents.pump();
+    yield* tasks.notify(taskId);
+  }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.void));
+
+export const handleQuery = (raw: unknown) =>
+  Effect.gen(function* () {
+    const service = yield* TaskService;
+    const settings = yield* AiSettingsService;
+    return yield* decodeQuery(raw).pipe(
+      Effect.matchEffect({
+        onFailure: () => Effect.succeed({ ok: false, reason: "読み出しの形が正しくありません" } as const),
+        onSuccess: (query): Effect.Effect<Reply<unknown>> =>
+          query._tag === "Board" ? service.board() : query._tag === "Task" ? service.task(query.id) : Effect.map(settings.view(), (value) => ({ ok: true, value }) as const),
+      }),
+    );
+  });
+
+export const handleAiCommand = (raw: unknown) =>
+  Effect.gen(function* () {
+    const settings = yield* AiSettingsService;
+    const tasks = yield* TaskService;
+    return yield* decodeAiCommand(raw).pipe(
+      Effect.matchEffect({
+        onFailure: () => Effect.succeed({ ok: false, reason: "操作の形が正しくありません" } as const),
+        onSuccess: (command) =>
+          settings.configure(command.use, command.option).pipe(
+            // 使えるようになったら、AI 設定がないあいだ未判定のまま置いた優先度を決め直す（返事は待たせない）
+            Effect.tap((reply) => (reply.ok && reply.value.status === "使える" ? Effect.forkDetach(tasks.refreshAll()) : Effect.void)),
+          ),
+      }),
+    );
+  });
+
+const inboxView = Effect.gen(function* () {
+  const proposals = yield* ProposalService;
+  const accounts = yield* AccountService;
+  const writes = yield* WriteService;
+  return { proposals: yield* proposals.list(), undecided: yield* proposals.undecided(), accounts: yield* accounts.list(), writes: yield* writes.list(), autonomy: yield* writes.autonomy() } as InboxView;
+});
+
+/** 取り込みを 1 回回し、変わった Task を画面に知らせる（起動したとき・決まった間隔で・ユーザーが頼んだとき） */
+export const syncOnce = Effect.gen(function* () {
+  const runner = yield* SyncRunner;
+  const tasks = yield* TaskService;
+  const writes = yield* WriteService;
+  const outcomes = yield* runner.runOnce();
+  // 待つ条件が成り立った Action Item を済ませる（済んで番が来た書き込み・Claude Code も、続けて動かす）
+  const watched = yield* (yield* WatchService).runOnce();
+  // 取り込みで番が来た「自動でやる」書き込みを、範囲に入るものだけ書き込む
+  const written = yield* writes.autoRun().pipe(Effect.orElseSucceed(() => []));
+  const agents = yield* AgentService;
+  const asked = yield* agents.autoStart().pipe(Effect.orElseSucceed(() => []));
+  yield* agents.pump().pipe(Effect.ignore);
+  for (const id of new Set([...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written, ...asked])) yield* tasks.notify(id);
+  return outcomes;
+});
+
+/** 提案・事実・アカウントの画面。null が届いたら今の姿を返し、操作が届いたら当ててから今の姿を返す */
+export const handleInbox = (raw: unknown) =>
+  Effect.gen(function* () {
+    const proposals = yield* ProposalService;
+    const accounts = yield* AccountService;
+    const tasks = yield* TaskService;
+    const writes = yield* WriteService;
+    const agents = yield* AgentService;
+    const forTask = (taskId: string) => <A>(reply: Reply<A>) => (reply.ok ? { ok: true as const, value: { taskId } } : reply);
+    if (raw !== null) {
+      const decoded = yield* decodeInboxCommand(raw).pipe(Effect.option);
+      if (decoded._tag === "None") return { ok: false, reason: "操作の形が正しくありません" } as Reply<InboxView>;
+      const command = decoded.value;
+      const result: Reply<unknown> =
+        command._tag === "AcceptProposal"
+          ? yield* proposals.accept(command.id)
+          : command._tag === "DeclineProposal"
+            ? yield* proposals.decline(command.id)
+            : command._tag === "RouteFact"
+              ? yield* proposals.routeFact(command.id, command.to)
+              : command._tag === "AddGitHubAccount"
+                ? yield* accounts.addGitHub({ key: command.key, label: command.label })
+                : command._tag === "RemoveAccount"
+                  ? yield* accounts.remove(command.id)
+                  : command._tag === "RequestWrite"
+                    ? yield* writes.requestFromItem(command.taskId, command.itemId)
+                    : command._tag === "ApproveWrite"
+                      ? yield* writes.approve(command.id)
+                      : command._tag === "CancelWrite"
+                        ? yield* writes.cancel(command.id)
+                        : command._tag === "SetOperationLimit"
+                          ? yield* writes.setLimit(command.operation, command.limit)
+                        : command._tag === "ConfirmCompletion"
+                          ? yield* writes.confirmCompletion(command.taskId, command.shown).pipe(Effect.map((reply) => (reply.ok ? { ok: true as const, value: { taskId: command.taskId } } : reply)))
+                          : command._tag === "EffectAction"
+                            ? yield* writes.effectAction(command.taskId, command.effectId, command.action).pipe(Effect.map((reply) => (reply.ok ? { ok: true as const, value: { taskId: command.taskId } } : reply)))
+                            : command._tag === "AskAgent"
+                              ? yield* agents.ask(command.taskId, command.request).pipe(Effect.map(forTask(command.taskId)), Effect.tap(() => agents.pump()))
+                              : command._tag === "RequestAgent"
+                                ? yield* agents.requestFromItem(command.taskId, command.itemId).pipe(Effect.map(forTask(command.taskId)), Effect.tap(() => agents.pump()))
+                                : command._tag === "StopAgent"
+                                  ? yield* agents.stop(command.id)
+                                  : command._tag === "CancelAgent"
+                                    ? yield* agents.cancel(command.id)
+                                    : { ok: true, value: yield* syncOnce };
+      if (!result.ok) return result as Reply<InboxView>;
+      const value = result.value as { taskId?: string | null } | null;
+      if (value !== null && typeof value === "object" && "taskId" in value && typeof value.taskId === "string") yield* tasks.notify(value.taskId);
+    }
+    return { ok: true, value: yield* inboxView } as Reply<InboxView>;
+  }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as Reply<InboxView>)));
+
+/** 定期の Task の画面。null が届いたら今の姿を返し、操作が届いたら当てて、作った Task を知らせてから今の姿を返す */
+export const handleRecurring = (raw: unknown) =>
+  Effect.gen(function* () {
+    const recurring = yield* RecurringService;
+    const tasks = yield* TaskService;
+    let pending: RecurringScreen["pending"] = null;
+    if (raw !== null) {
+      const decoded = yield* decodeRecurringCommand(raw).pipe(Effect.option);
+      if (decoded._tag === "None") return { ok: false, reason: "操作の形が正しくありません" } as Reply<RecurringScreen>;
+      const command = decoded.value;
+      if (command._tag === "PendingRecurring") pending = yield* recurring.pending(command.id, command.schedule);
+      else {
+        const result: Reply<{ created?: ReadonlyArray<string>; taskId?: string }> =
+          command._tag === "DraftRecurringFromTask"
+            ? yield* recurring.draftFrom(command.taskId)
+            : command._tag === "ApproveRecurringDraft"
+              ? yield* recurring.approveDraft(command.taskId, command.input, command.latest)
+              : command._tag === "DismissRecurringDraft"
+                ? yield* recurring.dismissDraft(command.taskId)
+                : command._tag === "DefineRecurring"
+            ? yield* recurring.define(command.input, command.latest)
+            : command._tag === "EditRecurring"
+              ? yield* recurring.edit(command.id, command.input, command.latest)
+              : command._tag === "PauseRecurring"
+                ? yield* recurring.pause(command.id)
+                : command._tag === "ResumeRecurring"
+                  ? yield* recurring.resume(command.id, command.latest)
+                  : command._tag === "RemoveRecurring"
+                    ? yield* recurring.remove(command.id)
+                    : yield* recurring.createNow(command.id);
+        if (!result.ok) return result as Reply<RecurringScreen>;
+        for (const id of [...(result.value.created ?? []), ...(result.value.taskId === undefined ? [] : [result.value.taskId])]) yield* tasks.notify(id);
+      }
+    }
+    return { ok: true, value: { rules: yield* recurring.list(), previews: yield* recurring.previews(), pending } } as Reply<RecurringScreen>;
+  }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as Reply<RecurringScreen>)));
+
+/** 直近の回をまだ作っていない定期の Task の決まりから、Task を作って知らせる（起動したとき・1 時間おき） */
+export const recurringOnce = Effect.gen(function* () {
+  const created = yield* (yield* RecurringService).check();
+  const tasks = yield* TaskService;
+  for (const id of created) yield* tasks.notify(id);
+  return created;
+});

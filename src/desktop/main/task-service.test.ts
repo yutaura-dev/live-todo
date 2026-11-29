@@ -1,0 +1,96 @@
+import { assert, describe, it } from "@effect/vitest";
+import { specOf } from "@yutaura/live-spec/testing";
+import { DateTime, Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
+import * as Spec from "../../../specs/task.spec.ts";
+import { StoreDatabase } from "../../store/database.js";
+import { AiConnector } from "./ai/connector.js";
+import { SourceGateway } from "./sources/gateway.js";
+import { WriteProvider } from "./writes/write-provider.js";
+import { agentTest } from "../../llm/agent/test-double.js";
+import { unanswered } from "../../llm/shared/answer.js";
+import { desktopLayer } from "./layer.js";
+import { Calendar } from "./prioritizer.js";
+import { sequentialIds, TaskService } from "./task-service.js";
+
+const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
+const undecided = { status: "未判定", level: null, reason: null } as const;
+
+const at = (iso: string) => TestClock.setTime(DateTime.makeUnsafe(iso).epochMilliseconds);
+
+describe("TaskService（画面からの操作を、ユーザーの操作として Task に当てて保存する）", () => {
+  it.effect("手で Task を足すと、ボードのやることに新着で出る", () =>
+    Effect.gen(function* () {
+      yield* at("2026-11-28T09:00:00Z");
+      const service = yield* TaskService;
+      const created = yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      assert.deepStrictEqual(created.ok ? { id: created.value.id, status: created.value.status, mark: created.value.mark } : created, { id: "t1", status: "やること", mark: "新着" });
+      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", title: "請求書を送る", status: "やること", mark: "新着", due: null, blocksOthers: false, priority: undecided, sources: [] }] });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("開くと新着が消え、完了にすると終わった列に移る", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      yield* service.command({ _tag: "ViewTask", id: "t1" });
+      yield* service.command({ _tag: "CompleteTask", id: "t1" });
+      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", title: "請求書を送る", status: "終わった", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] }] });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("やらないことにした Task は、ボードから消える", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      yield* service.command({ _tag: "DismissTask", id: "t1" });
+      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [] });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.complete, "やること のときだけ") + "（画面には spec の理由の文で断る）", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      yield* service.command({ _tag: "CompleteTask", id: "t1" });
+      assert.deepStrictEqual(yield* service.command({ _tag: "CompleteTask", id: "t1" }), { ok: false, reason: "やること のときだけ" });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("ない Task への操作は、見つからないとして断る", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* (yield* TaskService).command({ _tag: "CompleteTask", id: "nope" }), { ok: false, reason: "Task が見つかりません" });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("Task が変わるたびに、変わったことを知らせる（画面が読み直せるように）", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      const seen: string[] = [];
+      yield* service.onChanged((id) => seen.push(id));
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      yield* service.command({ _tag: "CompleteTask", id: "t1" });
+      assert.deepStrictEqual(seen, ["t1", "t1"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("期日を入れると、規則で優先度が決まってボードに載る", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      yield* service.command({ _tag: "SetDue", id: "t1", due: { text: "日曜まで", earliest: "2026-11-30T03:00:00.000Z", latest: "2026-11-30T14:59:59.000Z", precision: "日" } });
+      const board = yield* service.board();
+      assert.deepStrictEqual(board.ok ? board.value[0]?.priority : board, { status: "アプリが決めた", level: "3 日以内", reason: "期日まで 2 日" });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("ユーザーが優先度を決めると、その優先度で並び、外すとアプリが決め直す", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      const set = yield* service.command({ _tag: "SetPriority", id: "t1", level: "今すぐ" });
+      assert.deepStrictEqual(set.ok ? set.value.priority : set, { status: "ユーザーが決めた", level: "今すぐ", reason: "あなたが決めた" });
+      const cleared = yield* service.command({ _tag: "ClearPriority", id: "t1" });
+      assert.deepStrictEqual(cleared.ok ? cleared.value.priority.status : cleared, "未判定");
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("ユーザーが決めていない優先度は、外せない（spec の理由で断る）", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      assert.deepStrictEqual(yield* service.command({ _tag: "ClearPriority", id: "t1" }), { ok: false, reason: "ユーザーが決めたときだけ" });
+    }).pipe(Effect.provide(layer)));
+});

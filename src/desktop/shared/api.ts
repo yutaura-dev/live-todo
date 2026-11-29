@@ -1,0 +1,298 @@
+import { Schema } from "effect";
+import { DueDate } from "../../domain/values.js";
+import { TaskActivity } from "../../domain/task/activity.js";
+import { Closure, Completion, TaskStatus } from "../../domain/task/task.js";
+import { PrioritizationStatus } from "../../domain/priority/prioritization.js";
+import { Aspect, PriorityLevel } from "../../llm/shared/vocabulary.js";
+
+// renderer と main の間でやりとりする形。renderer はこれだけを知り、DB・秘密情報・AI には触れない（ADR-0002）
+
+export const Mark = Schema.Literals(["新着", "更新マーク", "なし"]);
+
+/** 事実の見せ方（本文は出さず、アプリが書いた行だけ） */
+export const FactView = Schema.Struct({
+  id: Schema.String,
+  source: Schema.String,
+  title: Schema.String,
+  url: Schema.NullOr(Schema.String),
+  lines: Schema.Array(Schema.String),
+  present: Schema.Boolean,
+});
+export type FactView = typeof FactView.Type;
+
+/** 計画の 1 行（木を、字下げ付きの行の並びにして見せる） */
+const PointView = Schema.Struct({ aspect: Aspect, detail: Schema.String });
+/** 分かれ道で選ぶための材料（選ぶ分かれ道は選択肢ごとの得るもの・失うものとおすすめ、確かめる分かれ道は確かめ方） */
+export const DecisionView = Schema.Struct({
+  kind: Schema.Literals(["確かめる", "選ぶ"]),
+  howToCheck: Schema.NullOr(Schema.String),
+  recommendation: Schema.NullOr(Schema.Struct({ label: Schema.String, reason: Schema.String })),
+  options: Schema.Array(Schema.Struct({ label: Schema.String, gains: Schema.Array(PointView), costs: Schema.Array(PointView), unclear: Schema.Array(Aspect), then: Schema.String })),
+});
+export type DecisionView = typeof DecisionView.Type;
+
+export const PlanRow = Schema.Struct({
+  kind: Schema.Literals(["item", "decision", "branch", "group"]),
+  id: Schema.String,
+  title: Schema.String,
+  depth: Schema.Number,
+  turn: Schema.NullOr(Schema.Literals(["番が来ている", "番待ち", "済んだ", "やらない"])),
+  completes: Schema.Boolean,
+  how: Schema.NullOr(Schema.Literals(["human", "claude", "condition", "write", "decision"])),
+  options: Schema.Array(Schema.String),
+  chosen: Schema.NullOr(Schema.Number),
+  added: Schema.Boolean,
+  decision: Schema.NullOr(DecisionView),
+  /** 待つ条件（何を待つかと、確かめた結果）。待つ条件の Action Item だけ */
+  condition: Schema.NullOr(Schema.Struct({ label: Schema.String, observed: Schema.Literals(["まだ", "成り立った", "達成できない"]) })),
+});
+export type PlanRow = typeof PlanRow.Type;
+
+/** 見せる優先度（いまのラベルと、どう決まったか。まだ決め始めていなければ status は未判定） */
+export const PriorityView = Schema.Struct({ status: PrioritizationStatus, level: Schema.NullOr(PriorityLevel), reason: Schema.NullOr(Schema.String) });
+export type PriorityView = typeof PriorityView.Type;
+
+export const BoardCard = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  status: TaskStatus,
+  mark: Mark,
+  due: Schema.NullOr(Schema.String),
+  blocksOthers: Schema.Boolean,
+  priority: PriorityView,
+  sources: Schema.Array(Schema.String),
+});
+export type BoardCard = typeof BoardCard.Type;
+
+export const EffectView = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  /** 実際に書き込む先と操作（題名だけで承認しないよう、チェックリストに並べて見せる） */
+  target: Schema.String,
+  operation: Schema.String,
+  checked: Schema.Boolean,
+  delivery: Schema.Literals(["まだ", "頼んだ", "書き込んだ", "書き込めなかった", "取りやめた"]),
+});
+export type EffectView = typeof EffectView.Type;
+
+/** Claude Code に頼んだ作業 1 回（agent-run.spec）。成果と途中経過を見せる */
+export const AgentRunView = Schema.Struct({
+  id: Schema.String,
+  request: Schema.String,
+  status: Schema.Literals(["待ち行列", "やっている", "判断中", "終わった", "止まった", "取り消した"]),
+  tools: Schema.Literals(["読むだけ", "直す"]),
+  trigger: Schema.Literals(["ユーザーが頼んだ", "Action Item から"]),
+  actionItemId: Schema.NullOr(Schema.String),
+  result: Schema.NullOr(Schema.String),
+  stopReason: Schema.NullOr(Schema.String),
+  progress: Schema.Array(Schema.String),
+  createdAt: Schema.String,
+});
+export type AgentRunView = typeof AgentRunView.Type;
+
+/** 定期の Task の決まり方（spec の Schedule）。前倒し・期日は日数 */
+export const RecurringScheduleInput = Schema.Struct({
+  rule: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("毎日") }),
+    Schema.Struct({ type: Schema.Literal("毎週"), weekday: Schema.Literals(["月", "火", "水", "木", "金", "土", "日"]) }),
+    Schema.Struct({ type: Schema.Literal("毎月"), day: Schema.Number }),
+    Schema.Struct({ type: Schema.Literal("毎年"), month: Schema.Number, day: Schema.Number }),
+  ]),
+  advanceDays: Schema.Number,
+  dueAfterDays: Schema.NullOr(Schema.Number),
+});
+export const TaskView = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  brief: Schema.NullOr(Schema.String),
+  status: TaskStatus,
+  completion: Completion,
+  closure: Schema.NullOr(Closure),
+  due: Schema.NullOr(DueDate),
+  mark: Mark,
+  priority: PriorityView,
+  facts: Schema.Array(FactView),
+  plan: Schema.NullOr(Schema.Array(PlanRow)),
+  effects: Schema.Array(EffectView),
+  agentRuns: Schema.Array(AgentRunView),
+  /** AI が置いた「定期の Task にしませんか」の下書き */
+  recurringDraft: Schema.NullOr(Schema.Struct({ title: Schema.String, schedule: RecurringScheduleInput, steps: Schema.Array(Schema.String) })),
+  history: Schema.Array(TaskActivity),
+  createdAt: Schema.String,
+});
+export type TaskView = typeof TaskView.Type;
+
+const Id = Schema.String.check(Schema.isNonEmpty());
+// 頼む言葉は Claude Code にそのまま渡すので、空と極端に長いものは受け取らない
+const AgentRequestText = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(4000));
+
+/** 画面からの操作。どれも「ユーザーが」行う（renderer は登場人物を選べない） */
+export const Command = Schema.Union([
+  Schema.TaggedStruct("CreateTask", { title: Schema.String, brief: Schema.NullOr(Schema.String) }),
+  Schema.TaggedStruct("CompleteTask", { id: Id }),
+  Schema.TaggedStruct("DismissTask", { id: Id }),
+  Schema.TaggedStruct("ReopenTask", { id: Id }),
+  Schema.TaggedStruct("SetDue", { id: Id, due: Schema.NullOr(DueDate) }),
+  Schema.TaggedStruct("DefineCompletion", { id: Id }),
+  Schema.TaggedStruct("ViewTask", { id: Id }),
+  Schema.TaggedStruct("SetPriority", { id: Id, level: PriorityLevel }),
+  Schema.TaggedStruct("ClearPriority", { id: Id }),
+  Schema.TaggedStruct("RevisePlan", { id: Id }),
+  Schema.TaggedStruct("PlanAction", {
+    id: Id,
+    action: Schema.Union([
+      Schema.TaggedStruct("CompleteItem", { itemId: Id }),
+      Schema.TaggedStruct("ReopenItem", { itemId: Id }),
+      Schema.TaggedStruct("SkipItem", { itemId: Id }),
+      Schema.TaggedStruct("ChooseOption", { itemId: Id, option: Schema.Number }),
+    ]),
+  }),
+]);
+export type Command = typeof Command.Type;
+
+export const Query = Schema.Union([Schema.TaggedStruct("Board", {}), Schema.TaggedStruct("Task", { id: Id }), Schema.TaggedStruct("AiSettings", {})]);
+export type Query = typeof Query.Type;
+
+
+
+export const ProposalView = Schema.Struct({
+  id: Schema.String,
+  status: Schema.Literals(["提案中", "見送った"]),
+  kind: Schema.Literals(["新しい Task", "既存の Task に足す", "切り出す"]),
+  title: Schema.String,
+  brief: Schema.String,
+  targetTaskId: Schema.NullOr(Schema.String),
+  targetTitle: Schema.NullOr(Schema.String),
+  facts: Schema.Array(FactView),
+  createdAt: Schema.String,
+});
+export type ProposalView = typeof ProposalView.Type;
+
+export const AccountView = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  origin: Schema.String,
+  status: Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]),
+  problem: Schema.NullOr(Schema.String),
+  secret: Schema.NullOr(Schema.String),
+});
+export type AccountView = typeof AccountView.Type;
+
+/** 承認の画面に出す書き込み（承認待ちと、書き込めなかったもの） */
+export const WriteView = Schema.Struct({
+  id: Schema.String,
+  taskId: Schema.String,
+  taskTitle: Schema.String,
+  summary: Schema.String,
+  stage: Schema.Literals(["承認待ち", "書き込み中", "書けたか分からない", "書き込んだ", "失敗", "取りやめた"]),
+  failure: Schema.NullOr(Schema.String),
+});
+export type WriteView = typeof WriteView.Type;
+
+/** 自動でやってよい範囲の 1 行（操作と、その段・上限。上限 null は決めていない＝ローカルの書き込みまで） */
+export const AutonomyView = Schema.Struct({
+  operation: Schema.String,
+  label: Schema.String,
+  level: Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"]),
+  limit: Schema.NullOr(Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"])),
+});
+export type AutonomyView = typeof AutonomyView.Type;
+
+/** 提案・事実・アカウントの操作（どれもユーザーが行う） */
+const RecurringText = Schema.String.check(Schema.isMaxLength(2000));
+export const RecurringInputSchema = Schema.Struct({ title: RecurringText, note: RecurringText, steps: Schema.Array(RecurringText).check(Schema.isMaxLength(50)), schedule: RecurringScheduleInput });
+const LatestChoice = Schema.Literals(["作る", "見送る"]);
+
+export const RecurringView = Schema.Struct({
+  id: Id,
+  status: Schema.Literals(["使っている", "止めている"]),
+  title: Schema.String,
+  note: Schema.String,
+  steps: Schema.Array(Schema.String),
+  schedule: RecurringScheduleInput,
+  scheduleText: Schema.String,
+  /** 最後に作った（または見送った）回の見せ方 */
+  lastOccurrence: Schema.NullOr(Schema.String),
+  next: Schema.Struct({ occurrence: Schema.String, label: Schema.String, createOn: Schema.String }),
+});
+export type RecurringView = typeof RecurringView.Type;
+/** Todo のレーンに出す予告（本当の Task ではない） */
+export const RecurringPreview = Schema.Struct({ recurringTaskId: Id, title: Schema.String, createOn: Schema.String });
+export type RecurringPreview = typeof RecurringPreview.Type;
+
+export const RecurringCommand = Schema.Union([
+  Schema.TaggedStruct("DefineRecurring", { input: RecurringInputSchema, latest: LatestChoice }),
+  Schema.TaggedStruct("EditRecurring", { id: Id, input: RecurringInputSchema, latest: LatestChoice }),
+  Schema.TaggedStruct("PauseRecurring", { id: Id }),
+  Schema.TaggedStruct("ResumeRecurring", { id: Id, latest: LatestChoice }),
+  Schema.TaggedStruct("RemoveRecurring", { id: Id }),
+  Schema.TaggedStruct("CreateRecurringNow", { id: Id }),
+  /** 作るか見送るかを聞くために、直近の回が作る対象になるかを読む */
+  Schema.TaggedStruct("PendingRecurring", { id: Schema.NullOr(Id), schedule: RecurringScheduleInput }),
+  Schema.TaggedStruct("DraftRecurringFromTask", { taskId: Id }),
+  Schema.TaggedStruct("ApproveRecurringDraft", { taskId: Id, input: RecurringInputSchema, latest: LatestChoice }),
+  Schema.TaggedStruct("DismissRecurringDraft", { taskId: Id }),
+]);
+export type RecurringCommand = typeof RecurringCommand.Type;
+export const RecurringScreen = Schema.Struct({ rules: Schema.Array(RecurringView), previews: Schema.Array(RecurringPreview), pending: Schema.NullOr(Schema.Struct({ occurrence: Schema.String, label: Schema.String })) });
+export type RecurringScreen = typeof RecurringScreen.Type;
+
+export const InboxCommand = Schema.Union([
+  Schema.TaggedStruct("AcceptProposal", { id: Id }),
+  Schema.TaggedStruct("DeclineProposal", { id: Id }),
+  Schema.TaggedStruct("RouteFact", {
+    id: Id,
+    to: Schema.Union([Schema.TaggedStruct("NewTask", {}), Schema.TaggedStruct("Ignore", {}), Schema.TaggedStruct("AttachTo", { taskId: Id })]),
+  }),
+  Schema.TaggedStruct("AddGitHubAccount", { key: Schema.String, label: Schema.String }),
+  Schema.TaggedStruct("RemoveAccount", { id: Id }),
+  Schema.TaggedStruct("SyncNow", {}),
+  Schema.TaggedStruct("RequestWrite", { taskId: Id, itemId: Id }),
+  Schema.TaggedStruct("ApproveWrite", { id: Id }),
+  Schema.TaggedStruct("CancelWrite", { id: Id }),
+  Schema.TaggedStruct("SetOperationLimit", { operation: Id, limit: Schema.NullOr(Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"])) }),
+  /** shown: 押したときに画面が見せていたチェックリスト（見せたあとに変わっていたら、書き込まずに見せ直す） */
+  Schema.TaggedStruct("ConfirmCompletion", { taskId: Id, shown: Schema.Array(Schema.Struct({ id: Id, checked: Schema.Boolean, target: Schema.String, operation: Schema.String })) }),
+  Schema.TaggedStruct("EffectAction", { taskId: Id, effectId: Id, action: Schema.Literals(["check", "uncheck", "retry"]) }),
+  Schema.TaggedStruct("AskAgent", { taskId: Id, request: AgentRequestText }),
+  Schema.TaggedStruct("RequestAgent", { taskId: Id, itemId: Id }),
+  Schema.TaggedStruct("StopAgent", { id: Id }),
+  Schema.TaggedStruct("CancelAgent", { id: Id }),
+]);
+export type InboxCommand = typeof InboxCommand.Type;
+
+export const InboxView = Schema.Struct({ proposals: Schema.Array(ProposalView), undecided: Schema.Array(FactView), accounts: Schema.Array(AccountView), writes: Schema.Array(WriteView), autonomy: Schema.Array(AutonomyView) });
+export type InboxView = typeof InboxView.Type;
+
+const AiOptionView = Schema.Struct({ id: Schema.String, label: Schema.String, secret: Schema.NullOr(Schema.String) });
+const AiUseView = Schema.Struct({ selected: Schema.NullOr(Schema.String), options: Schema.Array(AiOptionView) });
+
+/** AI 設定（API キーは含めない。どの名前で .env.local に書くかだけを見せる） */
+export const AiSettingsView = Schema.Struct({
+  status: Schema.Literals(["初期設定中", "使える", "使えない"]),
+  problem: Schema.NullOr(Schema.Struct({ use: Schema.Literals(["Decisions", "Generation", "Agent"]), reason: Schema.String })),
+  uses: Schema.Struct({ decisions: AiUseView, generation: AiUseView, agent: AiUseView }),
+});
+export type AiSettingsView = typeof AiSettingsView.Type;
+
+export const AiCommand = Schema.TaggedStruct("ConfigureAi", { use: Schema.Literals(["decisions", "generation", "agent"]), option: Schema.String });
+export type AiCommand = typeof AiCommand.Type;
+
+/** 断られた・見つからないは値で返す（画面は reason をそのまま見せる） */
+export type Reply<A> = { readonly ok: true; readonly value: A } | { readonly ok: false; readonly reason: string };
+
+export { CHANNELS } from "./channels.js";
+
+export interface LiveTodoApi {
+  command(command: Command): Promise<Reply<TaskView>>;
+  board(): Promise<Reply<ReadonlyArray<BoardCard>>>;
+  task(id: string): Promise<Reply<TaskView>>;
+  aiSettings(): Promise<Reply<AiSettingsView>>;
+  configureAi(command: AiCommand): Promise<Reply<AiSettingsView>>;
+  inbox(): Promise<Reply<InboxView>>;
+  inboxCommand(command: InboxCommand): Promise<Reply<InboxView>>;
+  /** 定期の Task の画面（null で今の姿を読む） */
+  recurring(command: RecurringCommand | null): Promise<Reply<RecurringScreen>>;
+  /** main 側で Task が変わったら呼ばれる。戻り値で購読をやめる */
+  onChanged(listener: () => void): () => void;
+}
