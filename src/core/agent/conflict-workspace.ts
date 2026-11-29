@@ -48,7 +48,7 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
     cwd: string,
     conflicted: ReadonlyArray<string>,
     options?: { anyChanges?: boolean; message?: string; repository?: string; headRef?: string; headSha?: string },
-  ): Effect.Effect<{ commitSha: string; diff: string }, ConflictWorkspaceError>;
+  ): Effect.Effect<{ commitSha: string; diff: string; numstat?: string }, ConflictWorkspaceError>;
   /** ユーザーが承認したあとだけ呼ぶ。PR のブランチが直し始めたときから動いていたら push しない（force はしない） */
   /** commitSha: 承認画面で見せた commit。その commit を名指しで push する */
   push(cwd: string, repository: string, headRef: string, expectedHeadSha: string, commitSha: string, token: string): Effect.Effect<void, ConflictWorkspaceError>;
@@ -144,7 +144,9 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
             yield* text(commands.commit[0], commands.commit[1], "commit できない", baseEnv);
             const commitSha = (yield* git(cwd, ["rev-parse", "HEAD"], "commit を読めない")).trim();
             const diff = yield* git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "HEAD^1", "HEAD"], "差分を読めない");
-            return { commitSha, diff: truncateDiff(diff) };
+            // 見せる差分は切り詰めるので、変えたファイルとバイナリかは、切り詰めない numstat で確かめさせる
+            const numstat = yield* git(cwd, ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "HEAD^1", "HEAD"], "変えたファイルを読めない");
+            return { commitSha, diff: truncateDiff(diff), numstat };
           }
           for (const path of conflicted) {
             const content = yield* fs.readFileString(`${cwd}/${path}`).pipe(Effect.orElseSucceed(() => ""));

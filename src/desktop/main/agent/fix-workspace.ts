@@ -8,10 +8,14 @@ export class FixWorkspaceError extends Schema.TaggedError<FixWorkspaceError>()("
 export type PreparedFix = { readonly cwd: string; readonly repository: string; readonly headRef: string; readonly headSha: string };
 export type CommittedFix = { readonly commitSha: string; readonly diff: string; readonly files: ReadonlyArray<string> };
 
-export const filesOfDiff = (diff: string) => diff.split("\n").flatMap((line) => /^diff --git a\/.+ b\/(.+)$/.exec(line)?.[1] ?? []);
-
-/** バイナリのファイルを変えた差分か（中身を見て確かめられないので commit しない。読んだものを埋め込んで持ち出させないため） */
-export const hasBinaryChange = (diff: string) => diff.split("\n").some((line) => /^Binary files .* differ$/.test(line) || line === "GIT binary patch");
+/** 切り詰めていない numstat から、変えたファイルと、バイナリを変えたか（バイナリは行数が - になる）を読む */
+export const changesOfNumstat = (numstat: string) => {
+  const parsed = numstat.split("\n").flatMap((line) => {
+    const match = /^(\S+)\t(\S+)\t(.+)$/.exec(line);
+    return match === null ? [] : [{ binary: match[1] === "-" && match[2] === "-", file: match[3]! }];
+  });
+  return { files: parsed.map((row) => row.file), binary: parsed.some((row) => row.binary) };
+};
 
 /** パスに使う Task の ID（.. や / で作業場所の外を指させない） */
 export const isSafeTaskId = (id: string) => /^[A-Za-z0-9-]+$/.test(id);
@@ -47,11 +51,14 @@ export class FixWorkspace extends Context.Service<
               .commit(prepared.cwd, [], { anyChanges: true, message, repository: prepared.repository, headRef: prepared.headRef, headSha: prepared.headSha })
               .pipe(
                 Effect.mapError(failed),
-                Effect.flatMap((c) =>
-                  hasBinaryChange(c.diff)
-                    ? Effect.fail(new FixWorkspaceError({ message: "バイナリのファイルを変えたので、push する候補にしない" }))
-                    : Effect.succeed({ commitSha: c.commitSha, diff: c.diff, files: filesOfDiff(c.diff) }),
-                ),
+                Effect.flatMap((c) => {
+                  // 変えたものを確かめられないなら、push する候補にしない（fail closed）
+                  if (c.numstat === undefined) return Effect.fail(new FixWorkspaceError({ message: "変えたファイルを確かめられない" }));
+                  const changes = changesOfNumstat(c.numstat);
+                  // バイナリは中身を確かめられないので、読んだものを埋め込んで持ち出させないよう、候補にしない
+                  if (changes.binary) return Effect.fail(new FixWorkspaceError({ message: "バイナリのファイルを変えたので、push する候補にしない" }));
+                  return Effect.succeed({ commitSha: c.commitSha, diff: c.diff, files: changes.files });
+                }),
               ),
         });
       }),
