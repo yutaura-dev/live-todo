@@ -9,7 +9,7 @@ import { factBelongsToTaskQuestion, factRequestsWorkQuestion, priorityLevelQuest
 import { decisionsTest } from "../../../llm/decision/test-double.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
-import { extractWorkWriting } from "../../../llm/generation/writings/index.js";
+import { extractWorkWriting, rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -37,6 +37,7 @@ const world = {
   involved: Option.some<ReadonlyArray<InvolvedEntry>>([]),
   inspection: { kind: "分からない" } as Inspection,
   inspections: 0,
+  rewrites: [] as unknown[],
 };
 const involved = Layer.succeed(
   InvolvedProvider,
@@ -67,13 +68,17 @@ const layer = Layer.suspend(() => {
   world.involved = Option.some([]);
   world.inspection = { kind: "分からない" };
   world.inspections = 0;
+  world.rewrites = [];
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const d = decisionsTest({
     [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
     [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: unanswered("Refused") }),
     [factBelongsToTaskQuestion.purpose]: () => ({ belongs: unanswered("Refused") }),
   });
-  const ai = AiServices.fromContext.pipe(Layer.provide(Layer.merge(d.layer, generationTest({ [extractWorkWriting.purpose]: () => answered({ works: [] }) }).layer)));
+  const ai = AiServices.fromContext.pipe(Layer.provide(Layer.merge(d.layer, generationTest({
+          [extractWorkWriting.purpose]: () => answered({ works: [] }),
+          [rewriteTaskWriting.purpose]: (input) => (world.rewrites.push(input), answered({ title: null, brief: "PR が閉じられた。merge を待たずに進め方を決め直す", plan: null })),
+        }).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const base = Layer.mergeAll(prioritizer, sequentialIds("a"), gateway).pipe(Layer.provideMerge(stores));
   const planner = Planner.layer.pipe(Layer.provideMerge(base));
@@ -154,6 +159,19 @@ describe("WatchService（待つ条件を見張り、成り立ったら待つ Act
       yield* later(60);
       yield* watch.runOnce();
       assert.strictEqual((yield* waitItem).observed, "まだ");
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("待つ対象が消えたら、達成できないにし、「待つ条件が達成できない」として Task が受け取る（action-item.spec）", () =>
+    Effect.gen(function* () {
+      yield* seed([waitMerge]);
+      world.verdict = { verdict: "達成できない", fingerprint: "gone" };
+      const changed = yield* (yield* WatchService).runOnce();
+      const task = yield* reload;
+      const arrival = (world.rewrites[0] as { arrival: { kind: string } } | undefined)?.arrival.kind;
+      assert.deepStrictEqual([changed, (yield* waitItem).observed, arrival, task.brief], [["t1"], "達成できない", "待つ条件が達成できない", "PR が閉じられた。merge を待たずに進め方を決め直す"]);
+      yield* later(60);
+      yield* (yield* WatchService).runOnce();
+      assert.strictEqual(world.rewrites.length, 1);
     }).pipe(Effect.provide(layer)));
 
   it.effect("確かめても分からないときは、結果を出さない（達成できないにもしない）", () =>

@@ -1,7 +1,11 @@
 import { Context, DateTime, Effect, Layer, Option } from "effect";
 import type { Account } from "../../../domain/account/account.js";
 import { conditionOf, finishByCondition, itemsOf, observeCondition, type PlanGroup, resetCondition, turnOf } from "../../../domain/plan/plan.js";
-import type { Task } from "../../../domain/task/task.js";
+import { receive, type Task } from "../../../domain/task/task.js";
+import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
+import { SourceItemStore } from "../../../store/source-item-store.js";
+import { AiServices } from "../ai/ai-services.js";
+import { factMaterialOf, taskMaterialOf } from "../materials.js";
 import { addWaiter, type Change, check, drop, listed, pause, removeWaiter, resume, revisionChanged, startWatching, unlisted, type WaitingItem, WatchTarget } from "../../../domain/watch/watch-target.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
@@ -16,6 +20,8 @@ export const watchTargets = documentsOf("watch-target", WatchTarget);
 
 const sync = { kind: "sync" } as const;
 const app = { kind: "app" } as const;
+const agent = { kind: "agent" } as const;
+const UNSURE = "待つ条件が達成できなくなった。確かめる";
 type Waiter = { readonly item: WaitingItem; readonly name: string; readonly ready: boolean };
 
 function waitersOf(tasks: ReadonlyArray<Task>): Map<string, Waiter[]> {
@@ -64,6 +70,35 @@ export class WatchService extends Context.Service<WatchService, { runOnce(): Eff
       const provider = yield* InvolvedProvider;
       const ingestor = yield* Ingestor;
       const delivery = yield* Delivery;
+      const ai = yield* AiServices;
+      const items = yield* SourceItemStore;
+
+      /**
+       * 待つ条件が達成できなくなったのを、「待つ条件が達成できない」として Task が受け取る（action-item.spec の observeCondition → task の receive）。
+       * Generation が書けなければ、黙って変えずに「確かめる」を書く（fail closed）
+       */
+      const receiveFailed = (taskId: string, actionItemId: string, now: string) =>
+        Effect.gen(function* () {
+          const task = Option.getOrUndefined(yield* tasks.find(taskId));
+          const how = task?.plan === null || task === undefined ? undefined : itemsOf(task.plan).find((item) => item.id === actionItemId)?.definition.how;
+          if (task === undefined || how?.type !== "condition") return;
+          const fact = Option.getOrUndefined(yield* items.findByUri(how.subjectUri));
+          const generation = yield* ai.generation;
+          const written = Option.isNone(generation)
+            ? null
+            : yield* generation.value
+                .write(rewriteTaskWriting, {
+                  task: taskMaterialOf(task),
+                  arrival: { kind: "待つ条件が達成できない", fact: fact === undefined ? null : factMaterialOf(fact), changedLines: [{ before: `待つ条件: ${how.label}`, after: "達成できない" }], agentOutcome: null },
+                })
+                .pipe(Effect.orElseSucceed(() => null));
+          const change = written === null || written.answer._tag === "Unanswered" ? { brief: UNSURE } : { title: written.answer.value.title, brief: written.answer.value.brief };
+          // 同じ Action Item がまた待ち直して、また達成できなくなったときも受け取れるよう、確かめた時刻で見分ける
+          const cause = `condition-failed:${actionItemId}:${now}`;
+          yield* tasks.update(taskId, (latest) => receive(latest, agent, "事実", change, cause).pipe(Effect.orElseSucceed(() => latest)));
+        });
+
+      const failedNow = (before: PlanGroup, after: PlanGroup, id: string) => conditionOf(before, id)?.observed !== "達成できない" && conditionOf(after, id)?.observed === "達成できない";
 
       /** つないでいるアカウントの、関わっている対象の一覧。一覧が取れたアカウントの origin も返す（取れなかったアカウントの対象は、外れたと決めない） */
       const listInvolved = (connected: ReadonlyArray<Account>) =>
@@ -92,6 +127,7 @@ export class WatchService extends Context.Service<WatchService, { runOnce(): Eff
             if (next === task.plan) continue;
             const progressed = yield* planner.progressed(task, next, sync, waiter.item.actionItemId);
             if (progressed.ok) changed.push(task.id);
+            if (progressed.ok && failedNow(task.plan, next, waiter.item.actionItemId)) yield* receiveFailed(task.id, waiter.item.actionItemId, DateTime.formatIso(yield* DateTime.now));
           }
           return [...verdicts.values()].map((v) => v.fingerprint);
         });
@@ -120,7 +156,9 @@ export class WatchService extends Context.Service<WatchService, { runOnce(): Eff
           if (task === undefined || task.plan === null) return;
           const next = yield* applyVerdict(task.plan, item.actionItemId, "達成できない");
           if (next === task.plan) return;
-          if ((yield* planner.progressed(task, next, sync, item.actionItemId)).ok) changed.push(task.id);
+          if (!(yield* planner.progressed(task, next, sync, item.actionItemId)).ok) return;
+          changed.push(task.id);
+          if (failedNow(task.plan, next, item.actionItemId)) yield* receiveFailed(task.id, item.actionItemId, DateTime.formatIso(yield* DateTime.now));
         });
 
       const runOnce = () =>
