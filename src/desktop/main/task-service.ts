@@ -256,20 +256,26 @@ export class TaskService extends Context.Service<
 
       const onChanged = (listener: (taskId: string) => void) => Effect.sync(() => void listeners.push(listener));
 
+      // 1 件読めなくても、それより後の Task は決め直す（ループ全体で受けると、壊れた 1 件で毎回そこから先が止まるため）
+      const refreshOne = (id: string) =>
+        Effect.gen(function* () {
+          let changed = false;
+          // 一覧を読んだあとに別の口で完了にした Task を、読んだときの写しで「やること」に戻さないよう、1 件ずつ読み直して決め直す
+          yield* store.update(id, (task) =>
+            task.status !== "やること"
+              ? Effect.succeed(task)
+              : Effect.map(prioritizer.refresh(task), (prioritized) => {
+                  changed = prioritized !== task;
+                  return prioritized;
+                }),
+          );
+          if (changed) yield* notify(id);
+        }).pipe(Effect.catchTag("StoreCorrupted", (error) => Effect.logWarning("優先度を決め直せない Task がある").pipe(Effect.annotateLogs({ taskId: error.taskId }))));
+
       const refreshAll = () =>
         Effect.gen(function* () {
           for (const listed of (yield* store.listForBoard()).filter((t) => t.status === "やること")) {
-            let changed = false;
-            // 一覧を読んだあとに別の口で完了にした Task を、読んだときの写しで「やること」に戻さないよう、1 件ずつ読み直して決め直す
-            yield* store.update(listed.id, (task) =>
-              task.status !== "やること"
-                ? Effect.succeed(task)
-                : Effect.map(prioritizer.refresh(task), (prioritized) => {
-                    changed = prioritized !== task;
-                    return prioritized;
-                  }),
-            );
-            if (changed) yield* notify(listed.id);
+            yield* refreshOne(listed.id);
           }
         }).pipe(Effect.catchTag("StoreCorrupted", (error) => Effect.logWarning("優先度を決め直せない Task がある").pipe(Effect.annotateLogs({ taskId: error.taskId }))));
 

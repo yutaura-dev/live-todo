@@ -107,7 +107,7 @@ app.whenReady().then(async () => {
   runtime.runFork(
     Effect.gen(function* () {
       yield* (yield* TaskService).refreshAll();
-    }).pipe(Effect.repeat(Schedule.spaced(REFRESH_EVERY))),
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("優先度を決め直せなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))),
   );
   // 定期の Task は、起動したときと 1 時間おきに、直近の回をまだ作っていなければ作る（recurring-task.spec）
   runtime.runFork(recurringOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("定期の Task を作れなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))));

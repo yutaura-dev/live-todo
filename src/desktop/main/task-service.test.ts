@@ -11,7 +11,8 @@ import { agentTest } from "../../llm/agent/test-double.js";
 import { unanswered } from "../../llm/shared/answer.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar, Prioritizer } from "./prioritizer.js";
-import { create } from "../../domain/task/task.js";
+import { create, setDue } from "../../domain/task/task.js";
+import { prioritizations } from "../../store/schema.js";
 import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
 import { decisionsTest } from "../../llm/decision/test-double.js";
 import { DocumentStore } from "../../store/document-store.js";
@@ -24,6 +25,12 @@ import { sequentialIds, TaskService } from "./task-service.js";
 
 const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
 const undecided = { status: "未判定", level: null, reason: null } as const;
+
+const storesLayer = () => Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+const withStores = () => {
+  const core = Layer.mergeAll(Prioritizer.layer.pipe(Layer.provideMerge(AiServices.fromContext), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }))), sequentialIds("t")).pipe(Layer.provideMerge(storesLayer()));
+  return TaskService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)))));
+};
 
 const at = (iso: string) => TestClock.setTime(DateTime.makeUnsafe(iso).epochMilliseconds);
 
@@ -102,6 +109,19 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       assert.deepStrictEqual(yield* service.command({ _tag: "ClearPriority", id: "t1" }), { ok: false, reason: "ユーザーが決めたときだけ" });
     }).pipe(Effect.provide(layer)));
+
+  it.effect("優先度を読めない Task があっても、それより後の Task は決め直す", () =>
+    Effect.gen(function* () {
+      const store = yield* TaskStore;
+      const due = { text: "日曜まで", earliest: "2026-11-30T03:00:00.000Z", latest: "2026-11-30T14:59:59.000Z", precision: "日" } as const;
+      for (const [id, time] of [["t1", "2026-11-28T09:00:00Z"], ["t2", "2026-11-28T09:01:00Z"], ["t3", "2026-11-28T09:02:00Z"]] as const) {
+        yield* at(time);
+        yield* store.save(yield* setDue(yield* create({ id, title: id, actor: { kind: "user" }, origin: "手で足した" }), { kind: "user" }, due));
+      }
+      yield* (yield* StoreDatabase).insert(prioritizations).values({ taskId: "t2", status: "壊れた", priority: null, basisFingerprint: "x", drivenByItemId: null });
+      yield* (yield* TaskService).refreshAll();
+      assert.strictEqual(Option.getOrThrow(yield* (yield* PrioritizationStore).find("t3")).priority?.level, "3 日以内");
+    }).pipe(Effect.provide(withStores())));
 
   it.effect("優先度を決め直している途中で別の口から完了にした Task は、決め直したあとも完了のまま", () => {
     const reached = Deferred.makeUnsafe<void>();
