@@ -276,6 +276,18 @@ describe("AI 設定", () => {
     assert.isNotNull(await screen.findByText("Decisions の認証が通りません（API キーが切れた）"));
     assert.isTrue((screen.getByRole("button", { name: "カンバン" }) as HTMLButtonElement).disabled);
   });
+
+  it("使っているあいだに認証が通らなくなったと知らされたら、再起動しなくても設定の画面だけにする", async () => {
+    const fake = fakeApi(cards);
+    let notify = () => {};
+    let settings = settingsWith("使える");
+    render(<App api={{ ...fake.api, onChanged: (listener) => ((notify = listener), () => {}), aiSettings: async () => ({ ok: true, value: settings }) }} />);
+    assert.isFalse(((await screen.findByRole("button", { name: "カンバン" })) as HTMLButtonElement).disabled);
+    settings = settingsWith("使えない", { use: "Decisions", reason: "API キーが切れた" });
+    notify();
+    assert.isNotNull(await screen.findByText("Decisions の認証が通りません（API キーが切れた）"));
+    assert.isTrue((screen.getByRole("button", { name: "カンバン" }) as HTMLButtonElement).disabled);
+  });
 });
 const fact = { id: "s1", source: "github", title: "Fix login", url: "https://github.com/acme/app/pull/42", lines: ["状態: 開いている"], present: true };
 const inboxWith: InboxView = {
@@ -620,6 +632,17 @@ describe("定期の Task", () => {
     await waitFor(() => assert.deepStrictEqual(recurringSent.at(-1), { _tag: "RemoveRecurring", id: "rt1" }));
   });
 
+  it("止めている決まりを直すときは、直近の回を今すぐ作るかを聞かない（止めている間は作らないため）", async () => {
+    const { api, recurringSent } = fakeApi(cards, undefined, {}, emptyInbox, { ...emptyRecurring, rules: [{ ...invoiceRule, status: "止めている" }] });
+    render(<App api={api} />);
+    await openRecurring();
+    fireEvent.click(await screen.findByRole("button", { name: "直す" }));
+    const form = await screen.findByRole("form", { name: "決まりを直す" });
+    await waitFor(() => assert.isTrue(recurringSent.some((command) => command._tag === "PendingRecurring")));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.isNull(within(form).queryByLabelText(/も今すぐ作る/));
+  });
+
   it("カンバンの Todo に予告を出し、今すぐ作るで次の回を作る（予告は開けない）", async () => {
     const preview = { recurringTaskId: "rt1", title: "請求書を送る（12 月分）", createOn: "2026-12-01" };
     const { api, recurringSent } = fakeApi(cards, undefined, {}, emptyInbox, { ...emptyRecurring, rules: [invoiceRule], previews: [preview] });
@@ -664,6 +687,44 @@ describe("Task から定期の Task にする", () => {
         latest: "見送る",
       }),
     );
+  });
+
+  it("下書きを待っているあいだは「定期の Task にする」を押せず、何度押しても 1 回だけ頼む", async () => {
+    const fake = fakeApi(cards);
+    let answer: () => void = () => {};
+    const api: LiveTodoApi = {
+      ...fake.api,
+      recurring: (command) =>
+        command?._tag === "DraftRecurringFromTask" ? new Promise((resolve) => (answer = () => resolve({ ok: true, value: emptyRecurring }))).then((reply) => (fake.recurringSent.push(command), reply as Reply<RecurringScreen>)) : fake.api.recurring(command),
+    };
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    const section = await screen.findByRole("region", { name: "定期の Task" });
+    const button = within(section).getByRole("button", { name: "定期の Task にする" }) as HTMLButtonElement;
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => assert.isTrue(button.disabled));
+    answer();
+    await waitFor(() => assert.strictEqual(fake.recurringSent.filter((command) => command._tag === "DraftRecurringFromTask").length, 1));
+  });
+
+  it("下書きを待っているあいだに別の Task を開いたら、答えが返っても元の Task に戻さず、見たことも送らない", async () => {
+    const fake = fakeApi(cards);
+    let answer: () => void = () => {};
+    const api: LiveTodoApi = {
+      ...fake.api,
+      recurring: (command) =>
+        command?._tag === "DraftRecurringFromTask" ? new Promise((resolve) => (answer = () => resolve({ ok: true, value: emptyRecurring }))) : fake.api.recurring(command),
+    };
+    render(<App api={api} />);
+    await openKanban();
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    fireEvent.click(within(await screen.findByRole("region", { name: "定期の Task" })).getByRole("button", { name: "定期の Task にする" }));
+    fireEvent.click(await screen.findByRole("button", { name: /週報を書く/ }));
+    await waitFor(() => assert.deepStrictEqual(fake.sent.at(-1), { _tag: "ViewTask", id: "t2" }));
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepStrictEqual(fake.sent.filter((command) => command._tag === "ViewTask").map((command) => ("id" in command ? command.id : null)), ["t1", "t2"]);
   });
 
   it("下書きを見送ると、決まりは作らない", async () => {

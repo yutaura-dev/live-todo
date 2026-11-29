@@ -15,6 +15,7 @@ import { ConditionChecker } from "./watch/condition-checker.js";
 import { InvolvedProvider } from "./watch/involved.js";
 import { WriteService } from "./writes/write-service.js";
 import { AgentService } from "./agent/agent-service.js";
+import { AiSettingsService } from "./ai/ai-settings-service.js";
 import { ClaudeCodeRunner } from "./agent/claude-code-runner.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
@@ -94,6 +95,8 @@ app.whenReady().then(async () => {
       yield* service.onChanged(broadcast);
       // Claude Code の答え・途中経過はあとから届くので、届いたら画面に知らせる
       yield* (yield* AgentService).onChanged(broadcast);
+      // 認証が通らなくて AI 設定を使えないにしたら、画面を設定だけにするよう知らせる
+      yield* (yield* AiSettingsService).onChanged(broadcast);
     }),
   );
   // 書き込み中のまま止まっていた書き込みを、やり直さずに確かめる（二重に書き込まないため。write.spec）
