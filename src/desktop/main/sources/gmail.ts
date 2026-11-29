@@ -11,10 +11,13 @@ const BODY_CHARS = 2000;
 /** 前の回に受信トレイにあったメールと、そのスレッド（変わっていないスレッドを取り直さないため） */
 const Cursor = Schema.Struct({ messages: Schema.Record(Schema.String, Schema.String) });
 
+const addressOf = (from: string | undefined) => (/<([^>]+)>/.exec(from ?? "")?.[1] ?? from ?? "").trim().toLowerCase();
+
 /** スレッド 1 つを、Source を知らない事実の形にする */
 export function gmailThreadObserved(origin: string, threadId: string, messages: ReadonlyArray<GmailThreadMessage>): Observed {
   const first = messages[0];
   const last = messages.at(-1);
+  const self = origin.replace(/^gmail:\/\//, "").toLowerCase();
   return {
     externalId: threadId,
     uri: `${origin}/thread/${threadId}`,
@@ -28,7 +31,8 @@ export function gmailThreadObserved(origin: string, threadId: string, messages: 
           { key: "種類", value: "メールのスレッド" },
           { key: "状態", value: "受信トレイにある" },
           { key: "やりとり", value: `${messages.length} 通` },
-          { key: "最後の差出人", value: last === undefined ? "なし" : senderNameOf(last.headers) },
+          // 差出人の名前は外の人が自由に書けるので、アプリが書く行には入れない（本文の側にだけ置く）。行には、アドレスと比べてアプリが決めた値だけを書く
+          { key: "最後に書いたのは", value: last === undefined ? "なし" : addressOf(last.headers.from) === self ? "あなた" : "ほかの人" },
           { key: "未読", value: messages.some((m) => m.labelIds.includes("UNREAD")) ? "あり" : "なし" },
         ],
         // 新しいメールほど今の状況を表すので、後ろから詰めて上限で切る
