@@ -46,10 +46,10 @@ function layerWith(
   fetch: () => Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>,
   viewer: Option.Option<{ login: string; teams: string[] }> | Viewer = Option.some({ login: "me", teams: [] }),
   scripts?: AiScripts,
-  gmailEmail: Option.Option<string> = Option.some("me@example.com"),
+  gmailEmail: Option.Option<string> | (() => Option.Option<string>) = Option.some("me@example.com"),
 ) {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.succeed(gmailEmail), fetch: () => fetch() }));
+  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), fetch: () => fetch() }));
   const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest(scripts.decisions).layer, generationTest(scripts.generation).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway).pipe(Layer.provideMerge(stores));
@@ -66,7 +66,20 @@ const start = Effect.gen(function* () {
   return yield* (yield* AccountService).addGitHub({ key: "work", label: "会社の GitHub" });
 });
 
-describe("アカウントを足してつなぐ", () => {
+const loggedInAs = { email: "a@example.com", login: "a" };
+
+describe("Gmail のアカウントを足してつなぐ", () => {
+  it.effect("ほかのアカウントが使っている名前では、ログイン先が違っても足さず、前のアカウントを上書きしない", () =>
+    Effect.gen(function* () {
+      loggedInAs.email = "a@example.com";
+      const service = yield* AccountService;
+      yield* service.addGmail({ key: "private", label: "a の Gmail" });
+      loggedInAs.email = "b@example.com";
+      const reply = yield* service.addGmail({ key: "private", label: "b の Gmail" });
+      const kept = Option.map(yield* accounts.find("gmail-private"), (a) => a.origin);
+      assert.deepStrictEqual([reply, kept], [{ ok: false, reason: "その名前は、ほかのアカウントが使っています" }, Option.some("gmail://a@example.com")]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, () => Option.some(loggedInAs.email)))));
+
   it.effect("Gmail のアカウントは、gws で確かめたメールアドレスで origin を決める（トークンは gws が持つ）", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
@@ -78,6 +91,19 @@ describe("アカウントを足してつなぐ", () => {
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* (yield* AccountService).addGmail({ key: "private", label: "x" }), { ok: false, reason: "Gmail を読めません。gws が入っていて、gws auth login でログインしているか確かめてください" });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, Option.none()))));
+});
+
+describe("アカウントを足してつなぐ", () => {
+  it.effect("GitHub でも、ほかのアカウントが使っている名前では足さず、前のアカウントを上書きしない", () =>
+    Effect.gen(function* () {
+      loggedInAs.login = "a";
+      const service = yield* AccountService;
+      yield* service.addGitHub({ key: "work", label: "a の GitHub" });
+      loggedInAs.login = "b";
+      const reply = yield* service.addGitHub({ key: "work", label: "b の GitHub" });
+      const kept = Option.map(yield* accounts.find("github-work"), (a) => a.origin);
+      assert.deepStrictEqual([reply, kept], [{ ok: false, reason: "その名前は、ほかのアカウントが使っています" }, Option.some("github://a@github.com")]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), Effect.sync(() => Option.some({ login: loggedInAs.login, teams: [] }))))));
 
   it.effect("トークンの持ち主で origin を決め、つないでいるにする", () =>
     Effect.gen(function* () {

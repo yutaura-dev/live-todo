@@ -55,9 +55,15 @@ export class SourceGateway extends Context.Service<
           Effect.gen(function* () {
             const gmail = Schema.decodeUnknownOption(GmailScope)(account.scope);
             if (Option.isSome(gmail)) {
-              return yield* fetchGmail(account.origin, cursor).pipe(
+              return yield* fetchGmail(account.origin, gmail.value.email, cursor).pipe(
                 Effect.provide(GmailClientLive.pipe(Layer.provide(gwsLayer))),
-                Effect.mapError((error) => new SourceFetchError({ reason: "status" in error && (error.status === 401 || error.status === 403) ? "トークンが通らない" : "Source のエラー" })),
+                Effect.mapError(
+                  (error) =>
+                    new SourceFetchError({
+                      // ログイン先が変わったのも、つなぎ直しが要る（取り込みを止め、アカウントをつなぎ直しが要るにする）
+                      reason: error._tag === "GmailAccountChangedError" || ("status" in error && (error.status === 401 || error.status === 403)) ? "トークンが通らない" : "Source のエラー",
+                    }),
+                ),
               );
             }
             const scope = yield* Schema.decodeUnknownEffect(GitHubScope)(account.scope).pipe(Effect.mapError(() => new SourceFetchError({ reason: "想定外の応答" })));
