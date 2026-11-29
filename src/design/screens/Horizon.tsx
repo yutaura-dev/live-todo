@@ -1,14 +1,14 @@
 import { useRef, useState, type CSSProperties, type RefObject } from "react";
-import { awaitingDetail, decisionDetail, mergeDetail, overdueDetail, undecidedDetail, waitingDetail, workingDetail, type TaskDetailData } from "../../wireframes/detail-fixtures.js";
+import { atRiskDetail, awaitingDetail, decisionDetail, mergeDetail, overdueDetail, undecidedDetail, waitingDetail, workingDetail, type TaskDetailData } from "../../wireframes/detail-fixtures.js";
 import { tasks as sampleTasks, TODAY, writeRequests, writeTroubles } from "../../wireframes/fixtures.js";
-import { attentionOf, densityOf, groupByHorizon, HORIZONS, type HorizonGroup } from "../../wireframes/horizon.js";
+import { attentionOf, densityOf, groupByHorizon, HORIZONS, lateHeadingOf, type HorizonGroup } from "../../wireframes/horizon.js";
 import type { Level, WireTask } from "../../wireframes/model.js";
 import { AppShell, ScreenHead, type SyncView, type View } from "../AppShell.js";
 import { AttentionPill, Button, Icon, Problem, Toast, WorkingPill } from "../components.js";
 import { rulerOf } from "../ruler.js";
 import { TaskDetail } from "./TaskDetail.js";
 
-const DETAILS: TaskDetailData[] = [mergeDetail, decisionDetail, workingDetail, waitingDetail, undecidedDetail, overdueDetail, awaitingDetail];
+const DETAILS: TaskDetailData[] = [mergeDetail, decisionDetail, workingDetail, waitingDetail, undecidedDetail, overdueDetail, atRiskDetail, awaitingDetail];
 
 const detailOf = (task: WireTask): TaskDetailData =>
   DETAILS.find((detail) => detail.task.id === task.id) ?? {
@@ -33,7 +33,7 @@ export type HorizonProps = {
 };
 
 const GROUP_TITLES: Partial<Record<HorizonGroup["level"], string>> = {
-  期日の確認待ち: "期日に間に合いません。今すぐやるか、期日を直すかを決めてください",
+  期日の確認待ち: "期日を確かめてください。急いで着手するか、期日を直すかを決めます",
   ラベル未定: "いつまでに手を付けるか、決めてください",
   未判定: "アプリが優先度を決めています",
 };
@@ -60,9 +60,10 @@ export function Horizon(props: HorizonProps) {
     setToast({ message: `「${task.title}」を${level}にしました`, undo: task });
   };
 
-  const doNow = (task: WireTask) => {
-    setList((current) => current.map((candidate) => (candidate.id === task.id ? { ...candidate, priority: { status: "ユーザーが決めた", level: "今すぐ", reason: "期日に間に合わないが、今すぐやる" } } : candidate)));
-    setToast({ message: `「${task.title}」を今すぐやることにしました`, undo: task });
+  const hurry = (task: WireTask, level: "今すぐ" | "今日中") => {
+    const reason = level === "今すぐ" ? "期日に間に合わないが、今すぐ着手する" : "期日に間に合わないが、今日中に着手する";
+    setList((current) => current.map((candidate) => (candidate.id === task.id ? { ...candidate, priority: { status: "ユーザーが決めた", level, reason } } : candidate)));
+    setToast({ message: `「${task.title}」を${level}にしました`, undo: task });
   };
 
   return (
@@ -124,7 +125,7 @@ export function Horizon(props: HorizonProps) {
             onWrite={(id) => (props.onOpenWrite ? props.onOpenWrite(id) : setOpenId(id))}
             onDismiss={dismiss}
             onSetPriority={setPriority}
-            onDoNow={doNow}
+            onHurry={hurry}
           />
         ))}
       </div>
@@ -202,7 +203,7 @@ type BandProps = {
   onWrite: (id: number) => void;
   onDismiss: (task: WireTask) => void;
   onSetPriority: (task: WireTask, level: Level) => void;
-  onDoNow: (task: WireTask) => void;
+  onHurry: (task: WireTask, level: "今すぐ" | "今日中") => void;
 };
 
 /**
@@ -306,10 +307,18 @@ function TaskItem(props: BandProps & { task: WireTask; density: "full" | "row" |
           {marks}
           {title}
         </div>
-        {task.priority?.status === "期日の確認待ち" && <p className="ui-late-reason">{task.priority.reason}</p>}
+        {(task.priority?.status === "期日の確認待ち（過ぎた）" || task.priority?.status === "期日の確認待ち（過ぎそう）") && (
+          <p className="ui-late-reason">
+            {lateHeadingOf(task.priority.status)}
+            <span className="ui-sub">　{task.priority.reason}</span>
+          </p>
+        )}
         <div className="ui-decide-actions" role="group" aria-label={`「${task.title}」をどうするか`}>
-          <Button tone="primary" size="sm" onClick={() => props.onDoNow(task)}>
-            今すぐやる
+          <Button size="sm" onClick={() => props.onHurry(task, "今すぐ")}>
+            今すぐ着手
+          </Button>
+          <Button size="sm" onClick={() => props.onHurry(task, "今日中")}>
+            今日中に着手
           </Button>
           <Button size="sm" onClick={() => props.onOpen(task.id)}>
             期日を直す

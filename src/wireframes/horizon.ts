@@ -17,11 +17,22 @@ const ALWAYS_SHOWN: ReadonlySet<GroupKey> = new Set(["今すぐ", "今日中"]);
 
 const isOpen = (task: WireTask) => task.status === "todo";
 
+export const isConfirmingDue = (task: WireTask) => task.priority?.status === "期日の確認待ち（過ぎた）" || task.priority?.status === "期日の確認待ち（過ぎそう）";
+
+const isOverdue = (task: WireTask) => task.priority?.status === "期日の確認待ち（過ぎた）";
+
 const groupOf = (task: WireTask): GroupKey | null => {
   if (task.priority === null) return null;
-  if (task.priority.status === "期日の確認待ち" || task.priority.status === "ラベル未定" || task.priority.status === "未判定") return task.priority.status;
-  return task.priority.level;
+  const priority = task.priority;
+  if (priority.status === "期日の確認待ち（過ぎた）" || priority.status === "期日の確認待ち（過ぎそう）") return "期日の確認待ち";
+  if (priority.status === "ラベル未定" || priority.status === "未判定") return priority.status;
+  return priority.level;
 };
+
+/** 期日の確認待ちの見出し。過ぎたものは言い切り、過ぎそうなものは「このままだと」と和らげる（間に合わせられることもあるため） */
+export function lateHeadingOf(status: "期日の確認待ち（過ぎた）" | "期日の確認待ち（過ぎそう）"): string {
+  return status === "期日の確認待ち（過ぎた）" ? "期日を過ぎています" : "このままだと期日に間に合いません";
+}
 
 export type Attention = { kind: "新着" } | { kind: "更新" } | { kind: "なし" };
 
@@ -50,7 +61,7 @@ export function groupByHorizon(tasks: ReadonlyArray<WireTask>): HorizonGroup[] {
     tasks: tasks
       .filter((task) => isOpen(task) && groupOf(task) === level)
       // sort は安定なので、同じ重みどうしは渡された順のまま
-      .toSorted((a, b) => Number(needsLook(b)) - Number(needsLook(a)) || Number(b.blocksOthers) - Number(a.blocksOthers)),
+      .toSorted((a, b) => Number(isOverdue(b)) - Number(isOverdue(a)) || Number(needsLook(b)) - Number(needsLook(a)) || Number(b.blocksOthers) - Number(a.blocksOthers)),
   })).filter((group) => group.tasks.length > 0 || ALWAYS_SHOWN.has(group.level));
 }
 

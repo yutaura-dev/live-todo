@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { EffectView, TaskDetailData } from "../../wireframes/detail-fixtures.js";
-import { attentionOf } from "../../wireframes/horizon.js";
+import { attentionOf, lateHeadingOf } from "../../wireframes/horizon.js";
 import type { Level } from "../../wireframes/model.js";
 import { AiText, AttentionPill, Button, Icon, Menu, Pill, SourceMarks, StopWorkButton, WorkingPill } from "../components.js";
 import { Plan } from "./Plan.js";
@@ -164,17 +164,16 @@ function PriorityAndDue({ data }: { data: TaskDetailData }) {
     setEditing(false);
   };
   const [fixingDue, setFixingDue] = useState(false);
-  if (priority?.status === "期日の確認待ち") {
+  if (priority?.status === "期日の確認待ち（過ぎた）" || priority?.status === "期日の確認待ち（過ぎそう）") {
     return (
       <div className="ui-decide-box ui-decide-box--late">
-        <p className="ui-decide-title">期日に間に合いません</p>
+        <p className="ui-decide-title">{lateHeadingOf(priority.status)}</p>
         <p className="ui-sub">
-          {priority.reason}。今すぐやるか、期日を直すかを決めてください
+          {priority.reason}。急いで着手するか、期日を直すかを決めてください
         </p>
         <div className="ui-decide-actions">
-          <Button tone="primary" onClick={() => setPriority({ status: "ユーザーが決めた", level: "今すぐ", reason: "期日に間に合わないが、今すぐやる" })}>
-            今すぐやる
-          </Button>
+          <Button onClick={() => setPriority({ status: "ユーザーが決めた", level: "今すぐ", reason: "期日に間に合わないが、今すぐ着手する" })}>今すぐ着手</Button>
+          <Button onClick={() => setPriority({ status: "ユーザーが決めた", level: "今日中", reason: "期日に間に合わないが、今日中に着手する" })}>今日中に着手</Button>
           <Button aria-expanded={fixingDue} onClick={() => setFixingDue(true)}>
             期日を直す
           </Button>

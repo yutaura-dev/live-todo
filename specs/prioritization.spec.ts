@@ -6,7 +6,8 @@ import type { Priority, RuleResult } from "./priority.value.ts";
  * 規則で決まるものは規則で、それ以外は Decisions の判定で決める（ADR-0003・ADR-0022）。材料は、Task の期日・他の人を止めているか、まだの Action Item の期日・手間・待つ見込み、と事実。
  * Decisions の答えは呼ぶたびに費用がかかるので、決まったラベルと材料をとっておき、材料が変わったとき・日が変わったときだけ決め直す。決め直す間は、前のラベルのまま並べる。
  * 答えが返らない・閾値の間・断られた・形に合わないなら「ラベル未定」に倒し、低い優先度とは扱わない（fail closed）。ラベル未定の Task は、ボードで「今すぐ」の上に印を付けて出し、ユーザーに決めてもらう。
- * 期日を過ぎた・間に合わないもの（判断表「規則で決まる優先度」が「間に合わない」）は、期日の確認待ちにし、ボードで「今すぐ」の列の上に印を付けて出す。ユーザーは、期日を直す（Task の期日・計画を直すと材料が変わり、決め直す）か、今すぐやると決める。決めるまで、日が変わっても確認待ちのまま見せる。
+ * 期日を過ぎた・間に合わないもの（判断表「規則で決まる優先度」が「期日を過ぎた」「間に合わない」）は、期日の確認待ち（過ぎた・過ぎそう）にし、ボードで「今すぐ」の列の上に印を付けて出す。期日を過ぎたか、まだ過ぎていないが間に合わないかで見出しを分ける。
+ * ユーザーは、期日を直す（Task の期日・計画を直すと材料が変わり、決め直す）か、急いで着手する（今すぐか今日中かを選ぶ）。急ぐといっても本当に今すぐとは限らないので、今すぐに決め打ちしない。決めるまで、日が変わっても確認待ちのまま見せる。
  * ユーザーが決めたラベルは、ユーザーが外すまでアプリが変えない（理由は入力しない）。
  * 決めるのは、todo の Task だけ（終わった・完了待ちの Task では決めない。やり直した Task では決め直す）。
  * 事実から計画に Action Item が足され、その期日で段階が上がったときは、どの Action Item で上がったかを持ち、見通しのカードの行にその項目を出す（寄せたことに気づけるように。ADR-0025）。
@@ -31,8 +32,10 @@ export const Status = {
   byApp: "アプリが決めた",
   /** Decisions の答えが返らない・閾値の間・断られた・形に合わない。ユーザーに決めてもらう */
   undecided: "ラベル未定",
-  /** 期日を過ぎた・間に合わない。期日を直すか今すぐやるかを、ユーザーに確かめている */
-  confirming: "期日の確認待ち",
+  /** 期日を過ぎた。期日を直すか急いで着手するかを、ユーザーに確かめている */
+  overdue: "期日の確認待ち（過ぎた）",
+  /** まだ期日を過ぎていないが、手間と待つ見込みを引くと間に合わない。期日を直すか急いで着手するかを、ユーザーに確かめている */
+  atRisk: "期日の確認待ち（過ぎそう）",
   /** ユーザーが決めた（アプリは変えない） */
   byUser: "ユーザーが決めた",
   /** Task が終わった・完了待ち・やらないことにしたので、アプリは決めるのをやめた（やり直したら決め直す） */
@@ -55,9 +58,11 @@ export function initial(actor: Actor): Prioritization {
   return { status: "未判定", taskId: "t1", priority: null, basisFingerprint: "b1", drivenByItemId: null };
 }
 
-const canDecide = (p: Prioritization) => p.status === "未判定" || p.status === "ラベル未定" || p.status === "期日の確認待ち";
+const isConfirming = (p: Prioritization) => p.status === "期日の確認待ち（過ぎた）" || p.status === "期日の確認待ち（過ぎそう）";
 
-const OVERDUE: Priority = { level: "今すぐ", reason: "期日に間に合わない（期日を直すか、今すぐやるかを決める）" };
+const canDecide = (p: Prioritization) => p.status === "未判定" || p.status === "ラベル未定" || isConfirming(p);
+
+const LATE: Priority = { level: "今すぐ", reason: "期日に間に合わない（期日を直すか、急いで着手するかを決める）" };
 
 /**
  * 規則で決まる
@@ -68,7 +73,8 @@ export function decideByRule(p: Prioritization, actor: Actor, rule: RuleResult):
   ensure(actor.kind === "sync", "同期だけ");
   ensure(canDecide(p), "未判定・ラベル未定・期日の確認待ちのときだけ");
   ensure(rule !== "規則では決めない" && rule !== "今日中以上（今すぐかは判定）", "規則でラベルが出たときだけ");
-  if (rule === "間に合わない（ユーザーに確認）") return { ...p, status: "期日の確認待ち", priority: OVERDUE };
+  if (rule === "期日を過ぎた（ユーザーに確認）") return { ...p, status: "期日の確認待ち（過ぎた）", priority: LATE };
+  if (rule === "間に合わない（ユーザーに確認）") return { ...p, status: "期日の確認待ち（過ぎそう）", priority: LATE };
   return rule === "今日中"
     ? { ...p, status: "アプリが決めた", priority: { level: "今日中", reason: "期日まで余裕がない" } }
     : { ...p, status: "アプリが決めた", priority: { level: "3 日以内", reason: "期日まで 3 日" } };
@@ -97,14 +103,15 @@ export function judge(
 }
 
 /**
- * 期日に間に合わないが、今すぐやると決める
+ * 期日に間に合わないが、急いで着手する
  *
- * 期日を直さずに、今すぐやる。ユーザーが決めたラベルとして持ち、外すまでアプリは変えない
+ * 期日を直さずに、今すぐか今日中に着手する。どちらにするかはユーザーが選ぶ（急ぐといっても、本当に今すぐとは限らない）。
+ * ユーザーが決めたラベルとして持ち、外すまでアプリは変えない
  */
-export function doNow(p: Prioritization, actor: Actor): Prioritization {
+export function hurry(p: Prioritization, actor: Actor, level: "今すぐ" | "今日中"): Prioritization {
   ensure(actor.kind === "user", "ユーザーだけ");
-  ensure(p.status === "期日の確認待ち", "期日の確認待ちのときだけ");
-  return { ...p, status: "ユーザーが決めた", priority: { level: "今すぐ", reason: "期日に間に合わないが、今すぐやる" } };
+  ensure(isConfirming(p), "期日の確認待ちのときだけ");
+  return { ...p, status: "ユーザーが決めた", priority: { level, reason: level === "今すぐ" ? "期日に間に合わないが、今すぐ着手する" : "期日に間に合わないが、今日中に着手する" } };
 }
 
 /** ユーザーがラベルを決める（ラベル未定に答える・アプリが決めたものを変える） */
@@ -134,7 +141,7 @@ export function basisChanged(p: Prioritization, actor: Actor, _why: "材料が�
   ensure(actor.kind === "sync", "同期だけ");
   ensure(p.status !== "ユーザーが決めた", "ユーザーが決めたラベルは変えない");
   ensure(p.status !== "決めるのをやめた", "Task が開いているときだけ");
-  return { ...p, status: p.status === "ラベル未定" || p.status === "期日の確認待ち" ? p.status : "未判定", basisFingerprint: "b2" };
+  return { ...p, status: p.status === "ラベル未定" || isConfirming(p) ? p.status : "未判定", basisFingerprint: "b2" };
 }
 
 /** Task が開いていなくなったので、決めるのをやめる（ユーザーが決めたラベルは、もともとアプリが決めないので、そのまま残す） */
@@ -153,7 +160,7 @@ export function resume(p: Prioritization, actor: Actor): Prioritization {
 }
 
 export const inputs = {
-  decideByRule: { 今日中: ["今日中"], "3 日以内": ["3 日以内"], 間に合わない: ["間に合わない（ユーザーに確認）"], 規則で決まらない: ["規則では決めない"], 止めている: ["今日中以上（今すぐかは判定）"] },
+  decideByRule: { 今日中: ["今日中"], "3 日以内": ["3 日以内"], 期日を過ぎた: ["期日を過ぎた（ユーザーに確認）"], 間に合わない: ["間に合わない（ユーザーに確認）"], 規則で決まらない: ["規則では決めない"], 止めている: ["今日中以上（今すぐかは判定）"] },
   judge: {
     今すぐ: ["規則では決めない", "今すぐ", "今の材料"],
     "10 日以内": ["規則では決めない", "10 日以内", "今の材料"],
@@ -167,12 +174,13 @@ export const inputs = {
     "止めている・迷った": ["今日中以上（今すぐかは判定）", "閾値の間・断られた・形に合わない", "今の材料"],
   },
   basisChanged: { 材料: ["材料が変わった"], 日: ["日が変わった"] },
+  hurry: { 今すぐ: ["今すぐ"], 今日中: ["今日中"] },
 };
 
 export const invariants = {
   "決まっているときはラベルがあり、ラベル未定のときはない": (p: Prioritization) =>
     p.status === "ラベル未定" ? p.priority === null : p.status === "アプリが決めた" || p.status === "ユーザーが決めた" ? p.priority !== null : true,
-  "期日の確認待ちは、今すぐの列の上に出す": (p: Prioritization) => p.status !== "期日の確認待ち" || p.priority?.level === "今すぐ",
+  "期日の確認待ちは、今すぐの列の上に出す": (p: Prioritization) => !isConfirming(p) || p.priority?.level === "今すぐ",
   "ユーザーが決めたラベルは、ユーザーが外すまでアプリが変えない（ユーザーが決め直すのはよい）": (before: Prioritization, after: Prioritization) =>
     before.status !== "ユーザーが決めた" || after.status === "ユーザーが決めた" || (after.status === "未判定" && after.priority?.level === before.priority?.level),
 };
@@ -180,7 +188,7 @@ export const invariants = {
 export const links = [
   { from: decideByRule, to: "task", action: "notePriority", label: "ラベルが変わったときだけ、Task の出来事に残す（同じラベルに決め直したときは残さない）" },
   { from: judge, to: "task", action: "notePriority", label: "ラベルが変わった・ラベル未定になったときだけ、Task の出来事に残す" },
-  { from: doNow, to: "task", action: "notePriority", label: "期日に間に合わないが今すぐやると決めたことを、Task の出来事に残す（既読）" },
+  { from: hurry, to: "task", action: "notePriority", label: "期日に間に合わないが急いで着手すると決めたことを、Task の出来事に残す（既読）" },
   { from: setByUser, to: "task", action: "notePriority", label: "ユーザーが決めたラベルを、Task の出来事に残す（ユーザーが変えたので既読）" },
   { from: clearByUser, to: "task", action: "notePriority", label: "ユーザーが決めたラベルを外したことを、Task の出来事に残す（既読）" },
 ];
@@ -193,19 +201,24 @@ export const scenarios = {
     { do: decideByRule, by: "同期", input: "今日中", denied: "未判定・ラベル未定・期日の確認待ちのときだけ" },
     { do: judge, by: "Decisions", input: "10 日以内", denied: "未判定・ラベル未定・期日の確認待ちのときだけ" },
   ],
-  "期日に間に合わないものは、期日を直すか今すぐやるかをユーザーに確かめる": [
+  "期日を過ぎたものは、期日を直すか急いで着手するかをユーザーに確かめる": [
     { do: initial, by: "同期" },
-    { do: doNow, by: "ユーザー", denied: "期日の確認待ちのときだけ" },
-    { do: decideByRule, by: "同期", input: "間に合わない", expect: { status: "期日の確認待ち", priority: { level: "今すぐ", reason: "期日に間に合わない（期日を直すか、今すぐやるかを決める）" } } },
-    { do: basisChanged, by: "同期", input: "日", expect: { status: "期日の確認待ち" } },
-    { do: doNow, by: "同期", denied: "ユーザーだけ" },
-    { do: doNow, by: "ユーザー", expect: { status: "ユーザーが決めた", priority: { level: "今すぐ", reason: "期日に間に合わないが、今すぐやる" } } },
+    { do: hurry, by: "ユーザー", input: "今日中", denied: "期日の確認待ちのときだけ" },
+    { do: decideByRule, by: "同期", input: "期日を過ぎた", expect: { status: "期日の確認待ち（過ぎた）", priority: { level: "今すぐ", reason: "期日に間に合わない（期日を直すか、急いで着手するかを決める）" } } },
+    { do: basisChanged, by: "同期", input: "日", expect: { status: "期日の確認待ち（過ぎた）" } },
+    { do: hurry, by: "同期", input: "今日中", denied: "ユーザーだけ" },
+    { do: hurry, by: "ユーザー", input: "今日中", expect: { status: "ユーザーが決めた", priority: { level: "今日中", reason: "期日に間に合わないが、今日中に着手する" } } },
     { do: basisChanged, by: "同期", input: "日", denied: "ユーザーが決めたラベルは変えない" },
+  ],
+  "まだ過ぎていないが間に合わないものも確かめ、今すぐ着手できる": [
+    { do: initial, by: "同期" },
+    { do: decideByRule, by: "同期", input: "間に合わない", expect: { status: "期日の確認待ち（過ぎそう）" } },
+    { do: hurry, by: "ユーザー", input: "今すぐ", expect: { status: "ユーザーが決めた", priority: { level: "今すぐ", reason: "期日に間に合わないが、今すぐ着手する" } } },
   ],
   "期日を直したら、決め直す": [
     { do: initial, by: "同期" },
-    { do: decideByRule, by: "同期", input: "間に合わない", expect: { status: "期日の確認待ち" } },
-    { do: basisChanged, by: "同期", input: "材料", expect: { status: "期日の確認待ち" } },
+    { do: decideByRule, by: "同期", input: "期日を過ぎた", expect: { status: "期日の確認待ち（過ぎた）" } },
+    { do: basisChanged, by: "同期", input: "材料", expect: { status: "期日の確認待ち（過ぎた）" } },
     { do: decideByRule, by: "同期", input: "3 日以内", expect: { status: "アプリが決めた", priority: { level: "3 日以内", reason: "期日まで 3 日" } } },
   ],
   "規則で 3 日以内に決まる": [
@@ -289,7 +302,7 @@ export const scenarios = {
 export const questions = [
   {
     ask: "まだの Action Item の期日で間に合わないとき、ユーザーはその Action Item の期日をどこで直すか（今は Task の期日を直す操作だけがある）",
-    about: doNow,
+    about: hurry,
   },
 ];
 
@@ -300,6 +313,7 @@ export const reviewed = {
   "indistinguishable-example:judge:今すぐ,止めている・今すぐ": "今すぐと判定されたら、他の人を止めているかにかかわらず今すぐにする。同じ結果になるのが意図どおり",
   "indistinguishable-example:judge:止めている・急がない,止めている・迷った": "他の人を止めているものは、急がないと判定されても迷っても今日中にする（ラベル未定にして後回しにしない）。同じ結果になるのが意図どおり",
   "indistinguishable-example:judge:閾値の間,答えが返らない": "どちらも、低い優先度ではなくラベル未定に倒す（fail closed）。返らなかったのか、閾値の間・断られた・形に合わないのかは記録では分けるが、できることは同じ",
-  "equivalent-states:ユーザーが決めた · { level: 今日中 }/ユーザーが決めた · { level: 今すぐ }": "ユーザーが決めたラベルごとに、できることは同じだが、ボードの並びと見せる理由が違う（期日に間に合わないが今すぐやると決めたものは、その理由を見せる）",
+  "equivalent-states:ユーザーが決めた · { level: 今日中 }/ユーザーが決めた · { level: 今すぐ }": "ユーザーが決めたラベルごとに、できることは同じだが、ボードの並びと見せる理由が違う（期日に間に合わないが急いで着手すると決めたものは、その理由を見せる）",
+  "equivalent-states:期日の確認待ち（過ぎた） · { level: 今すぐ }/期日の確認待ち（過ぎそう） · { level: 今すぐ }": "期日を過ぎたか、まだ過ぎていないが間に合わないかで、できること（期日を直す・急いで着手する）は同じだが、見出しが違う（過ぎたものは「期日を過ぎています」、過ぎそうなものは「このままだと期日に間に合いません」）",
   "ignores-input:basisChanged": "材料が変わっても日が変わっても、同じく決め直す。どちらで決め直したかは記録のために受け取る",
 };

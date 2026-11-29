@@ -101,6 +101,16 @@ export const overdueDetail: TaskDetailData = {
   history: [{ at: "0:00", by: "アプリ", what: "期日 を過ぎた" }],
 };
 
+export const atRiskDetail: TaskDetailData = {
+  task: taskOf(114),
+  due: "11 月 29 日まで",
+  plan: null,
+  facts: [{ source: "slack", title: "#広報 社内報 12 月号", lines: ["種類: スレッド", "あなたへのメンション: あり"] }],
+  effects: [],
+  questions: [],
+  history: [{ at: "0:00", by: "アプリ", what: "優先度 を決められなかった（期日に間に合わない）" }],
+};
+
 export const awaitingDetail: TaskDetailData = {
   task: { ...taskOf(104), status: "完了待ち", now: [], priority: null },
   due: null,
