@@ -45,6 +45,7 @@ const user = { kind: "user" } as const;
 const app = { kind: "app" } as const;
 const OPEN_STAGES = new Set(["承認待ち", "書き込み中", "書けたか分からない"]);
 const UNREADABLE_PARAMS = "書き込む中身を読めません";
+const STALE_WRITE = "やらなくなった Action Item・終わった Task の書き込みなので、取りやめました";
 const UNCONFIRMED_EFFECT = "書けたか確かめられませんでした。書き込み先で確かめてください";
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const paramsFromJson = (operation: string, paramsJson: string) => Option.flatMap(decodeJson(paramsJson), (params) => paramsOf(operation, params));
@@ -172,6 +173,17 @@ export class WriteService extends Context.Service<
           return Option.fromNullishOr((yield* tasks.listForBoard()).find((task) => task.plan !== null && itemsOf(task.plan).some((item) => item.id === itemId)));
         });
 
+      /** 承認待ちのまま、書き込む意味がなくなったか（Action Item をやらなくなった・済んだ、Task が終わった、計画から消えた） */
+      const staleWrite = (write: Write) =>
+        Effect.gen(function* () {
+          if (write.requestedBy.type !== "actionItem") return false;
+          const { actionItemId } = write.requestedBy;
+          const holder = yield* holderOf(write.requestedBy.taskId, actionItemId);
+          if (Option.isNone(holder)) return true;
+          const item = itemsOf(holder.value.plan!).find((entry) => entry.id === actionItemId);
+          return holder.value.status === "終わった" || item?.status !== "まだ";
+        });
+
       const afterWrite = (write: Write) =>
         Effect.gen(function* () {
           if (write.requestedBy.type !== "actionItem") return;
@@ -213,6 +225,11 @@ export class WriteService extends Context.Service<
             Effect.gen(function* () {
               const latest = yield* writes.find(writeId);
               if (Option.isNone(latest)) return yield* Effect.result(Effect.fail(new Denied({ entity: "write", operation: "approve", reason: "書き込みが見つかりません" })));
+              // Write.approve は Task を見ないので、取りやめる前に承認されても外に出さない（fail closed）
+              if (latest.value.stage === "承認待ち" && (yield* staleWrite(latest.value))) {
+                yield* writes.save(yield* Effect.orDie(withdraw(latest.value, app)));
+                return yield* Effect.result(Effect.fail(new Denied({ entity: "write", operation: "approve", reason: STALE_WRITE })));
+              }
               const result = yield* approve(latest.value, user, inspection.version === latest.value.version ? "見せた版のまま" : "変わった", inspection.ready).pipe(Effect.result);
               // 書き込む前に「書き込み中」を保存する（書いている途中でアプリが止まっても、やり直さずに確かめられるように）
               if (result._tag === "Success") yield* writes.save(result.success);
@@ -462,14 +479,16 @@ export class WriteService extends Context.Service<
       const withdrawSkippedOf = (taskId: string) =>
         Effect.gen(function* () {
           const task = yield* tasks.find(taskId);
-          if (Option.isNone(task) || task.value.plan === null) return;
-          const skipped = new Set(itemsOf(task.value.plan).filter((item) => item.status === "やらなくなった").map((item) => item.id));
-          const pending = (yield* writes.all()).filter((w) => w.stage === "承認待ち" && w.requestedBy.type === "actionItem" && skipped.has(w.requestedBy.actionItemId));
+          if (Option.isNone(task)) return;
+          const own = new Set(task.value.plan === null ? [] : itemsOf(task.value.plan).map((item) => item.id));
+          const pending = (yield* writes.all()).filter(
+            (w) => w.stage === "承認待ち" && w.requestedBy.type === "actionItem" && (w.requestedBy.taskId === taskId || own.has(w.requestedBy.actionItemId)),
+          );
           for (const write of pending) {
             yield* lock(`write:${write.id}`)(
               Effect.gen(function* () {
                 const latest = yield* writes.find(write.id);
-                if (Option.isNone(latest)) return;
+                if (Option.isNone(latest) || !(yield* staleWrite(latest.value))) return;
                 const withdrawn = yield* withdraw(latest.value, app).pipe(Effect.option);
                 if (Option.isSome(withdrawn)) yield* writes.save(withdrawn.value);
               }),

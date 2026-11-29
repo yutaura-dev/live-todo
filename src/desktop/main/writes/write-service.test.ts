@@ -607,3 +607,48 @@ describe("選び直しでやらなくなった書き込みの Action Item（PR #
     }).pipe(Effect.provide(layer));
   });
 });
+
+describe("Task をやらないことにした・終えた書き込みの Action Item（task.spec の dismiss → action-item の skip → write の withdraw）", () => {
+  const STALE = "やらなくなった Action Item・終わった Task の書き込みなので、取りやめました";
+
+  it.effect("やらないことにしたら、承認待ちの書き込みを取りやめる", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      yield* (yield* TaskService).command({ _tag: "DismissTask", id: "t1" });
+      yield* service.withdrawSkipped("t1");
+      assert.strictEqual(Option.getOrThrow(yield* writes.find(requested.ok ? requested.value.id : "")).stage, "取りやめた");
+      assert.deepStrictEqual(yield* service.list(), []);
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("やらないことにした Task の書き込みは、取りやめる前に承認しても書き込まない（fail closed）", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      yield* (yield* TaskService).command({ _tag: "DismissTask", id: "t1" });
+      const writeId = requested.ok ? requested.value.id : "";
+      assert.deepStrictEqual(yield* service.approve(writeId), { ok: false, reason: STALE });
+      assert.strictEqual(Option.getOrThrow(yield* writes.find(writeId)).stage, "取りやめた");
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("自分で完了にして終わった Task の書き込みも、承認しても書き込まない（fail closed）", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      yield* (yield* TaskService).command({ _tag: "CompleteTask", id: "t1" });
+      assert.strictEqual((yield* taskOf).status, "終わった");
+      assert.deepStrictEqual(yield* service.approve(requested.ok ? requested.value.id : ""), { ok: false, reason: STALE });
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+});
