@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button, Pill } from "../../design/components.js";
-import type { AgentRunView } from "../shared/api.js";
+import type { AgentRunView, FactView } from "../shared/api.js";
 
 const STATUS_TONE = { 待ち行列: "outline", やっている: "ruri", 判断中: "ruri", 終わった: "seiji", 止まった: "bengara", 取り消した: "outline" } as const;
 
@@ -8,7 +8,9 @@ const STATUS_TONE = { 待ち行列: "outline", やっている: "ruri", 判断�
 export function AgentSection(props: {
   runs: ReadonlyArray<AgentRunView>;
   open: boolean;
+  pulls: ReadonlyArray<FactView>;
   onAsk: (request: string) => void;
+  onFix: (factId: string, request: string) => void;
   onStop: (runId: string) => void;
   onCancel: (runId: string) => void;
 }) {
@@ -41,7 +43,28 @@ export function AgentSection(props: {
           </Button>
         </div>
       )}
+      {props.open && props.pulls.map((pull) => <FixForm key={pull.id} pull={pull} onFix={props.onFix} />)}
     </section>
+  );
+}
+
+function FixForm(props: { pull: FactView; onFix: (factId: string, request: string) => void }) {
+  const [request, setRequest] = useState("");
+  const fix = () => {
+    props.onFix(props.pull.id, request.trim());
+    setRequest("");
+  };
+  return (
+    <div className="ui-stack-4">
+      <label className="ui-field">
+        「{props.pull.title}」で直してほしいこと
+        <textarea className="ui-input" rows={2} value={request} onChange={(event) => setRequest(event.target.value)} />
+      </label>
+      <p className="ui-sub">PR のブランチを手元に取り出して直し、手元で commit します。push はしません</p>
+      <Button size="sm" tone="primary" className="ui-self-start" disabled={request.trim() === ""} onClick={fix}>
+        直してもらう
+      </Button>
+    </div>
   );
 }
 

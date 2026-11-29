@@ -41,7 +41,7 @@ const PullInfo = Schema.Struct({
 /** コンフリクトを直す作業場所。clone・merge・commit・push はアプリが行い、AI にはファイルの編集だけをさせる */
 export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
   /** purpose が fix なら、PR のブランチを取り出すだけ（ベースは merge しない） */
-  prepare(taskId: number, pullUrl: string, options?: { purpose?: "conflict" | "fix" }): Effect.Effect<PreparedMerge, ConflictWorkspaceError>;
+  prepare(taskId: number | string, pullUrl: string, options?: { purpose?: "conflict" | "fix" }): Effect.Effect<PreparedMerge, ConflictWorkspaceError>;
   /** 印が残っていないこと・ほかのファイルを変えていないことを確かめて、手元で commit する。差分は PR のブランチから見た変化 */
   /** anyChanges なら、コンフリクトの確かめをせず、作業ツリーの変更をすべて commit する（AI に修正させたとき） */
   commit(
@@ -75,7 +75,9 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
         const git = (cwd: string, args: ReadonlyArray<string>, message: string, env: Record<string, string> = baseEnv) =>
           Effect.flatMap(gitDirFor(cwd), (gitDir) => text("git", trustedGitArgs(gitDir, cwd, args), message, env));
 
-        const prepare = Effect.fn("ConflictWorkspace.prepare")(function* (taskId: number, pullUrl: string, options?: { purpose?: "conflict" | "fix" }) {
+        const prepare = Effect.fn("ConflictWorkspace.prepare")(function* (taskId: number | string, pullUrl: string, options?: { purpose?: "conflict" | "fix" }) {
+          // パスに使うので、文字列の ID は英数字とハイフンだけを受け付ける
+          if (typeof taskId === "string" && !/^[A-Za-z0-9-]+$/.test(taskId)) return yield* new ConflictWorkspaceError({ message: `Task の ID が不正: ${taskId}` });
           const purpose = options?.purpose ?? "conflict";
           const repository = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/\d+$/.exec(pullUrl)?.[1];
           if (repository === undefined) return yield* new ConflictWorkspaceError({ message: `GitHub の PR の URL ではない: ${pullUrl}` });

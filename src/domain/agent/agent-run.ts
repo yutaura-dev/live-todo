@@ -40,6 +40,12 @@ export const AgentRun = Schema.Struct({
   progress: Schema.Array(Schema.String),
   createdAt: Schema.String,
   finishedAt: Schema.NullOr(Schema.String),
+  /** 直す・調べる元の項目（PR の uri など）。作業場所を用意するのに使う */
+  subjectUri: Schema.optional(Schema.NullOr(Schema.String)),
+  /** 直した結果（手元の commit）。承認されたら、この commit を push する（直し始めたときの head から動いていなければ） */
+  fix: Schema.optional(
+    Schema.Struct({ repository: Schema.String, headRef: Schema.String, headSha: Schema.String, commitSha: Schema.String, diff: Schema.String, files: Schema.Array(Schema.String) }),
+  ),
 });
 export type AgentRun = typeof AgentRun.Type;
 
@@ -58,7 +64,7 @@ export const requestRun = Effect.fn("AgentRun.request")(function* (
   actor: AgentActor,
   kind: AgentRunKind,
   task: Open,
-  content: { id: string; taskId: string; request: string; actionItemId: string | null; subjectFingerprint: string | null },
+  content: { id: string; taskId: string; request: string; actionItemId: string | null; subjectFingerprint: string | null; subjectUri?: string | null },
 ) {
   const ensure = guard("agent-run", "initial");
   yield* ensure(actor.kind === "user" || actor.kind === "app", "ユーザーか、Action Item から始めるアプリだけ");

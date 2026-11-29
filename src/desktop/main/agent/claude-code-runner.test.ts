@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Stream } from "effect";
 import type { AgentRunRequest } from "../../../llm/agent/agent.js";
-import { agentEnv, type ChildLike, claudeArgs, ClaudeCodeRunner, parseLine, promptOf } from "./claude-code-runner.js";
+import { agentEnv, type ChildLike, claudeArgs, ClaudeCodeRunner, fixArgs, fixEnv, parseLine, promptOf } from "./claude-code-runner.js";
 
 const request: AgentRunRequest = {
   runId: "r1",
@@ -122,11 +122,77 @@ describe("ClaudeCodeRunner", () => {
       assert.deepStrictEqual(fresh.at(-1), { type: "やめた", reason: "うまくいかなかった" });
     }));
 
-  it.effect("直す作業は、作業場所を用意するまで起動しない", () =>
+  it.effect("作業場所のない直す作業は、起動しない（fail closed）", () =>
     Effect.gen(function* () {
       let spawned = false;
       const runner = ClaudeCodeRunner.make({ env: {}, workRoot: "/work", newSessionId: () => "n", ensureDir: () => undefined, spawn: () => ((spawned = true), fakeChild([]).child) });
-      const events = yield* Stream.runCollect(runner.run({ ...request, kind: "PR を直す", tools: "直す", workspace: "/w" }));
+      const events = yield* Stream.runCollect(runner.run({ ...request, kind: "PR を直す", tools: "直す", workspace: null } as never));
       assert.deepStrictEqual([events, spawned], [[{ type: "やめた", reason: "うまくいかなかった" }], false]);
     }));
+
+  it.effect("直す作業は、用意した作業場所で動かし、直したことを差分として返す", () =>
+    Effect.gen(function* () {
+      const fake = fakeChild(['{"type":"result","subtype":"success","is_error":false,"result":"型を直した"}']);
+      const calls: Array<{ cwd: string }> = [];
+      const runner = ClaudeCodeRunner.make({
+        env: { PATH: "/bin" },
+        workRoot: "/data/agent-work",
+        newSessionId: () => "n",
+        ensureDir: () => undefined,
+        spawn: (_c, _a, options) => {
+          calls.push({ cwd: options.cwd });
+          setTimeout(fake.run, 0);
+          return fake.child;
+        },
+      });
+      const events = yield* Stream.runCollect(runner.run(fixRequest));
+      assert.deepStrictEqual(events.at(-1), { type: "終わった", outcome: { type: "差分", summary: "型を直した", workspace: WORKSPACE, files: [] } });
+      assert.strictEqual(calls[0]?.cwd, WORKSPACE);
+      assert.include(fake.state.stdin, "commit も push もしない");
+    }));
+});
+
+const WORKSPACE = "/data/agent-work/task-t1/fix";
+const fixRequest: AgentRunRequest = { ...request, kind: "PR を直す", tools: "直す", workspace: WORKSPACE, request: "型エラーを直す" };
+const settingsOf = (args: ReadonlyArray<string>) => JSON.parse(args[args.indexOf("--settings") + 1]!) as { sandbox: Record<string, unknown> & { filesystem: Record<string, string[]>; network: Record<string, unknown> } };
+
+describe("直す作業の Claude Code の起動のしかた（ADR-0012）", () => {
+  const args = fixArgs({ sessionId: "n", resume: false }, { workspace: WORKSPACE, workRoot: "/data/agent-work", home: "/home/me" });
+
+  it("作業場所のファイルの読み書きと Bash を渡し、外に書き込めるもの・履歴を変える git と gh は禁じる", () => {
+    assert.strictEqual(args[args.indexOf("--tools") + 1], "Read,Edit,Write,Grep,Glob,Bash");
+    assert.includeMembers(args, ["--restricted", "--strict-mcp-config", "Bash(git push:*)", "Bash(git commit:*)", "Bash(git config:*)", "Bash(git remote:*)", "Bash(gh:*)"]);
+    assert.notInclude(args.join(" "), "WebFetch");
+  });
+
+  it("Bash を sandbox に閉じ込め、起動できなければ止め、sandbox の外では動かさない", () => {
+    const { sandbox } = settingsOf(args);
+    assert.deepStrictEqual([sandbox.enabled, sandbox.failIfUnavailable, sandbox.allowUnsandboxedCommands], [true, true, false]);
+  });
+
+  it("通信は npm・yarn のレジストリだけ、書けるのはパッケージのキャッシュだけにする", () => {
+    const { sandbox } = settingsOf(args);
+    assert.deepStrictEqual(sandbox.network, { allowedDomains: ["registry.npmjs.org", "registry.yarnpkg.com"], strictAllowlist: true });
+    assert.deepStrictEqual(sandbox.filesystem.allowWrite, ["/data/agent-work/task-t1/package-cache"]);
+  });
+
+  it("認証情報の置き場とアプリのデータは読ませず、この Task の作業場所とキャッシュだけ読ませる", () => {
+    const { sandbox } = settingsOf(args);
+    assert.includeMembers(sandbox.filesystem.denyRead!, ["/home/me/.ssh", "/home/me/.config", "/home/me/.npmrc", "/data"]);
+    assert.deepStrictEqual(sandbox.filesystem.allowRead, [WORKSPACE, "/data/agent-work/task-t1/package-cache"]);
+  });
+
+  it("起動側が挙げた場所（アプリのソースと .env.local など）も読ませない", () => {
+    const withSource = fixArgs({ sessionId: "n", resume: false }, { workspace: WORKSPACE, workRoot: "/data/agent-work", home: "/home/me", denyRead: ["/repo/live-todo"] });
+    assert.include(settingsOf(withSource).sandbox.filesystem.denyRead!, "/repo/live-todo");
+  });
+
+  it("git・gh・npm の認証を渡さない環境で動かす", () => {
+    const env = fixEnv({ PATH: "/bin", HOME: "/home/me", GH_TOKEN: "x", GITHUB_TOKEN: "y", SSH_AUTH_SOCK: "/s", LIVE_TODO_SECRET_A: "z" }, WORKSPACE);
+    assert.deepStrictEqual(
+      [env.GH_TOKEN, env.GITHUB_TOKEN, env.SSH_AUTH_SOCK, env.LIVE_TODO_SECRET_A, env.GIT_CONFIG_GLOBAL, env.GIT_CONFIG_NOSYSTEM, env.GH_CONFIG_DIR, env.npm_config_userconfig],
+      [undefined, undefined, undefined, undefined, "/dev/null", "1", "/data/agent-work/task-t1/no-credentials", "/dev/null"],
+    );
+    assert.strictEqual(env.npm_config_cache, "/data/agent-work/task-t1/package-cache/npm");
+  });
 });

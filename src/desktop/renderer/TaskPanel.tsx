@@ -8,6 +8,9 @@ import { CompletionChecklist } from "./CompletionChecklist.js";
 import { PlanView } from "./PlanView.js";
 import { LEVELS } from "./horizon-groups.js";
 
+// 直せるのは GitHub の PR だけ（作業場所に PR のブランチを取り出すため）
+const PULL_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/;
+
 export type PanelCommand =
   | { _tag: "CompleteTask" | "DismissTask" | "ReopenTask" | "DefineCompletion" | "ClearPriority" | "RevisePlan" }
   | { _tag: "PlanAction"; action: Extract<Command, { _tag: "PlanAction" }>["action"] }
@@ -39,7 +42,9 @@ export function TaskPanel(props: {
   onRequestWrite?: (itemId: string) => void;
   onEffect?: (effectId: string, action: "check" | "uncheck" | "retry") => void;
   onConfirmCompletion?: () => void;
-  onAgent?: (command: { _tag: "AskAgent"; request: string } | { _tag: "RequestAgent"; itemId: string } | { _tag: "StopAgent" | "CancelAgent"; id: string }) => void;
+  onAgent?: (
+    command: { _tag: "AskAgent"; request: string } | { _tag: "FixPullRequest"; factId: string; request: string } | { _tag: "RequestAgent"; itemId: string } | { _tag: "StopAgent" | "CancelAgent"; id: string },
+  ) => void;
   onRecurring?: (command: RecurringCommand) => Promise<RecurringScreen | string>;
   onClose: () => void;
 }) {
@@ -136,7 +141,9 @@ export function TaskPanel(props: {
       <AgentSection
         runs={task.agentRuns}
         open={open}
+        pulls={task.facts.filter((fact) => fact.present && fact.url !== null && PULL_URL.test(fact.url))}
         onAsk={(request) => props.onAgent?.({ _tag: "AskAgent", request })}
+        onFix={(factId, request) => props.onAgent?.({ _tag: "FixPullRequest", factId, request })}
         onStop={(id) => props.onAgent?.({ _tag: "StopAgent", id })}
         onCancel={(id) => props.onAgent?.({ _tag: "CancelAgent", id })}
       />

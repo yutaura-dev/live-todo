@@ -255,6 +255,8 @@ export const InboxCommand = Schema.Union([
   Schema.TaggedStruct("ConfirmCompletion", { taskId: Id, shown: Schema.Array(Schema.Struct({ id: Id, checked: Schema.Boolean, target: Schema.String, operation: Schema.String })) }),
   Schema.TaggedStruct("EffectAction", { taskId: Id, effectId: Id, action: Schema.Literals(["check", "uncheck", "retry"]) }),
   Schema.TaggedStruct("AskAgent", { taskId: Id, request: AgentRequestText }),
+  /** Task の事実の PR を直すよう頼む（作業場所で直して手元で commit する。push はしない） */
+  Schema.TaggedStruct("FixPullRequest", { taskId: Id, factId: Id, request: AgentRequestText }),
   Schema.TaggedStruct("RequestAgent", { taskId: Id, itemId: Id }),
   Schema.TaggedStruct("StopAgent", { id: Id }),
   Schema.TaggedStruct("CancelAgent", { id: Id }),

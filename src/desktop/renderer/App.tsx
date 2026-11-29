@@ -142,7 +142,7 @@ export function App({ api }: { api: LiveTodoApi }) {
             }
             onAgent={(command) =>
               void sendForTask(
-                command._tag === "AskAgent" || command._tag === "RequestAgent" ? { ...command, taskId: selected.id } : command,
+                command._tag === "AskAgent" || command._tag === "FixPullRequest" || command._tag === "RequestAgent" ? { ...command, taskId: selected.id } : command,
               )
             }
             onRecurring={async (command) => {
