@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect } from "effect";
 import * as Spec from "../../../specs/action-item.spec.ts";
-import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
+import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, insertAfter, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
 
 const user = { kind: "user" } as const;
 const ai = { kind: "agent" } as const;
@@ -632,4 +632,27 @@ describe(specOf(Spec.rechoose), () => {
       const rechosen = yield* rechooseOption(yield* chooseOption(plan, id, 0, user, nextId), id, 1, user, nextId);
       assert.deepStrictEqual(effectsOf(rechosen, { activeOnly: false }).map((e) => e.delivery), ["取りやめた"]);
     }));
+});
+
+describe("insertAfter（決まった Action Item のすぐ後ろに足す）", () => {
+  it("前から順の並びでは、その Action Item のすぐ後ろに足す（その Action Item の番を奪わない）", () => {
+    const plan = serial();
+    const [first] = ids(plan);
+    const added = itemsOf(fromDrafts({ type: "serial", items: [human("push する")] }, () => "p1").plan)[0]!;
+    const next = insertAfter(plan, first!, added);
+    assert.deepStrictEqual([ids(next), turnOf(next, first!)], [[first, "p1", ids(plan)[1]], "番が来ている"]);
+  });
+
+  it("入れ子の並びの中の Action Item でも、そのすぐ後ろに足す", () => {
+    const plan = fromDrafts({ type: "serial", items: [{ type: "parallel", items: [human("読む"), human("試す")] }, human("返す")] } as never, () => `n${++n}`).plan;
+    const target = itemsOf(plan)[0]!.id;
+    const added = itemsOf(fromDrafts({ type: "serial", items: [human("push する")] }, () => "p2").plan)[0]!;
+    assert.deepStrictEqual(itemsOf(insertAfter(plan, target, added)).map((item) => item.id), [target, "p2", ...itemsOf(plan).slice(1).map((item) => item.id)]);
+  });
+
+  it("その Action Item がなければ、計画の最後に足す", () => {
+    const plan = serial();
+    const added = itemsOf(fromDrafts({ type: "serial", items: [human("push する")] }, () => "p3").plan)[0]!;
+    assert.deepStrictEqual(ids(insertAfter(plan, "ない", added)), [...ids(plan), "p3"]);
+  });
 });

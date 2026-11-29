@@ -4,7 +4,7 @@ import { DateTime, Deferred, Effect, Fiber, Layer, Option, Stream } from "effect
 import { TestClock } from "effect/testing";
 import * as RunSpec from "../../../../specs/agent-run.spec.ts";
 import * as ItemSpec from "../../../../specs/action-item.spec.ts";
-import { type Definition, fromDrafts, itemsOf, turnOf } from "../../../domain/plan/plan.js";
+import { agentRunOf, type Definition, fromDrafts, itemsOf, turnOf } from "../../../domain/plan/plan.js";
 import { complete, create, receive, revisePlan } from "../../../domain/task/task.js";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
 import { type Answer, answered, unanswered } from "../../../llm/shared/answer.js";
@@ -15,7 +15,7 @@ import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
-import { TaskStore } from "../../../store/task-store.js";
+import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Planner } from "../plan/planner.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
@@ -37,6 +37,7 @@ function layerWith(
     inactive?: boolean;
     workspace?: WorkspaceScript;
     askToStop?: () => Answer<"やめる" | "続ける"> | Effect.Effect<Answer<"やめる" | "続ける">>;
+    onFindMany?: (tasks: TaskStore["Service"]) => Effect.Effect<void, StoreCorrupted>;
   } = {},
 ) {
   const asked: Array<{ runId: string; sessionId: string; notice: string; workspace: string | null }> = [];
@@ -68,7 +69,16 @@ function layerWith(
     }),
   );
   const g = generationTest({ [rewriteTaskWriting.purpose]: () => opts.rewrite?.() ?? answered({ title: null, brief: "CI は型エラーで落ちている。直すか決める", plan: null }) });
-  const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+  const baseStores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+  const hookedItems = Layer.effect(
+    SourceItemStore,
+    Effect.gen(function* () {
+      const store = yield* SourceItemStore;
+      const taskStore = yield* TaskStore;
+      return SourceItemStore.of({ ...store, findMany: (ids) => Effect.andThen(opts.onFindMany?.(taskStore) ?? Effect.void, store.findMany(ids)) });
+    }),
+  );
+  const stores = opts.onFindMany === undefined ? baseStores : Layer.merge(baseStores, hookedItems.pipe(Layer.provide(baseStores)));
   const ai = Layer.effect(
     AiServices,
     Effect.map(AiServices, (services) => AiServices.of({ ...services, active: Effect.succeed(!opts.inactive) })),
@@ -761,13 +771,80 @@ describe(`${specOf(RunSpec.interrupt)}・${specOf(RunSpec.decide)}（追う PR �
 });
 
 describe("計画の直す Action Item（Action Item をやる（直す））", () => {
-  const seedFixItem = (trigger: "on_request" | "auto" = "on_request") =>
+  const ISSUE = "github://me@github.com/acme/app/issues/7";
+  const OTHER_PR = "github://me@github.com/acme/other/pull/9";
+  const seedFixItem = (trigger: "on_request" | "auto" = "on_request", subjectUri: string = PR) =>
     Effect.gen(function* () {
       yield* seedWithPr;
+      const issue = yield* capture(
+        { id: "s2", uri: ISSUE, url: "https://github.com/acme/app/issues/7", stream: "通知", snapshot: { title: "ログインできない", author: "me", fact: { trusted: [], body: "" }, sourceUpdatedAt: null } },
+        { kind: "sync" },
+      );
+      yield* (yield* SourceItemStore).save(issue, { accountId: "github-work", externalId: "issue7" });
       const task = Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
-      const { plan } = fromDrafts({ type: "serial", items: [{ title: "型エラーを直す", effort: "easy", due: null, completes: true, how: { type: "claude", tools: "直す", trigger, subjectUri: PR } }] }, () => "f1");
-      yield* (yield* TaskStore).save(yield* revisePlan(task, { kind: "agent" }, plan));
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "型エラーを直す", effort: "easy", due: null, completes: true, how: { type: "claude", tools: "直す", trigger, subjectUri } }] }, () => "f1");
+      yield* (yield* TaskStore).save(yield* revisePlan({ ...task, sourceItemIds: ["s1", "s2"] }, { kind: "agent" }, plan));
     });
+  const NOT_FACT = { ok: false as const, reason: "直す PR が、この Task の事実に決まっていない Action Item は頼めません" };
+
+  for (const [what, subject] of [["Task の事実ではない PR", OTHER_PR], ["Task の事実だが PR ではない項目（issue）", ISSUE]] as const) {
+    it.effect(`直す対象が${what}を指す直す Action Item は、ボタンで頼んでも作業を作らない（fail closed）`, () => {
+      const { layer } = layerWith();
+      return Effect.gen(function* () {
+        yield* seedFixItem("on_request", subject);
+        assert.deepStrictEqual(yield* (yield* AgentService).requestFromItem("t1", "f1"), NOT_FACT);
+        assert.deepStrictEqual(yield* agentRuns.all(), []);
+      }).pipe(Effect.provide(layer));
+    });
+
+    it.effect(`直す対象が${what}を指す自動でやる直す Action Item は、自動で頼まない（fail closed）`, () => {
+      const { layer } = layerWith();
+      return Effect.gen(function* () {
+        yield* seedFixItem("auto", subject);
+        assert.deepStrictEqual(yield* (yield* AgentService).autoStart(), []);
+        assert.deepStrictEqual(yield* agentRuns.all(), []);
+      }).pipe(Effect.provide(layer));
+    });
+  }
+
+  const interrupting = () => {
+    let armed = false;
+    return {
+      arm: () => (armed = true),
+      onFindMany: (taskStore: TaskStore["Service"]) =>
+        Effect.gen(function* () {
+          if (!armed) return;
+          armed = false;
+          const latest = Option.getOrThrow(yield* taskStore.find("t1"));
+          yield* taskStore.save({ ...latest, brief: "待っている間に届いた変更" });
+        }),
+    };
+  };
+
+  it.effect("自動で頼むときに直す PR を確かめている間に Task へ入った変更を、古い写しで消さない", () => {
+    const hook = interrupting();
+    const { layer } = layerWith({ onFindMany: hook.onFindMany });
+    return Effect.gen(function* () {
+      yield* seedFixItem("auto");
+      hook.arm();
+      assert.deepStrictEqual(yield* (yield* AgentService).autoStart(), ["t1"]);
+      const task = yield* taskOf;
+      assert.deepStrictEqual([task.brief, agentRunOf(task.plan!, "f1")], ["待っている間に届いた変更", (yield* agentRuns.all())[0]?.id]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("ボタンで頼むときに直す PR を確かめている間に Task へ入った変更を、古い写しで消さない", () => {
+    const hook = interrupting();
+    const { layer } = layerWith({ onFindMany: hook.onFindMany });
+    return Effect.gen(function* () {
+      yield* seedFixItem();
+      hook.arm();
+      const reply = yield* (yield* AgentService).requestFromItem("t1", "f1");
+      assert.strictEqual(reply.ok, true);
+      const task = yield* taskOf;
+      assert.deepStrictEqual([task.brief, agentRunOf(task.plan!, "f1")], ["待っている間に届いた変更", (yield* agentRuns.all())[0]?.id]);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("ボタンで頼むと、その PR の作業場所で直し、直し終わったら Action Item を果たして push の Action Item を足す", () => {
     const { layer, prepared, requests } = layerWith({ events: () => Stream.fromIterable(fixed) });
