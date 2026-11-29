@@ -179,7 +179,7 @@ export const AccountView = Schema.Struct({
   origin: Schema.String,
   status: Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]),
   problem: Schema.NullOr(Schema.String),
-  secret: Schema.NullOr(Schema.String),
+  secrets: Schema.Array(Schema.String),
 });
 export type AccountView = typeof AccountView.Type;
 
@@ -255,6 +255,7 @@ export const InboxCommand = Schema.Union([
   }),
   Schema.TaggedStruct("AddGitHubAccount", { key: Schema.String, label: Schema.String }),
   Schema.TaggedStruct("AddGmailAccount", { key: Schema.String, label: Schema.String }),
+  Schema.TaggedStruct("AddSlackAccount", { key: Schema.String, label: Schema.String, workspace: Schema.String, userAgent: Schema.String }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
   Schema.TaggedStruct("SyncNow", {}),
   Schema.TaggedStruct("RequestWrite", { taskId: Id, itemId: Id }),

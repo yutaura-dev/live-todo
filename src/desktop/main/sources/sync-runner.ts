@@ -24,6 +24,9 @@ const MAX_BACKOFF = Duration.minutes(30);
 
 export const backoffAfter = (failures: number) => Duration.min(Duration.times(INTERVAL, 2 ** failures), MAX_BACKOFF);
 
+// Slack はトークンではなくブラウザのセッションでつなぐので、通らなくなったらセッションが切れたとする（account.spec の Problem）
+const rejectedAs = (account: Account) => (account.origin.startsWith("slack://") ? "セッションが切れた" : "トークンが切れた");
+
 export type SyncOutcome = { accountId: string; result: "取り込めた" | "まだ" | "取り込めなかった"; changedTaskIds: ReadonlyArray<string> };
 
 /** つないでいるアカウントのうち、時刻が来たものを取り込み、届いた事実を振り分ける */
@@ -51,7 +54,7 @@ export class SyncRunner extends Context.Service<
           if (fetched._tag === "Failure") {
             const failures = record.failures + 1;
             yield* syncs.save({ ...record, failures, lastError: fetched.failure.reason, nextRunAt: DateTime.formatIso(DateTime.addDuration(now, backoffAfter(failures))) });
-            if (fetched.failure.reason === "トークンが通らない") yield* accounts.save(yield* Effect.orDie(reject(account, { kind: "sync" }, "トークンが切れた")));
+            if (fetched.failure.reason === "トークンが通らない") yield* accounts.save(yield* Effect.orDie(reject(account, { kind: "sync" }, rejectedAs(account))));
             return { accountId: account.id, result: "取り込めなかった", changedTaskIds: [] } as SyncOutcome;
           }
           const ingested = yield* ingestor.ingest(account.id, fetched.success.changes);

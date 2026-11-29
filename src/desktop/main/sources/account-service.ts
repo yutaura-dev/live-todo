@@ -7,14 +7,27 @@ import { SourceGateway } from "./gateway.js";
 
 export const accounts = documentsOf("account", Account);
 
-export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secret: string | null };
+export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secrets: ReadonlyArray<string> };
 
 const user = { kind: "user" } as const;
 const nameTaken = { ok: false, reason: "その名前は、ほかのアカウントが使っています" } as const;
 const KEY = /^[a-z0-9-]+$/;
 
+/** Slack のセッションの、.env.local に書く名前（トークンと Cookie） */
+export const slackSecretsOf = (key: string) => {
+  const base = `LIVE_TODO_SECRET_SLACK_${key.replaceAll("-", "_").toUpperCase()}`;
+  return { token: `${base}_TOKEN`, cookie: `${base}_COOKIE` };
+};
+// セッションを送る先なので、Slack のワークスペースのドメインだけを受け付ける（ほかの宛先にトークンを送らせない）
+const SLACK_WORKSPACE = /^[a-z0-9-]+(\.enterprise)?\.slack\.com$/;
+
 /** .env.local に書くトークンの名前（キーの "-" は "_" に、英字は大文字に。.env.example の決まり） */
 export const githubSecretOf = (key: string) => `LIVE_TODO_SECRET_GITHUB_${key.replaceAll("-", "_").toUpperCase()}_TOKEN`;
+
+const secretsOf = (scope: unknown): ReadonlyArray<string> => {
+  if (typeof scope !== "object" || scope === null) return [];
+  return [(scope as { secret?: unknown }).secret, (scope as { cookieSecret?: unknown }).cookieSecret].filter((name): name is string => typeof name === "string");
+};
 
 const viewOf = (account: Account): AccountView => ({
   id: account.id,
@@ -22,7 +35,7 @@ const viewOf = (account: Account): AccountView => ({
   origin: account.origin,
   status: account.status,
   problem: account.problem,
-  secret: typeof account.scope === "object" && account.scope !== null && "secret" in account.scope ? String((account.scope as { secret: unknown }).secret) : null,
+  secrets: secretsOf(account.scope),
 });
 
 /** アカウントを足してつなぐ・外す（今は GitHub だけ）。トークンは .env.local に置き、ここでは名前だけを持つ */
@@ -33,6 +46,8 @@ export class AccountService extends Context.Service<
     addGitHub(input: { key: string; label: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     /** gws でログインしている Gmail をつなぐ（トークンは gws が持つ） */
     addGmail(input: { key: string; label: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
+    /** Slack のワークスペースを、.env.local のセッションでつなぐ（ADR-0010） */
+    addSlack(input: { key: string; label: string; workspace: string; userAgent: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     remove(id: string): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     connected(): Effect.Effect<ReadonlyArray<Account>, StoreCorrupted>;
   }
@@ -83,6 +98,27 @@ export class AccountService extends Context.Service<
           return { ok: true, value: viewOf(account) } as const;
         });
 
+      const addSlack = (input: { key: string; label: string; workspace: string; userAgent: string }) =>
+        Effect.gen(function* () {
+          if (!KEY.test(input.key)) return { ok: false, reason: "名前は英小文字・数字・ハイフンで書いてください" } as const;
+          const workspace = input.workspace.trim().toLowerCase();
+          if (!SLACK_WORKSPACE.test(workspace)) return { ok: false, reason: "ワークスペースのドメインは <名前>.slack.com の形で書いてください" } as const;
+          const userAgent = input.userAgent.trim();
+          if (userAgent === "") return { ok: false, reason: "セッションを取ったブラウザの User-Agent を書いてください" } as const;
+          const secrets = slackSecretsOf(input.key);
+          const scope = { kind: "slack" as const, workspace, userAgent, secret: secrets.token, cookieSecret: secrets.cookie };
+          const me = yield* gateway.slackUser(scope).pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(me)) return { ok: false, reason: `Slack のセッションが通りません。.env.local の ${secrets.token} と ${secrets.cookie}、ワークスペースのドメイン、User-Agent を確かめてください` } as const;
+          const origin = `slack://${workspace}`;
+          const same = (yield* accounts.all()).find((account) => account.origin === origin);
+          if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ Slack のワークスペースを、もう足しています" } as const;
+          if (same === undefined && Option.isSome(yield* accounts.find(`slack-${input.key}`))) return nameTaken;
+          const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `slack-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
+          const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
+          yield* accounts.save(account);
+          return { ok: true, value: viewOf(account) } as const;
+        });
+
       const remove = (id: string) =>
         Effect.gen(function* () {
           const found = yield* accounts.find(id);
@@ -97,6 +133,7 @@ export class AccountService extends Context.Service<
         list: () => withDocs(Effect.map(accounts.all(), (all) => all.map(viewOf))),
         addGitHub: (input) => withDocs(addGitHub(input)),
         addGmail: (input) => withDocs(addGmail(input)),
+        addSlack: (input) => withDocs(addSlack(input)),
         remove: (id) => withDocs(remove(id)),
         connected: () => withDocs(Effect.map(accounts.all(), (all) => all.filter((account) => account.status === "つないでいる"))),
       });
