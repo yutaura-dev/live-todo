@@ -30,7 +30,7 @@ export class Ingestor extends Context.Service<
     /** 見張りが確かめた行を届ける。題名と行だけを書き、本文と作った人は通知が届けたものを残す */
     watched(accountId: string, observed: Observed): Effect.Effect<Ingested, StoreCorrupted>;
     /** その取り込みに見えなくなった。どの取り込みにも見えなくなったら、範囲の外になったとして消す */
-    leave(accountId: string, uri: string, stream: string): Effect.Effect<ReadonlyArray<Ingested>, StoreCorrupted>;
+    leave(uri: string, stream: string): Effect.Effect<ReadonlyArray<Ingested>, StoreCorrupted>;
   }
 >()(
   "live-todo/desktop/Ingestor",
@@ -98,7 +98,7 @@ export class Ingestor extends Context.Service<
           return { event: changed === before ? "unchanged" : "changed", item } as Ingested;
         });
 
-      const leave = (_accountId: string, uri: string, stream: string) =>
+      const leave = (uri: string, stream: string) =>
         Effect.gen(function* () {
           const existing = yield* store.findByUri(uri);
           if (Option.isNone(existing) || existing.value.presence === "消えた") return [];

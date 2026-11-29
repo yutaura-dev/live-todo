@@ -1,7 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { StoreDatabase } from "../../store/database.js";
-import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring } from "./ipc.js";
+import { StoreCorrupted } from "../../store/task-store.js";
+import { AgentService } from "./agent/agent-service.js";
+import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, syncOnce } from "./ipc.js";
+import { WatchService } from "./watch/watch-service.js";
 import { AiConnector } from "./ai/connector.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { WriteProvider } from "./writes/write-provider.js";
@@ -51,6 +54,17 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       assert.deepStrictEqual(yield* handleInbox({ _tag: "RequestAgent", taskId: "nope", itemId: "a1" }), { ok: false, reason: "Task が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "StopAgent", id: "nope" }), { ok: false, reason: "作業が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "CancelAgent", id: "nope" }), { ok: false, reason: "作業が見つかりません" });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("見張りが保存したものを読めなくても、同期の残り（Claude Code の自動開始など）は止めない", () =>
+    Effect.gen(function* () {
+      const agents = yield* AgentService;
+      let started = 0;
+      const outcomes = yield* syncOnce.pipe(
+        Effect.provideService(WatchService, WatchService.of({ runOnce: () => Effect.fail(new StoreCorrupted({ taskId: "watch-target", message: "読めない" })) })),
+        Effect.provideService(AgentService, AgentService.of({ ...agents, autoStart: () => Effect.sync(() => { started += 1; return []; }) })),
+      );
+      assert.deepStrictEqual([outcomes, started], [[], 1]);
     }).pipe(Effect.provide(layer)));
 
   it.effect("定期の Task の操作は、形を確かめて決まりの口に渡し、決まりの一覧・予告と一緒に返す", () =>

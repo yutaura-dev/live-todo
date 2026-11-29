@@ -88,18 +88,21 @@ const layer = Layer.suspend(() => {
 const waitMerge: Definition = { title: "merge を待つ", effort: "easy", due: null, completes: true, how: { type: "condition", subjectUri: PR, name: "github.merged", label: "PR #42 が merge される" } };
 const human = (title: string): Definition => ({ title, effort: "easy", due: null, completes: false, how: { type: "human" } });
 
-const seed = (items: ReadonlyArray<Definition>) =>
+const seed = (items: ReadonlyArray<Definition>, id = "t1") =>
   Effect.gen(function* () {
     yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
     let n = 0;
     const { plan } = fromDrafts({ type: "serial", items }, () => `a${++n}`);
-    const task = yield* revisePlan(yield* create({ id: "t1", title: "PR #42 の merge を待つ", actor: { kind: "agent" }, origin: "事実から自動で作った" }), { kind: "agent" }, plan);
+    const task = yield* revisePlan(yield* create({ id, title: "PR #42 の merge を待つ", actor: { kind: "agent" }, origin: "事実から自動で作った" }), { kind: "agent" }, plan);
     yield* (yield* TaskStore).save(task);
   });
-const reload = Effect.gen(function* () {
-  return Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
-});
-const waitItem = Effect.map(reload, (task) => itemsOf(task.plan!).find((item) => item.definition.how.type === "condition")!);
+const reloadOf = (id: string) =>
+  Effect.gen(function* () {
+    return Option.getOrThrow(yield* (yield* TaskStore).find(id));
+  });
+const reload = reloadOf("t1");
+const waitItemOf = (id: string) => Effect.map(reloadOf(id), (task) => itemsOf(task.plan!).find((item) => item.definition.how.type === "condition")!);
+const waitItem = waitItemOf("t1");
 const later = (minutes: number) => TestClock.adjust(`${minutes} minutes`);
 
 describe("WatchService（待つ条件を見張り、成り立ったら待つ Action Item を済ませる）", () => {
@@ -126,6 +129,18 @@ describe("WatchService（待つ条件を見張り、成り立ったら待つ Act
       yield* later(60);
       yield* watch.runOnce();
       assert.strictEqual((yield* waitItem).status, "済んだ");
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("番待ちの間に成り立っていたら、番が来た直後の確認で、次に確かめる時刻を待たずに済ませる", () =>
+    Effect.gen(function* () {
+      yield* seed([human("先にやる"), waitMerge]);
+      world.verdict = { verdict: "成り立った", fingerprint: "merged" };
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      const first = itemsOf((yield* reload).plan!)[0]!;
+      yield* (yield* Planner).act("t1", { _tag: "CompleteItem", itemId: first.id });
+      const changed = yield* watch.runOnce();
+      assert.deepStrictEqual([changed, (yield* waitItem).status, world.calls], [["t1"], "済んだ", 2]);
     }).pipe(Effect.provide(layer)));
 
   it.effect("成り立ちようがなくなったら達成できないにし、また現れたら待ち直す", () =>
@@ -263,6 +278,36 @@ describe(`${specOf(Spec.listed)}（関わっている PR を見張り、一覧�
       assert.strictEqual(Option.getOrThrow(yield* watchTargets.find(PR)).reason, "見張らない");
     }).pipe(Effect.provide(layer)));
 
+  it.effect("最後に確かめても分からなかったときも、範囲の外として消してから見張らない（見張りだけで取り込んだ事実を残し続けない）", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("あり");
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      world.involved = Option.some([]);
+      world.inspection = { kind: "分からない" };
+      yield* watch.runOnce();
+      const item = yield* fact;
+      assert.deepStrictEqual([item?.presence, item?.history.at(-1)?.removal, (yield* target).reason], ["消えた", "範囲の外になった", "見張らない"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("merge を待っている自分の PR が一覧から外れたら、最後の姿を届けてから見張りの取り込みから外す（待つ条件は見張り続ける）", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      yield* seed([human("先にやる"), waitMerge]);
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("あり");
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      world.involved = Option.some([]);
+      world.inspection = rows("なし", "マージ済み");
+      yield* watch.runOnce();
+      const item = yield* fact;
+      assert.deepStrictEqual([yield* rowOf("状態"), yield* rowOf("conflict"), item?.presence, item?.history.at(-1)?.removal], ["マージ済み", "なし", "消えた", "範囲の外になった"]);
+      assert.strictEqual((yield* target).reason, "待っている");
+    }).pipe(Effect.provide(layer)));
+
   it.effect("一覧が取れなかったときは、一覧から外れたとは決めない", () =>
     Effect.gen(function* () {
       yield* connect;
@@ -333,5 +378,41 @@ describe("アカウントの状態に合わせて、見張りを止める・続�
       yield* later(60);
       yield* watch.runOnce();
       assert.deepStrictEqual([(yield* target).reason, world.calls], ["見張らない", 1]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.drop) + "：見張らなくなったあとにできた、外したアカウントの対象を待つ Action Item にも、確かめずに達成できないと知らせる", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("なし");
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      yield* (yield* AccountService).remove("github-work");
+      yield* watch.runOnce();
+      assert.strictEqual((yield* target).reason, "見張らない");
+      yield* seed([waitMerge]);
+      const changed = yield* watch.runOnce();
+      assert.deepStrictEqual([changed, (yield* waitItem).observed, (yield* target).reason, world.calls], [["t1"], "達成できない", "見張らない", 0]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.drop) + "：まだ見張りのない、外したアカウントの対象を待つ Action Item にも、確かめずに達成できないと知らせる", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      yield* (yield* AccountService).remove("github-work");
+      yield* seed([waitMerge]);
+      const changed = yield* (yield* WatchService).runOnce();
+      assert.deepStrictEqual([changed, (yield* waitItem).observed, world.calls], [["t1"], "達成できない", 0]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.drop) + "：アカウントを外したのと同じ回に増えた待つ Action Item にも、達成できないと知らせる", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      yield* seed([waitMerge]);
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      yield* seed([waitMerge], "t2");
+      yield* (yield* AccountService).remove("github-work");
+      const changed = yield* watch.runOnce();
+      assert.deepStrictEqual([[...changed].sort(), (yield* waitItemOf("t1")).observed, (yield* waitItemOf("t2")).observed, world.calls], [["t1", "t2"], "達成できない", "達成できない", 1]);
     }).pipe(Effect.provide(layer)));
 });

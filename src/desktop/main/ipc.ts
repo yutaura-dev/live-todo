@@ -85,7 +85,7 @@ export const syncOnce = Effect.gen(function* () {
   const retried = yield* runner.retryPending();
   const outcomes = yield* runner.runOnce();
   // 待つ条件が成り立った Action Item を済ませる（済んで番が来た書き込み・Claude Code も、続けて動かす）
-  const watched = yield* (yield* WatchService).runOnce();
+  const watched = yield* (yield* WatchService).runOnce().pipe(Effect.orElseSucceed(() => []));
   // 取り込みで番が来た「自動でやる」書き込みを、範囲に入るものだけ書き込む
   const written = yield* writes.autoRun().pipe(Effect.orElseSucceed(() => []));
   const agents = yield* AgentService;
