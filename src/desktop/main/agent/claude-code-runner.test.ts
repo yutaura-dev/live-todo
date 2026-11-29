@@ -123,6 +123,19 @@ describe("ClaudeCodeRunner", () => {
       assert.deepStrictEqual([failed._tag, failed.role, failed.reason], ["AiUnreachableError", "Agent", "Authentication"]);
     }));
 
+  it.effect("実際の Claude Code（2.1.332）が API キーを断られたときの行の形でも、Agent の認証が通らないとして失敗する", () =>
+    Effect.gen(function* () {
+      // 通らない API キーで claude -p --output-format stream-json を起動して得た行（session などの値だけ差し替えた）
+      const fake = fakeChild([
+        '{"type":"system","subtype":"init","cwd":"/work/t1","session_id":"new-1","tools":["Read"],"mcp_servers":[],"model":"claude-opus-5-5","permissionMode":"default","apiKeySource":"ANTHROPIC_API_KEY","claude_code_version":"2.1.332"}',
+        '{"type":"assistant","message":{"diagnostics":null,"id":"m1","container":null,"model":"<synthetic>","role":"assistant","stop_details":null,"stop_reason":"stop_sequence","stop_sequence":"","type":"message","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"Invalid API key · Fix external API key"}]},"parent_tool_use_id":null,"session_id":"new-1","uuid":"u1","error":"authentication_failed"}',
+        '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Fix external API key","session_id":"new-1"}',
+      ], 1);
+      const runner = ClaudeCodeRunner.make({ env: {}, workRoot: "/work", newSessionId: () => "n", ensureDir: () => undefined, spawn: () => (setTimeout(fake.run, 0), fake.child) });
+      const failed = yield* Stream.runCollect(runner.run(request)).pipe(Effect.flip);
+      assert.deepStrictEqual([failed._tag, failed.role, failed.reason], ["AiUnreachableError", "Agent", "Authentication"]);
+    }));
+
   it.effect("結果を出さずに終わったら、続ける会話なら続けられない会話、新しい会話ならうまくいかなかったにする", () =>
     Effect.gen(function* () {
       const make = () => {

@@ -37,7 +37,8 @@ export class WriteProvider extends Context.Service<
     execute(subjectUri: string, operation: string, params: unknown, version: string | null): Effect.Effect<WriteOutcome>;
   }
 >()("live-todo/desktop/WriteProvider") {
-  static readonly live = (env: Readonly<Record<string, string | undefined>>) =>
+  /** client はテストで GitHub に問い合わせないための差し替え口（渡さなければ本物の GitHub に問い合わせる） */
+  static readonly live = (env: Readonly<Record<string, string | undefined>>, options: { readonly client?: (token: string) => Layer.Layer<GitHubClient> } = {}) =>
     Layer.effect(
       WriteProvider,
       Effect.gen(function* () {
@@ -55,7 +56,7 @@ export class WriteProvider extends Context.Service<
             if (Option.isNone(run) || run.value.status !== "終わった" || run.value.subjectUri !== subjectUri || run.value.fix === undefined) return null;
             return run.value.fix;
           }).pipe(Effect.provideService(DocumentStore, docs));
-        const client = githubClient;
+        const client = options.client ?? githubClient;
         const Pull = Schema.Struct({ state: Schema.String, merged: Schema.optional(Schema.Boolean), head: Schema.Struct({ sha: Schema.String }), title: Schema.String });
 
         const inspect = (subjectUri: string, operation: string, params: unknown): Effect.Effect<Inspection> =>

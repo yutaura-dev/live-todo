@@ -41,6 +41,8 @@ function layerWith(
     workspace?: WorkspaceScript;
     askToStop?: () => Answer<"やめる" | "続ける"> | Effect.Effect<Answer<"やめる" | "続ける">>;
     onFindMany?: (tasks: TaskStore["Service"]) => Effect.Effect<void, StoreCorrupted>;
+    /** 保存の前に挟む（保存の途中で止めて、ほかの操作とぶつけるため） */
+    onPut?: (kind: string, body: string) => Effect.Effect<void>;
     failWith?: AiUnreachableError;
     /** 追う元の項目（PR）の今の版。null なら確かめても分からない */
     head?: { value: string | null };
@@ -99,7 +101,15 @@ function layerWith(
       return SourceItemStore.of({ ...store, findMany: (ids) => Effect.andThen(opts.onFindMany?.(taskStore) ?? Effect.void, store.findMany(ids)) });
     }),
   );
-  const stores = opts.onFindMany === undefined ? baseStores : Layer.merge(baseStores, hookedItems.pipe(Layer.provide(baseStores)));
+  const hookedDocs = Layer.effect(
+    DocumentStore,
+    Effect.gen(function* () {
+      const store = yield* DocumentStore;
+      return DocumentStore.of({ ...store, put: (kind, id, body) => Effect.andThen(opts.onPut?.(kind, body) ?? Effect.void, store.put(kind, id, body)) });
+    }),
+  );
+  const withItems = opts.onFindMany === undefined ? baseStores : Layer.merge(baseStores, hookedItems.pipe(Layer.provide(baseStores)));
+  const stores = opts.onPut === undefined ? withItems : Layer.merge(withItems, hookedDocs.pipe(Layer.provide(baseStores)));
   const ai = Layer.effect(
     AiServices,
     Effect.map(AiServices, (services) => AiServices.of({ ...services, active: Effect.succeed(!opts.inactive), reportUnreachable: (error) => Effect.sync(() => void unreachable.push(error)) })),
@@ -720,6 +730,38 @@ describe(`${specOf(RunSpec.interrupt)}・${specOf(RunSpec.decide)}（追う PR �
       yield* service.checkSubjects();
       yield* Fiber.joinAll(fibers);
       assert.deepStrictEqual((yield* agentRuns.all()).map((r) => [r.status, r.stopReason]), [["止まった", "決まった形の答えが返らない"]]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(RunSpec.cancel, "待ち行列のときだけ") + "（起動が始めたを保存している最中に取り消しが届いても、始めた作業を取り消したで上書きしない）", () => {
+    const entered = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    let paused = false;
+    const { requests, layer } = layerWith({
+      onPut: (kind, body) =>
+        kind === "agent-run" && !paused && body.includes('"status":"やっている"')
+          ? Effect.gen(function* () {
+              paused = true;
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+            })
+          : Effect.void,
+    });
+    return Effect.gen(function* () {
+      yield* seed();
+      const service = yield* AgentService;
+      const asked = yield* service.ask("t1", "なぜ？");
+      const id = asked.ok ? asked.value.id : "";
+      const draining = yield* Effect.forkChild(drain);
+      yield* Deferred.await(entered);
+      const cancelling = yield* Effect.forkChild(service.cancel(id));
+      for (let i = 0; i < 50; i++) yield* Effect.yieldNow;
+      // 起動が鍵を持っているあいだは、取り消しは待ち行列の写しで当てずに待つ
+      assert.isUndefined(cancelling.pollUnsafe());
+      yield* Deferred.succeed(release, undefined);
+      assert.deepStrictEqual(yield* Fiber.join(cancelling), { ok: false, reason: "待ち行列のときだけ" });
+      yield* Fiber.join(draining);
+      assert.deepStrictEqual([(yield* service.runsOf("t1"))[0]?.status, requests.length], ["終わった", 1]);
     }).pipe(Effect.provide(layer));
   });
 
