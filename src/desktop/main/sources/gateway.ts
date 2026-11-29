@@ -4,8 +4,8 @@ import { GmailClientLive, Gws } from "../../../sources/gmail/gmail-client-live.j
 import { fetchGmail } from "./gmail.js";
 import { FetchHttpClient } from "effect/http";
 import { Redacted } from "effect";
-import { SlackClient } from "../../../sources/slack/slack-client.js";
-import { SlackClientLive } from "../../../sources/slack/slack-client-live.js";
+import { SlackClient, type SlackClientError } from "../../../sources/slack/slack-client.js";
+import { SLACK_SESSION_ERRORS, SlackClientLive } from "../../../sources/slack/slack-client-live.js";
 import { fetchSlackSaved } from "./slack.js";
 import type { Account } from "../../../domain/account/account.js";
 import type { GitHubRateLimitedError, GitHubRequestError, GitHubResponseError } from "../../../sources/github/github-adapter.js";
@@ -32,11 +32,20 @@ export const GmailScope = Schema.Struct({ kind: Schema.Literal("gmail"), email: 
 export const SlackScope = Schema.Struct({ kind: Schema.Literal("slack"), workspace: Schema.String, userAgent: Schema.String, secret: Schema.String, cookieSecret: Schema.String });
 export type SlackScope = typeof SlackScope.Type;
 
-const slackLayer = (env: Readonly<Record<string, string | undefined>>, scope: SlackScope) => {
+/** セッションを送る口。セッションか User-Agent が欠けていれば作らない（違う User-Agent で送ると全端末のログアウトを招くことがあるので、空のまま送らない。ADR-0010） */
+export const slackLayer = (env: Readonly<Record<string, string | undefined>>, scope: SlackScope) => {
   const token = env[scope.secret];
   const cookie = env[scope.cookieSecret];
-  if (token === undefined || token.trim() === "" || cookie === undefined || cookie.trim() === "") return null;
+  if (token === undefined || token.trim() === "" || cookie === undefined || cookie.trim() === "" || scope.userAgent.trim() === "") return null;
   return SlackClientLive({ workspace: scope.workspace, token: Redacted.make(token), cookie: Redacted.make(cookie), userAgent: scope.userAgent }).pipe(Layer.provide(FetchHttpClient.layer));
+};
+
+export const toSlackFetchError = (error: SlackClientError) => {
+  if (error._tag === "SlackRateLimitedError") return new SourceFetchError({ reason: "回数の上限" });
+  if (error.error !== undefined && SLACK_SESSION_ERRORS.has(error.error)) return new SourceFetchError({ reason: "トークンが通らない" });
+  if (error.kind === "接続") return new SourceFetchError({ reason: "ネットワーク" });
+  if (error.kind === "応答の形") return new SourceFetchError({ reason: "想定外の応答" });
+  return new SourceFetchError({ reason: "Source のエラー" });
 };
 
 const gwsLayer = Gws.layer.pipe(Layer.provide(NodeServices.layer));
@@ -85,11 +94,7 @@ export class SourceGateway extends Context.Service<
               if (layer === null) return yield* new SourceFetchError({ reason: "トークンが通らない" });
               return yield* fetchSlackSaved(account.origin, slack.value.workspace, cursor).pipe(
                 Effect.provide(layer),
-                Effect.catchTags({
-                  SlackRateLimitedError: () => Effect.fail(new SourceFetchError({ reason: "回数の上限" })),
-                  SlackRequestError: (error) =>
-                    Effect.fail(new SourceFetchError({ reason: error.error === "invalid_auth" || error.error === "not_authed" || error.error === "token_revoked" ? "トークンが通らない" : "Source のエラー" })),
-                }),
+                Effect.mapError(toSlackFetchError),
               );
             }
             const gmail = Schema.decodeUnknownOption(GmailScope)(account.scope);

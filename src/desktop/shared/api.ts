@@ -179,7 +179,7 @@ export const AccountView = Schema.Struct({
   origin: Schema.String,
   status: Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]),
   problem: Schema.NullOr(Schema.String),
-  secret: Schema.NullOr(Schema.String),
+  secrets: Schema.Array(Schema.String),
 });
 export type AccountView = typeof AccountView.Type;
 

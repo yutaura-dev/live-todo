@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Duration, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
+import * as AccountSpec from "../../../../specs/account.spec.ts";
 import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import { route, startRouting } from "../../../domain/routing/routing.js";
 import { complete, create } from "../../../domain/task/task.js";
@@ -47,10 +48,10 @@ function layerWith(
   viewer: Option.Option<{ login: string; teams: string[] }> | Viewer = Option.some({ login: "me", teams: [] }),
   scripts?: AiScripts,
   gmailEmail: Option.Option<string> | (() => Option.Option<string>) = Option.some("me@example.com"),
-  slackUser: Option.Option<{ userId: string; team: string }> = Option.some({ userId: "U0", team: "acme" }),
+  slackUser: Option.Option<{ userId: string; team: string }> | (() => Option.Option<{ userId: string; team: string }>) = Option.some({ userId: "U0", team: "acme" }),
 ) {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.succeed(slackUser), fetch: () => fetch() }));
+  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: () => fetch() }));
   const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest(scripts.decisions).layer, generationTest(scripts.generation).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway).pipe(Layer.provideMerge(stores));
@@ -74,11 +75,11 @@ describe("アカウントを足してつなぐ", () => {
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
       const reply = yield* (yield* AccountService).addSlack({ key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" });
-      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secret: reply.value.secret } : reply, {
+      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secrets: reply.value.secrets } : reply, {
         id: "slack-acme",
         origin: "slack://acme.slack.com",
         status: "つないでいる",
-        secret: "LIVE_TODO_SECRET_SLACK_ACME_TOKEN",
+        secrets: ["LIVE_TODO_SECRET_SLACK_ACME_TOKEN", "LIVE_TODO_SECRET_SLACK_ACME_COOKIE"],
       });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 
@@ -119,7 +120,7 @@ describe("アカウントを足してつなぐ", () => {
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, Option.none()))));
 });
 
-describe("アカウントを足してつなぐ", () => {
+describe(specOf(AccountSpec.connect) + "（アカウントを足してつなぐ）", () => {
   it.effect("GitHub でも、ほかのアカウントが使っている名前では足さず、前のアカウントを上書きしない", () =>
     Effect.gen(function* () {
       loggedInAs.login = "a";
@@ -134,11 +135,11 @@ describe("アカウントを足してつなぐ", () => {
   it.effect("トークンの持ち主で origin を決め、つないでいるにする", () =>
     Effect.gen(function* () {
       const reply = yield* start;
-      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secret: reply.value.secret } : reply, {
+      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secrets: reply.value.secrets } : reply, {
         id: "github-work",
         origin: "github://me@github.com",
         status: "つないでいる",
-        secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN",
+        secrets: ["LIVE_TODO_SECRET_GITHUB_WORK_TOKEN"],
       });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 
@@ -157,7 +158,9 @@ describe("アカウントを足してつなぐ", () => {
       yield* start;
       assert.deepStrictEqual(yield* (yield* AccountService).addGitHub({ key: "work2", label: "x" }), { ok: false, reason: "同じ GitHub のアカウントを、もう足しています" });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
 
+describe(specOf(AccountSpec.restore), () => {
   it.effect("外したアカウントと同じ GitHub を足し直すと、前の ID のまま戻す", () =>
     Effect.gen(function* () {
       yield* start;
@@ -165,6 +168,50 @@ describe("アカウントを足してつなぐ", () => {
       const again = yield* (yield* AccountService).addGitHub({ key: "other", label: "戻した" });
       assert.deepStrictEqual(again.ok ? [again.value.id, again.value.status] : again, ["github-work", "つないでいる"]);
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
+
+const slackAccount = { key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" };
+
+describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Slack のセッション。ADR-0010）", () => {
+  it.effect("User-Agent が空なら断り、セッションを Slack に送らない（違う User-Agent は全端末のログアウトを招くので fail closed）", () => {
+    let sent = 0;
+    return Effect.gen(function* () {
+      const reply = yield* (yield* AccountService).addSlack({ ...slackAccount, userAgent: "  " });
+      assert.deepStrictEqual([reply.ok, sent, Option.isNone(yield* accounts.find("slack-acme"))], [false, 0, true]);
+    }).pipe(
+      Effect.provide(
+        layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, () => {
+          sent++;
+          return Option.some({ userId: "U0", team: "acme" });
+        }),
+      ),
+    );
+  });
+
+  it.effect("Slack でも、ほかのアカウントが使っている名前では足さず、前のアカウントを上書きしない", () =>
+    Effect.gen(function* () {
+      const service = yield* AccountService;
+      yield* service.addSlack(slackAccount);
+      const reply = yield* service.addSlack({ ...slackAccount, workspace: "other.slack.com" });
+      const kept = Option.map(yield* accounts.find("slack-acme"), (a) => a.origin);
+      assert.deepStrictEqual([reply, kept], [{ ok: false, reason: "その名前は、ほかのアカウントが使っています" }, Option.some("slack://acme.slack.com")]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
+
+describe(specOf(AccountSpec.reject) + "（Slack のセッション）", () => {
+  it.effect("Slack のセッションが通らなくなったら、セッションが切れたとしてつなぎ直しが要るにし、トークンと Cookie の両方の名前を見せる", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const service = yield* AccountService;
+      yield* service.addSlack(slackAccount);
+      yield* (yield* SyncRunner).runOnce();
+      const view = (yield* service.list()).find((account) => account.id === "slack-acme");
+      assert.deepStrictEqual(view === undefined ? null : { status: view.status, problem: view.problem, secrets: view.secrets }, {
+        status: "つなぎ直しが要る",
+        problem: "セッションが切れた",
+        secrets: ["LIVE_TODO_SECRET_SLACK_ACME_TOKEN", "LIVE_TODO_SECRET_SLACK_ACME_COOKIE"],
+      });
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))))));
 });
 
 describe("SyncRunner（時刻が来たアカウントを取り込み、届いた事実を振り分ける）", () => {

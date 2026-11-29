@@ -296,7 +296,7 @@ const inboxWith: InboxView = {
     { id: "p2", status: "見送った", kind: "既存の Task に足す", title: "CI を直す", brief: "x", targetTaskId: "t1", targetTitle: "請求書を送る", facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
   ],
   undecided: [{ ...fact, id: "s2", title: "週次の連絡" }],
-  accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN" }],
+  accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: ["LIVE_TODO_SECRET_GITHUB_WORK_TOKEN"] }],
   writes: [],
   autonomy: [],
 };
@@ -362,8 +362,17 @@ describe("アカウント", () => {
     fireEvent.change(screen.getByLabelText("セッションを取ったブラウザの User-Agent"), { target: { value: "Mozilla/5.0" } });
     assert.isNotNull(screen.getByText(/LIVE_TODO_SECRET_SLACK_ACME_TOKEN/));
     assert.isNotNull(screen.getByText(/LIVE_TODO_SECRET_SLACK_ACME_COOKIE/));
+    assert.isNotNull(screen.getByText(/会社のワークスペースなら、管理者に確かめてから使ってください/));
     fireEvent.click(screen.getByRole("button", { name: "足してつなぐ" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddSlackAccount", key: "acme", label: "acme", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" }]));
+  });
+
+  it("Slack のセッションが切れたら、.env.local のトークンと Cookie の両方の名前を確かめるよう案内する", async () => {
+    const expired = { id: "slack-acme", label: "会社の Slack", origin: "slack://acme.slack.com", status: "つなぎ直しが要る", problem: "セッションが切れた", secrets: ["LIVE_TODO_SECRET_SLACK_ACME_TOKEN", "LIVE_TODO_SECRET_SLACK_ACME_COOKIE"] } as const;
+    const { api } = fakeApi(cards, undefined, {}, { ...emptyInbox, accounts: [expired] });
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    assert.isNotNull(await screen.findByText(/セッションが切れた。\.env\.local の LIVE_TODO_SECRET_SLACK_ACME_TOKEN と LIVE_TODO_SECRET_SLACK_ACME_COOKIE を確かめてください/));
   });
 });
 describe("計画", () => {
