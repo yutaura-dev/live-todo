@@ -1,6 +1,7 @@
 import type { DecisionAnswers } from "../../llm/decision/decisions.js";
 import { optionAspectAnswer, optionAspectsQuestion, interpretOptionAspects, interpretRecommendation, recommendationQuestion } from "../../llm/decision/questions/decision-point.js";
 import { interpretEffort, itemEffortQuestion } from "../../llm/decision/questions/plan.js";
+import { priorityLevelByRule } from "../../llm/priority-by-rule.js";
 import { blockingNowQuestion, interpretBlockingNow, interpretPriorityLevel, priorityLevelQuestion } from "../../llm/decision/questions/priority.js";
 import { arrivalImpactQuestion, blocksOthersBand, blocksOthersQuestion, detachNeedsReplanQuestion, interpretArrivalImpact, interpretDetach } from "../../llm/decision/questions/task.js";
 import type { Aspect } from "../../llm/shared/vocabulary.js";
@@ -101,6 +102,18 @@ export function otherBenchmarks(): ReadonlyArray<AnyBenchmark> {
         outcomeOf: priorityLevelOutcome,
         cases: priorityLevelCases,
       }),
+    ),
+    ...(["earliest", "latest"] as const).map((point) =>
+      eraseBenchmark(
+        defineBenchmark({
+          name: `${priorityLevelQuestion.purpose}.rule-${point}`,
+          question: priorityLevelQuestion,
+          labels: { decisive: ["今すぐ", "今日中", "3 日以内", "10 日以内", "30 日以内", "それより先でよい"], deferred: "ラベル未定" },
+          outcomeOf: priorityLevelOutcome,
+          cases: priorityLevelCases,
+          decide: (input) => priorityLevelByRule(input, point),
+        }),
+      ),
     ),
     eraseBenchmark(
       defineBenchmark({
