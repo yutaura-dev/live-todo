@@ -4,7 +4,7 @@ import { DateTime, Deferred, Effect, Fiber, Layer, Option, Stream } from "effect
 import { TestClock } from "effect/testing";
 import * as RunSpec from "../../../../specs/agent-run.spec.ts";
 import * as ItemSpec from "../../../../specs/action-item.spec.ts";
-import { type Definition, fromDrafts, turnOf } from "../../../domain/plan/plan.js";
+import { type Definition, fromDrafts, itemsOf, turnOf } from "../../../domain/plan/plan.js";
 import { complete, create, receive, revisePlan } from "../../../domain/task/task.js";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
@@ -38,6 +38,7 @@ function layerWith(
     FixWorkspace.of({
       prepare: (taskId, pullUrl, runId) => Effect.suspend(() => (prepared.push({ taskId, pullUrl, runId }), opts.workspace?.prepare?.() ?? Effect.succeed(PREPARED))),
       commit: () => opts.workspace?.commit?.() ?? Effect.succeed({ commitSha: "c1", diff: "diff --git a/src/a.ts b/src/a.ts", files: ["src/a.ts"] }),
+      push: () => Effect.void,
     }),
   );
   const requests: AgentRunRequest[] = [];
@@ -419,6 +420,36 @@ describe("PR を直すよう頼む（作業場所を用意し、sandbox の中�
       assert.deepStrictEqual(prepared, [{ taskId: "t1", pullUrl: "https://github.com/acme/app/pull/42", runId: run.id }]);
       assert.deepStrictEqual([requests[0]?.workspace, requests[0]?.sessionId, requests[0]?.tools], [PREPARED.cwd, null, "直す"]);
       assert.deepStrictEqual([run.status, run.subjectFingerprint, run.fix?.commitSha, run.fix?.files], ["終わった", "head1", "c1", ["src/a.ts"]]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("直し終わったら、直した内容を push する書き込みの Action Item を計画に足す（push は承認してから）", () => {
+    const { layer } = layerWith({ events: () => Stream.fromIterable(fixed) });
+    return Effect.gen(function* () {
+      yield* seedWithPr;
+      yield* (yield* AgentService).fixPullRequest("t1", "s1", "型エラーを直す");
+      yield* drain;
+      const run = (yield* agentRuns.all())[0]!;
+      const push = itemsOf((yield* taskOf).plan!).find((item) => item.definition.how.type === "write")!;
+      assert.deepStrictEqual(push.definition.how, { type: "write", subjectUri: PR, operation: "github.push", paramsJson: JSON.stringify({ runId: run.id }), trigger: "on_request" });
+      assert.strictEqual(push.status, "まだ");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("計画が前から順の並びでも、直し終わったら push の Action Item にすぐ番が来る（あとの merge などを待たない）", () => {
+    const { layer } = layerWith({ events: () => Stream.fromIterable(fixed) });
+    return Effect.gen(function* () {
+      yield* seedWithPr;
+      const merge: Definition = { title: "merge する", effort: "easy", due: null, completes: true, how: { type: "write", subjectUri: PR, operation: "github.merge", paramsJson: JSON.stringify({ method: "squash" }), trigger: "on_request" } };
+      let n = 0;
+      const seeded = yield* taskOf;
+      yield* (yield* TaskStore).save(yield* revisePlan(seeded, { kind: "agent" }, fromDrafts({ type: "serial", items: [human("PR のレビューに返す"), merge] }, () => `p${++n}`).plan));
+      yield* (yield* AgentService).fixPullRequest("t1", "s1", "型エラーを直す");
+      yield* drain;
+      const plan = (yield* taskOf).plan!;
+      const push = itemsOf(plan).find((item) => item.definition.how.type === "write" && item.definition.how.operation === "github.push")!;
+      assert.strictEqual(turnOf(plan, push.id), "番が来ている");
+      assert.deepStrictEqual(itemsOf(plan).map((item) => item.definition.title), ["直した内容を PR に push する", "PR のレビューに返す", "merge する"]);
     }).pipe(Effect.provide(layer));
   });
 

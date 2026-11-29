@@ -62,9 +62,14 @@ export const fixArgs = (
     "none",
     "--tools",
     FIX_TOOLS,
-    // dontAsk と --restricted では、前もって許していない道具は断られる（Edit・Write が使えず、何も直せずに終わる）
+    // dontAsk と --restricted では、前もって許していない道具は断られる（Edit・Write が使えず、何も直せずに終わる）。
+    // sandbox の denyRead・allowWrite は Bash にしか効かず Read・Edit・Write を縛らないので、ファイルの道具は作業場所の中に限る（先頭の // が絶対パス）。
+    // Grep・Glob は Read のルールに従うので、別に書かない
     "--allowedTools",
-    FIX_TOOLS,
+    `Read(/${where.workspace}/**)`,
+    `Edit(/${where.workspace}/**)`,
+    `Write(/${where.workspace}/**)`,
+    "Bash",
     "--settings",
     JSON.stringify({ sandbox }),
     "--disallowedTools",

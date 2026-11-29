@@ -20,6 +20,7 @@ export function Approvals(props: { writes: ReadonlyArray<WriteView>; onCommand: 
                 <figcaption>書き込む中身</figcaption>
                 <div className="ui-outgoing-body">
                   <p>{write.summary}</p>
+                  {write.detail !== null && <pre className="ui-outgoing-detail">{write.detail}</pre>}
                 </div>
               </figure>
               <div className="ui-decide-actions">

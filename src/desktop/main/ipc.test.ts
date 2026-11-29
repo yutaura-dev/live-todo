@@ -1,3 +1,4 @@
+import { FixWorkspace } from "./agent/fix-workspace.js";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { StoreDatabase } from "../../store/database.js";
@@ -15,7 +16,7 @@ import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { sequentialIds, TaskService } from "./task-service.js";
 
-const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
+const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
 
 describe("IPC（renderer から届いたものを、形を確かめてから TaskService に渡す）", () => {
   it.effect("形の正しい操作は、そのまま当てる", () =>
@@ -88,7 +89,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const reply = yield* handleInbox({ _tag: "ApproveWrite", id: "w1" }).pipe(
         Effect.provideService(
           WriteService,
-          WriteService.of({ ...writes, approve: () => Effect.succeed({ ok: true, value: { id: "w1", taskId: "t1", taskTitle: "x", summary: "merge する", stage: "書き込んだ", failure: null, nextStep: null } } as const) }),
+          WriteService.of({ ...writes, approve: () => Effect.succeed({ ok: true, value: { id: "w1", taskId: "t1", taskTitle: "x", summary: "merge する", detail: null, stage: "書き込んだ", failure: null, nextStep: null } } as const) }),
         ),
         Effect.provideService(AgentService, AgentService.of({ ...agents, settleFinished: (taskId) => Effect.sync(() => void settled.push(taskId)) })),
       );

@@ -44,7 +44,7 @@ export const AgentRun = Schema.Struct({
   subjectUri: Schema.optional(Schema.NullOr(Schema.String)),
   /** 直した結果（手元の commit）。承認されたら、この commit を push する（直し始めたときの head から動いていなければ） */
   fix: Schema.optional(
-    Schema.Struct({ repository: Schema.String, headRef: Schema.String, headSha: Schema.String, commitSha: Schema.String, diff: Schema.String, files: Schema.Array(Schema.String) }),
+    Schema.Struct({ cwd: Schema.String, repository: Schema.String, headRef: Schema.String, headSha: Schema.String, commitSha: Schema.String, diff: Schema.String, files: Schema.Array(Schema.String) }),
   ),
 });
 export type AgentRun = typeof AgentRun.Type;

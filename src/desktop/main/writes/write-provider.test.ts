@@ -1,7 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Option } from "effect";
+import { Effect, Layer, Option } from "effect";
+import type { AgentRun } from "../../../domain/agent/agent-run.js";
+import { StoreDatabase } from "../../../store/database.js";
+import { DocumentStore } from "../../../store/document-store.js";
+import { agentRuns } from "../agent/agent-runs.js";
+import { FixWorkspace } from "../agent/fix-workspace.js";
+import { accounts } from "../sources/account-service.js";
 import { GitHubRateLimitedError, GitHubRequestError } from "../../../sources/github/github-adapter.js";
-import { mergeOutcomeOf, paramsOf, type WriteOutcome } from "./write-provider.js";
+import { mergeOutcomeOf, paramsOf, WriteProvider, type WriteOutcome } from "./write-provider.js";
 
 const kindOf = (outcome: WriteOutcome) => (outcome.ok ? null : outcome.kind);
 
@@ -36,4 +42,80 @@ describe("操作ごとの中身の読み方", () => {
   it("知らない操作の中身は読めない", () => {
     assert.isTrue(Option.isNone(paramsOf("rm.rf", {})));
   });
+});
+
+const PR = "github://me@github.com/acme/app/pull/42";
+const FIX = { cwd: "/w/task-t1/fix-r1", repository: "acme/app", headRef: "fix-login", headSha: "head1", commitSha: "c1", diff: "diff --git a/src/a.ts b/src/a.ts", files: ["src/a.ts"] };
+const doneRun = (overrides: Partial<AgentRun> = {}): AgentRun => ({
+  id: "r1",
+  taskId: "t1",
+  status: "終わった",
+  kind: "PR を直す",
+  tools: "直す",
+  request: "型エラーを直す",
+  actionItemId: null,
+  sessionId: "s",
+  trigger: "ユーザーが頼んだ",
+  subjectFingerprint: "head1",
+  notified: false,
+  result: "直した",
+  stopReason: null,
+  progress: [],
+  createdAt: "2026-11-28T00:00:00.000Z",
+  finishedAt: "2026-11-28T00:01:00.000Z",
+  subjectUri: PR,
+  fix: FIX,
+  ...overrides,
+});
+
+const pushWith = (run: AgentRun, version: string | null) => {
+  const pushed: Array<{ commitSha: string; token: string }> = [];
+  const workspace = Layer.succeed(
+    FixWorkspace,
+    FixWorkspace.of({
+      prepare: () => Effect.die("呼ばない"),
+      commit: () => Effect.die("呼ばない"),
+      push: (fix, token) => Effect.sync(() => void pushed.push({ commitSha: fix.commitSha, token })),
+    }),
+  );
+  const docs = DocumentStore.layer.pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+  const layer = WriteProvider.live({ LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "tok" }).pipe(Layer.provideMerge(Layer.mergeAll(docs, workspace)));
+  return Effect.gen(function* () {
+    yield* accounts.save({ id: "github-work", status: "つないでいる", origin: "github://me@github.com", label: "会社", scope: { kind: "github", secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN", login: "me", teams: [] }, problem: null });
+    yield* agentRuns.save(run);
+    const outcome = yield* (yield* WriteProvider).execute(PR, "github.push", { runId: run.id }, version);
+    return { outcome, pushed };
+  }).pipe(Effect.provide(layer));
+};
+
+describe("直した内容の push を書き込む前の確かめ（承認したあとでも、条件が外れていれば push しない）", () => {
+  it.effect("終わった作業・頼んだ PR を直したもの・直した結果がある・承認した版が直し始めたときの head と同じなら、承認した commit を 1 回だけ push する", () =>
+    Effect.gen(function* () {
+      const { outcome, pushed } = yield* pushWith(doneRun(), "head1");
+      assert.deepStrictEqual([outcome, pushed], [{ ok: true }, [{ commitSha: "c1", token: "tok" }]]);
+    }));
+
+  it.effect("終わっていない作業の結果は push しない", () =>
+    Effect.gen(function* () {
+      const { outcome, pushed } = yield* pushWith(doneRun({ status: "やっている" }), "head1");
+      assert.deepStrictEqual([outcome.ok, pushed], [false, []]);
+    }));
+
+  it.effect("ほかの PR を直した作業の結果は push しない", () =>
+    Effect.gen(function* () {
+      const { outcome, pushed } = yield* pushWith(doneRun({ subjectUri: "github://me@github.com/acme/other/pull/1" }), "head1");
+      assert.deepStrictEqual([outcome.ok, pushed], [false, []]);
+    }));
+
+  it.effect("直した結果のない作業は push しない", () =>
+    Effect.gen(function* () {
+      const { outcome, pushed } = yield* pushWith(doneRun({ fix: undefined }), "head1");
+      assert.deepStrictEqual([outcome.ok, pushed], [false, []]);
+    }));
+
+  it.effect("承認した版が、直し始めたときの head と違えば push しない（ほかの人の commit を上書きしない）", () =>
+    Effect.gen(function* () {
+      const { outcome, pushed } = yield* pushWith(doneRun(), "head2");
+      assert.deepStrictEqual([outcome.ok, pushed], [false, []]);
+    }));
 });

@@ -8,6 +8,7 @@ describe("直す作業の作業場所", () => {
 
   it(".gitattributes を変えた commit は断る（属性で、バイナリをテキストに見せかけられないように）", () => {
     assert.strictEqual(refusalOf([{ path: "sub/.gitattributes", binary: false, verified: true }]), ".gitattributes を変えたので、push する候補にしない");
+    assert.strictEqual(refusalOf([{ path: "sub/.GitAttributes", binary: false, verified: true }]), ".gitattributes を変えたので、push する候補にしない");
   });
 
   it("中身を確かめられない項目（入れ子のリポジトリ・読めないファイル）があれば断る（fail closed）", () => {

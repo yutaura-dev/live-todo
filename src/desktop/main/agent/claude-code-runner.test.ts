@@ -186,7 +186,15 @@ describe("直す作業の Claude Code の起動のしかた（ADR-0012）", () =
   });
 
   it("直す道具を前もって許しておく（dontAsk と --restricted では、許していない道具は断られ、ファイルを直せないため）", () => {
-    assert.strictEqual(args[args.indexOf("--allowedTools") + 1], "Read,Edit,Write,Grep,Glob,Bash");
+    const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--settings"));
+    assert.deepStrictEqual(allowed, [`Read(/${WORKSPACE}/**)`, `Edit(/${WORKSPACE}/**)`, `Write(/${WORKSPACE}/**)`, "Bash"]);
+  });
+
+  it("ファイルの道具は作業場所の中だけに許す（sandbox の読める場所の制限は Bash にしか効かず、Read・Edit・Write でホームの秘密を読めてしまうため）", () => {
+    const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--settings"));
+    assert.isTrue(allowed.every((rule) => rule === "Bash" || rule.endsWith(`(//data/agent-work/task-t1/fix/**)`)), allowed.join(" "));
+    assert.notIncludeMembers(allowed, ["Read", "Edit", "Write", "Grep", "Glob"]);
+    assert.isFalse(allowed.some((rule) => rule.includes(",")), allowed.join(" "));
   });
 
   it("Bash を sandbox に閉じ込め、起動できなければ止め、sandbox の外では動かさない", () => {

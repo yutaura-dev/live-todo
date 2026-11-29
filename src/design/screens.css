@@ -1514,6 +1514,16 @@ details.ui-section > summary.ui-section-title {
   box-shadow: inset 3px 0 0 var(--c-rule-strong);
 }
 
+.ui-outgoing-detail {
+  margin: 0;
+  max-height: 24rem;
+  overflow: auto;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  white-space: pre;
+}
+
 .ui-unsure {
   display: grid;
   gap: var(--sp-2);

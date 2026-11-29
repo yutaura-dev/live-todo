@@ -18,6 +18,7 @@ import type { AutonomyView, Reply, WriteView } from "../../shared/api.js";
 import { Planner } from "../plan/planner.js";
 import { TaskIds } from "../task-service.js";
 import { paramsOf, WRITE_OPERATIONS, WriteProvider, type WriteOutcome } from "./write-provider.js";
+import { PUSH_OPERATION } from "./push-fix.js";
 import { allowed, AutonomyPolicy, clearOperationLimit, type Level, limitOf, setOperationLimit } from "../../../domain/autonomy/autonomy-policy.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { AGENT_OPERATIONS } from "../agent/agent-operations.js";
@@ -28,7 +29,7 @@ export const writes = documentsOf("write", Write);
 // PC に 1 つなので、決まった ID で 1 件だけ持つ
 const policies = documentsOf("autonomy-policy", Schema.Struct({ id: Schema.String, policy: AutonomyPolicy }));
 export const currentPolicy = Effect.map(policies.find("current"), (found): AutonomyPolicy => (Option.isSome(found) ? found.value.policy : { limits: [] }));
-const OPERATIONS = [...WRITE_OPERATIONS, ...AGENT_OPERATIONS];
+const OPERATIONS = [...WRITE_OPERATIONS, PUSH_OPERATION, ...AGENT_OPERATIONS];
 
 export type ShownEffect = { readonly id: string; readonly checked: boolean; readonly target: string; readonly operation: string };
 /** チェックリストに出すもの（まだ頼んでいない・書き込めなかったもの） */
@@ -102,6 +103,7 @@ export class WriteService extends Context.Service<
             taskId: write.requestedBy.taskId,
             taskTitle: Option.isSome(task) ? task.value.title : "",
             summary: write.summary,
+            detail: write.detail ?? null,
             stage: write.stage,
             failure: write.failure?.message || write.failure?.kind || null,
             nextStep: nextStepOf(write),
@@ -134,6 +136,7 @@ export class WriteService extends Context.Service<
                   params,
                   version: inspection.version,
                   summary: inspection.summary,
+                  detail: inspection.detail ?? null,
                   requestedBy: { type: "actionItem", taskId, actionItemId: itemId },
                 },
                 user,
@@ -243,6 +246,7 @@ export class WriteService extends Context.Service<
                   params: effect.params,
                   version: inspection.version,
                   summary: inspection.summary,
+                  detail: inspection.detail ?? null,
                   requestedBy: { type: "completionEffect", taskId, effectId: effect.id },
                 },
                 app,
@@ -394,6 +398,7 @@ export class WriteService extends Context.Service<
                       params,
                       version: inspection.version,
                       summary: inspection.summary,
+                  detail: inspection.detail ?? null,
                       requestedBy: { type: "actionItem", taskId: task.id, actionItemId: item.id },
                     },
                     app,

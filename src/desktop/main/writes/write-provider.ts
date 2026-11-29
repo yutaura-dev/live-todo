@@ -2,9 +2,12 @@ import { Context, Effect, Layer, Option, Schema } from "effect";
 import { GitHubClient, type GitHubClientError } from "../../../sources/github/github-adapter.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { githubClient, locatePullRequest } from "../sources/pull-request.js";
+import { agentRuns } from "../agent/agent-runs.js";
+import { FixWorkspace } from "../agent/fix-workspace.js";
+import { inspectPush, PUSH_OPERATION } from "./push-fix.js";
 
 /** 書き込む前に確かめた、今の姿（版・書き込める状態・見せる説明） */
-export type Inspection = { ready: "書き込める" | "書き込めない"; version: string | null; summary: string; reason: string | null };
+export type Inspection = { ready: "書き込める" | "書き込めない"; version: string | null; summary: string; reason: string | null; detail?: string | null };
 /** 書けたか分からない: 書き込み先に届いたかもしれないが、応答を受け取れなかった・読めなかった（断られたとは分からないので、やり直さずに外を確かめる。write.spec） */
 export type WriteOutcome = { ok: true } | { ok: false; kind: "権限が足りない" | "書き込み先のエラー" | "書けたか分からない"; message: string };
 
@@ -39,12 +42,30 @@ export class WriteProvider extends Context.Service<
       WriteProvider,
       Effect.gen(function* () {
         const docs = yield* DocumentStore;
+        const workspace = yield* FixWorkspace;
         const locate = locatePullRequest(env, docs);
+        const RunRef = Schema.Struct({ runId: Schema.String });
+        /** push する直した結果。頼んだ PR を直した、終わった作業のものだけ（ほかの PR を直した結果を push させない） */
+        const fixOf = (subjectUri: string, params: unknown) =>
+          Effect.gen(function* () {
+            const ref = yield* Schema.decodeUnknownEffect(RunRef)(params).pipe(Effect.option);
+            if (Option.isNone(ref)) return null;
+            const run = yield* agentRuns.find(ref.value.runId).pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isNone(run) || run.value.status !== "終わった" || run.value.subjectUri !== subjectUri || run.value.fix === undefined) return null;
+            return run.value.fix;
+          }).pipe(Effect.provideService(DocumentStore, docs));
         const client = githubClient;
         const Pull = Schema.Struct({ state: Schema.String, merged: Schema.optional(Schema.Boolean), head: Schema.Struct({ sha: Schema.String }), title: Schema.String });
 
         const inspect = (subjectUri: string, operation: string, params: unknown): Effect.Effect<Inspection> =>
           Effect.gen(function* () {
+            if (operation === PUSH_OPERATION.name) {
+              const fix = yield* fixOf(subjectUri, params);
+              const target = yield* locate(subjectUri);
+              if (fix === null) return { ready: "書き込めない", version: null, summary: "push する", reason: "push する直した結果が見つかりません" } as Inspection;
+              if (target === null) return { ready: "書き込めない", version: null, summary: "push する", reason: "この PR のアカウントがつながっていません" } as Inspection;
+              return yield* inspectPush(fix, target.apiUrl).pipe(Effect.provide(client(target.token)));
+            }
             if (operation !== "github.merge") return { ready: "書き込めない", version: null, summary: operation, reason: "この操作には、まだ対応していません" } as Inspection;
             const target = yield* locate(subjectUri);
             if (target === null) return { ready: "書き込めない", version: null, summary: "merge する", reason: "この PR のアカウントがつながっていません" } as Inspection;
@@ -68,6 +89,15 @@ export class WriteProvider extends Context.Service<
         const execute = (subjectUri: string, operation: string, params: unknown, version: string | null): Effect.Effect<WriteOutcome> =>
           Effect.gen(function* () {
             const target = yield* locate(subjectUri);
+            if (operation === PUSH_OPERATION.name) {
+              const fix = yield* fixOf(subjectUri, params);
+              // 承認したときの版（PR の head）が、直し始めたときの head と同じときだけ push する
+              if (fix === null || target === null || version !== fix.headSha) return { ok: false, kind: "書き込み先のエラー", message: "push する直した結果が見つかりません" } as WriteOutcome;
+              return yield* workspace.push(fix, target.token).pipe(
+                Effect.as({ ok: true } as WriteOutcome),
+                Effect.catch((error) => Effect.succeed({ ok: false, kind: "書き込み先のエラー", message: error.message } as WriteOutcome)),
+              );
+            }
             if (operation !== "github.merge" || target === null || version === null) return { ok: false, kind: "書き込み先のエラー", message: "書き込み先が見つかりません" } as WriteOutcome;
             const decoded = decodeMergeParams(params);
             if (Option.isNone(decoded)) return { ok: false, kind: "書き込み先のエラー", message: "書き込む中身を読めません" } as WriteOutcome;
