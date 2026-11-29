@@ -1,5 +1,6 @@
-import { Effect, type Layer } from "effect";
+import { Effect, Layer } from "effect";
 import { Decisions } from "../llm/decision/decisions.js";
+import type { Generation } from "../llm/generation/generation.js";
 import type { QuestionInput, TextDecision } from "../llm/decision/question.js";
 import type { BenchCase, Benchmark, CaseKind, Difficulty, Outcome, Split } from "./dataset.js";
 
@@ -29,6 +30,8 @@ export type RunOptions = {
   readonly concurrency?: number;
   /** 試行ごとの Decisions。試行の番号を渡す理由: キャッシュを試行ごとに分け、答えの揺れを測るため */
   readonly decisionsFor: (trial: number) => Layer.Layer<Decisions>;
+  /** 決め方（decide）が Generation を使うベンチマークのときだけ要る */
+  readonly generationFor?: (trial: number) => Layer.Layer<Generation>;
 };
 
 export const selectCases = <C extends { readonly split: Split; readonly difficulty: Difficulty }>(cases: ReadonlyArray<C>, filter: { readonly split?: Split; readonly difficulty?: Difficulty }) =>
@@ -48,6 +51,17 @@ const runCase = Effect.fnUntraced(function* <S extends QuestionInput, D extends 
   const results: TrialResult[] = [];
   const base = { config: options.config, case: c.id, assertion: "outcome" as const, split: c.split, kind: c.kind, difficulty: c.difficulty, origin: c.origin };
   for (let trial = 1; trial <= options.trials; trial++) {
+    if (benchmark.decide !== undefined) {
+      const generation = options.generationFor;
+      if (generation === undefined) return yield* Effect.die(new Error(`${benchmark.name} は Generation を使うので generationFor が要る`));
+      const decided = yield* benchmark.decide(c.input).pipe(Effect.provide(Layer.merge(options.decisionsFor(trial), generation(trial))), Effect.result);
+      if (decided._tag === "Failure") {
+        results.push({ ...base, trial, passed: null, status: "harness_fail", outcome: null, probabilities: null });
+        continue;
+      }
+      results.push({ ...base, trial, passed: decided.success !== "判断できなかった" && c.acceptable.includes(decided.success), status: "ok", outcome: decided.success, probabilities: null });
+      continue;
+    }
     const asked = yield* Effect.gen(function* () {
       return yield* (yield* Decisions).ask(benchmark.question, c.input);
     }).pipe(Effect.provide(options.decisionsFor(trial)), Effect.result);

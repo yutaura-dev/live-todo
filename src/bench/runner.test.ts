@@ -3,6 +3,9 @@ import { Effect, Schema } from "effect";
 import { Decision } from "effect/ai";
 import { defineQuestion } from "../llm/decision/question.js";
 import { decisionsTest, probability } from "../llm/decision/test-double.js";
+import { Generation } from "../llm/generation/generation.js";
+import { generationTest } from "../llm/generation/test-double.js";
+import { defineWriting } from "../llm/generation/writing.js";
 import { answered } from "../llm/shared/answer.js";
 import { bandOfAnswer, makeThresholds } from "../llm/shared/band.js";
 import { AiUnreachableError } from "../llm/shared/errors.js";
@@ -42,6 +45,27 @@ const benchmark = defineBenchmark({
 });
 
 describe("ベンチマークを走らせる", () => {
+  it.effect("決め方（decide）を渡したベンチマークは、問いを 1 回聞く代わりにそれで振る舞いを決める（Generation も使える）", () => {
+    const writing = defineWriting({ purpose: "test.read", version: 1, objectName: "read", input: Schema.Struct({ text: Schema.String }), output: Schema.Struct({ word: Schema.String }), instructions: () => "語を書く" });
+    const gen = generationTest({ "test.read": () => answered({ word: "高い" }) });
+    const fake = decisionsTest({});
+    const staged = defineBenchmark({
+      ...benchmark,
+      cases: [caseOf("c1", "返事ください")],
+      decide: (input) =>
+        Effect.gen(function* () {
+          const read = yield* (yield* Generation).write(writing, input);
+          return read.answer._tag === "Answered" ? read.answer.value.word : "判断できなかった";
+        }),
+    });
+    return Effect.gen(function* () {
+      const results = yield* runBenchmark(staged, { config: "baseline", trials: 1, decisionsFor: () => fake.layer, generationFor: () => gen.layer });
+
+      assert.deepStrictEqual(results.map((r) => [r.case, r.passed, r.outcome]), [["c1", true, "高い"]]);
+      assert.deepStrictEqual(fake.calls, []);
+    });
+  });
+
   it.effect("ケース × 試行ごとに聞き、区分が許す区分に入っていれば通ったとする", () => {
     const fake = decisionsTest({
       "test.needs-reply": (input) => ({ needsReply: probability((input as { text: string }).text === "返事ください" ? 0.9 : 0.5) }),

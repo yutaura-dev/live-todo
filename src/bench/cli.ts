@@ -112,7 +112,7 @@ const program = Effect.gen(function* () {
   yield* fs.makeDirectory(RESULTS_DIR, { recursive: true });
   const resultsPath = `${RESULTS_DIR}/${runId.replaceAll(":", "-")}.jsonl`;
   for (const benchmark of benchmarks) {
-    const results = yield* benchmark.run({ config, trials, ...filter, concurrency: args.concurrency ?? 8, decisionsFor });
+    const results = yield* benchmark.run({ config, trials, ...filter, concurrency: args.concurrency ?? 8, decisionsFor, generationFor });
     yield* fs.writeFileString(resultsPath, results.map((r) => `${JSON.stringify({ ...r, case: `${benchmark.name}/${r.case}` })}\n`).join(""), { flag: "a" });
     const summary = summarizeResults(results);
     console.log(`\n## ${benchmark.name}`);

@@ -1,5 +1,8 @@
 import { Schema } from "effect";
-import type { DecisionAnswers } from "../llm/decision/decisions.js";
+import type { Effect } from "effect";
+import type { DecisionAnswers, Decisions } from "../llm/decision/decisions.js";
+import type { Generation } from "../llm/generation/generation.js";
+import type { AiUnreachableError } from "../llm/shared/errors.js";
 import type { DecisionQuestion, QuestionInput, TextDecision } from "../llm/decision/question.js";
 
 export type Difficulty = "easy" | "medium" | "hard";
@@ -40,6 +43,8 @@ export interface Benchmark<S extends QuestionInput, D extends Record<string, Tex
   /** 答えを、アプリの振る舞いにする（アプリと同じ解釈の関数と判断表を使う） */
   readonly outcomeOf: (answers: DecisionAnswers<D>) => Outcome;
   readonly cases: ReadonlyArray<BenchCase<S["Type"]>>;
+  /** 問いを 1 回聞く代わりに使う決め方（Generation で材料を読み取ってから規則で決める案などを、同じケースで比べるため） */
+  readonly decide?: (input: S["Type"]) => Effect.Effect<Outcome, AiUnreachableError, Decisions | Generation>;
 }
 
 export const defineBenchmark = <S extends QuestionInput, D extends Record<string, TextDecision>>(benchmark: Benchmark<S, D>): Benchmark<S, D> => benchmark;
