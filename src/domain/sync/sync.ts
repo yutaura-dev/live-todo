@@ -117,5 +117,9 @@ export const rescope = Effect.fn("Sync.rescope")(function* (sync: Sync, actor: S
   return { ...sync, cursor: null, nextRunAt: now };
 });
 
+/** 判断表「取り込めないことを知らせるか」（3 回続けて取り込めなかったら。トークンが通らないなら 1 回目から） */
+export const notifyFailure = (failures: number, reason: SyncError | "トークンが通らない"): "知らせる" | "知らせない" =>
+  reason === "トークンが通らない" || failures >= 3 ? "知らせる" : "知らせない";
+
 /** 判断表「一度に大量に消えたか」（10 件以上で、あった件数の 5 割以上が一度に消えた） */
 export const massRemoval = (had: number, removed: number): "ふつう" | "一度に大量に消えた" => (removed >= 10 && removed * 2 >= had ? "一度に大量に消えた" : "ふつう");

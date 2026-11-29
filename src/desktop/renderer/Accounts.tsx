@@ -44,6 +44,11 @@ export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onComman
                 {account.status}
                 {account.problem && `（${account.problem}。.env.local の ${account.secrets.join(" と ")} を確かめてください）`}
               </span>
+              {account.status === "つないでいる" && account.syncFailure && (
+                <span className="ui-queue-problem" role="alert">
+                  {account.syncFailure.failures} 回続けて取り込めていません（{account.syncFailure.reason}）。しばらくすると、もう一度取りに行きます
+                </span>
+              )}
               {account.status === "つないでいる" && account.syncStatus === "止めている" && (
                 <span className="ui-queue-problem" role="alert">
                   取り込みを止めています。外して足し直すと、続きから取り込みます

@@ -256,6 +256,20 @@ describe("SyncRunner（時刻が来たアカウントを取り込み、届いた
       assert.deepStrictEqual({ lastError: record.lastError, nextRunAt: record.nextRunAt }, { lastError: "回数の上限", nextRunAt: "2026-11-28T00:15:00.000Z" });
     }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "回数の上限", retryAt: "2026-11-28T00:15:00.000Z" }))))));
 
+  it.effect("3 回続けて取り込めなかったら、アカウントの画面に理由と回数を出す（2 回までは出さない。判断表「取り込めないことを知らせるか」）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      const service = yield* AccountService;
+      const failureAfter = Effect.gen(function* () {
+        yield* runner.runOnce();
+        yield* TestClock.adjust("30 minutes");
+        return (yield* service.list())[0]?.syncFailure ?? null;
+      });
+      const seen = [yield* failureAfter, yield* failureAfter, yield* failureAfter];
+      assert.deepStrictEqual(seen, [null, null, { reason: "ネットワーク", failures: 3 }]);
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
+
   it("延ばす間隔は 30 分で頭打ちにする", () => {
     assert.deepStrictEqual([1, 2, 3, 10].map((n) => Duration.toMinutes(backoffAfter(n))), [2, 4, 8, 30]);
   });

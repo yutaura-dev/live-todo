@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect } from "effect";
 import * as Spec from "../../../specs/sync.spec.ts";
-import { confirmRemoval, end, fail, interrupt, massRemoval, reject, rejectRemoval, rescope, resetCursor, restart, resume, start, startSync, succeed, type Sync } from "./sync.js";
+import { confirmRemoval, end, fail, interrupt, massRemoval, notifyFailure, reject, rejectRemoval, rescope, resetCursor, restart, resume, start, startSync, succeed, type Sync } from "./sync.js";
 
 const app = { kind: "app" } as const;
 const source = { kind: "source" } as const;
@@ -143,6 +143,15 @@ describe("判断表「一度に大量に消えたか」", () => {
     assert.deepStrictEqual(
       [massRemoval(100, 3), massRemoval(12, 9), massRemoval(100, 60), massRemoval(20, 20), massRemoval(100, 30)],
       ["ふつう", "ふつう", "一度に大量に消えた", "一度に大量に消えた", "ふつう"],
+    );
+  });
+});
+
+describe("判断表「取り込めないことを知らせるか」", () => {
+  it("3 回続けて取り込めなかったら知らせ、トークンが通らないなら 1 回目から知らせる", () => {
+    assert.deepStrictEqual(
+      [notifyFailure(1, "ネットワーク"), notifyFailure(2, "回数の上限"), notifyFailure(3, "ネットワーク"), notifyFailure(1, "トークンが通らない")],
+      ["知らせない", "知らせない", "知らせる", "知らせる"],
     );
   });
 });
