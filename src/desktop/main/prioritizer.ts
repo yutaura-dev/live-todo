@@ -5,6 +5,7 @@ import {
   basisChanged,
   clearByUser,
   decideByRule,
+  isConfirmingDue,
   judge,
   type Prioritization,
   resume,
@@ -33,9 +34,9 @@ export class Calendar extends Context.Service<Calendar, { readonly today: Effect
 const sync = { kind: "sync" } as const;
 const decisionsActor = { kind: "decisions" } as const;
 
-const canDecide = (p: Prioritization) => p.status === "未判定" || p.status === "ラベル未定";
-const shown = (p: Prioritization | null): string | null => (p === null ? null : p.status === "ラベル未定" ? "ラベル未定" : (p.priority?.level ?? null));
-const isLevel = (rule: RuleResult): rule is PriorityLevel => rule !== "規則では決めない" && rule !== "今日中以上（今すぐかは判定）";
+const canDecide = (p: Prioritization) => p.status === "未判定" || p.status === "ラベル未定" || isConfirmingDue(p);
+const shown = (p: Prioritization | null): string | null => (p === null ? null : p.status === "ラベル未定" || isConfirmingDue(p) ? p.status : (p.priority?.level ?? null));
+const decidedByRule = (rule: RuleResult): rule is Exclude<RuleResult, "規則では決めない" | "今日中以上（今すぐかは判定）"> => rule !== "規則では決めない" && rule !== "今日中以上（今すぐかは判定）";
 
 const materialOf = (task: Task) => taskMaterialOf(task);
 
@@ -91,7 +92,7 @@ export class Prioritizer extends Context.Service<
           const days = work.earliest === null ? null : daysUntil(today, work.earliest, calendar.timeZone);
           const rule = ruleLevel({ 期日まで: days ?? "期日なし", 手間: work.effort, 待ち: 0, 他の人を止めている: task.blocksOthers });
           const reason = days !== null && days < 0 ? "期日を過ぎている" : work.effort > 0 ? `期日まで ${days} 日で、手間が ${work.effort} 日` : `期日まで ${days} 日`;
-          if (isLevel(rule)) return yield* decideByRule(p, sync, rule, reason);
+          if (decidedByRule(rule)) return yield* decideByRule(p, sync, rule, reason);
           return yield* askDecisions(p, rule, task, today);
         });
 

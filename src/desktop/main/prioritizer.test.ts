@@ -47,10 +47,11 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("期日を過ぎていれば、規則で今すぐにする", () =>
+  it.effect("期日を過ぎていれば、ラベルを決めずに期日の確認待ち（過ぎた）にし、今すぐの段の上に出す", () =>
     Effect.gen(function* () {
       yield* (yield* Prioritizer).refresh(yield* newTask("2026-11-26T03:00:00.000Z"));
-      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "今すぐ", reason: "期日を過ぎている" });
+      const p = yield* prioritizationOf;
+      assert.deepStrictEqual({ status: p.status, priority: p.priority }, { status: "期日の確認待ち（過ぎた）", priority: { level: "今すぐ", reason: "期日を過ぎている" } });
     }).pipe(Effect.provide(withoutAi())));
 
   it.effect("期日がなければ、Decisions の答えのラベルにする", () => {
