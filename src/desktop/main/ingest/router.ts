@@ -8,7 +8,9 @@ import type { DecisionResult } from "../../../llm/decision/decisions.js";
 import {
   factBelongsToTaskQuestion,
   factRequestsWorkQuestion,
+  factSameAsProposalQuestion,
   interpretEffort,
+  interpretSameCase,
   itemEffortQuestion,
   routingBand,
   workNeedsNewActionQuestion,
@@ -24,7 +26,7 @@ import type { StoreCorrupted } from "../../../store/task-store.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
-import { factContentOf, factMaterialOf, taskMaterialOf } from "../materials.js";
+import { factContentOf, factMaterialOf, sourceOf, taskMaterialOf } from "../materials.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 
@@ -44,7 +46,15 @@ type Plan = {
   /** 紐づけた Task の計画で受ける作業（判定 2 で「計画に足す」） */
   add: Array<{ taskId: string; work: Work; effort: Effort }>;
   create: Array<{ title: string; brief: string; due: Work["due"] }>;
-  propose: Array<{ kind: "新しい Task" | "既存の Task に足す"; title: string; brief: string; targetTaskId: string | null; work: { title: string; detail: string } }>;
+  propose: Array<{
+    kind: "新しい Task" | "既存の Task に足す";
+    title: string;
+    brief: string;
+    targetTaskId: string | null;
+    work: { title: string; detail: string };
+    /** Decisions が同じ件と確信した、別の事実から出た提案中の提案 */
+    sameAs: string | null;
+  }>;
   undecided: boolean;
   records: CallRecord[];
 };
@@ -56,6 +66,16 @@ const summaryOf = (records: ReadonlyArray<CallRecord>) =>
       return `${record.purpose} v${record.version} ${probabilities.join(",")}`.trim();
     })
     .join("・");
+
+type Proposed = Plan["propose"][number];
+
+/** 同じ事実から出た同じ種類・寄せ先・題の提案は、聞かずに同じ件とみなす（task-proposal.spec の addFact） */
+const fromSameFact = (existing: TaskProposal, itemId: string, proposal: Proposed) =>
+  existing.sourceItemIds.includes(itemId) &&
+  existing.kind === proposal.kind &&
+  existing.targetTaskId === proposal.targetTaskId &&
+  existing.title === proposal.title &&
+  (existing.status === "提案中" || existing.status === "見送った");
 
 export type RouteResult = { status: Routing["status"]; changedTaskIds: ReadonlyArray<string>; createdTaskIds: ReadonlyArray<string> };
 
@@ -143,7 +163,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
                 plan.records.push(reason.record);
                 // 外の人が書いた文（work.detail）を、提案の理由としてそのまま見せない
                 if (reason.answer._tag === "Unanswered") return { ...plan, undecided: true };
-                plan.propose.push({ kind: "既存の Task に足す", title: work.title, brief: reason.answer.value.brief, targetTaskId: task.id, work: { title: work.title, detail: work.detail } });
+                plan.propose.push({ kind: "既存の Task に足す", title: work.title, brief: reason.answer.value.brief, targetTaskId: task.id, work: { title: work.title, detail: work.detail }, sameAs: null });
                 placed = true;
               }
               if (placed) break;
@@ -168,7 +188,36 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             const reason = yield* generation.write(proposalReasonWriting, { kind: "新しい Task", work, facts: [fact], target: null });
             plan.records.push(reason.record);
             if (reason.answer._tag === "Unanswered") return { ...plan, undecided: true };
-            plan.propose.push({ kind: "新しい Task", title: drafted.title, brief: reason.answer.value.brief, targetTaskId: null, work: { title: work.title, detail: work.detail } });
+            plan.propose.push({ kind: "新しい Task", title: drafted.title, brief: reason.answer.value.brief, targetTaskId: null, work: { title: work.title, detail: work.detail }, sameAs: null });
+          }
+
+          const existing = yield* proposals.all();
+          for (const proposal of plan.propose) {
+            if (existing.some((p) => fromSameFact(p, item.id, proposal))) continue;
+            const candidates = existing.filter((p) => p.status === "提案中" && p.kind === proposal.kind && p.targetTaskId === proposal.targetTaskId);
+            for (const candidate of candidates) {
+              const facts = yield* items.findMany(candidate.sourceItemIds);
+              const asked = yield* decisions
+                .ask(factSameAsProposalQuestion, {
+                  fact,
+                  work: { title: proposal.work.title, detail: proposal.work.detail, due: null },
+                  proposal: {
+                    kind: proposal.kind,
+                    title: candidate.title,
+                    brief: candidate.brief,
+                    work: candidate.work ?? null,
+                    facts: facts.map((f) => ({ id: f.id, source: sourceOf(f.uri), kind: factContentOf(f).kind, title: f.latest.title })),
+                  },
+                })
+                // この問いに届かなかったからといって振り分け全体をやり直さない。別の提案として並べれば、ユーザーが見て気づける（fail closed）
+                .pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(null)));
+              if (asked === null) continue;
+              noted(asked as never);
+              if (interpretSameCase(asked.answers.sameCase) === "同じ件") {
+                proposal.sameAs = candidate.id;
+                break;
+              }
+            }
           }
           return plan;
         });
@@ -226,16 +275,15 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             changed.push(task.id);
             created.push(task.id);
           }
-          const existing = yield* proposals.all();
-          for (const proposal of plan.propose) {
-            // 同じ事実から同じ提案を重ねない。別の事実が同じ件かを見分ける口は spec にまだない（task-proposal.spec の questions）ので、同じ事実から出た同じ題の提案だけを同じ件とみなす
-            const same = existing.find(
-              (p) => p.sourceItemIds.includes(item.id) && p.kind === proposal.kind && p.targetTaskId === proposal.targetTaskId && p.title === proposal.title && (p.status === "提案中" || p.status === "見送った"),
-            );
+          for (const { sameAs, ...proposal } of plan.propose) {
+            const existing = yield* proposals.all();
+            const same = existing.find((p) => fromSameFact(p, item.id, { ...proposal, sameAs }));
             // 見送った提案をもう一度出すかは、事実の変化で決める（routing.spec の factChanged → repropose）。ここでまた出すと、見送った判断が消える
             if (same?.status === "見送った") continue;
-            if (same !== undefined) {
-              yield* proposals.save(yield* Effect.orDie(addFact(same, agent, item.id, judgment)));
+            // AI を待つあいだに、同じ件と答えた提案が受け入れ・取り下げられていたら、足さずに別の提案として並べる
+            const target = same ?? existing.find((p) => p.id === sameAs && p.status === "提案中");
+            if (target !== undefined) {
+              yield* proposals.save(yield* Effect.orDie(addFact(target, agent, item.id, judgment)));
               continue;
             }
             yield* proposals.save(yield* Effect.orDie(propose({ id: yield* ids.next, ...proposal, sourceItemId: item.id, judgment }, agent)));

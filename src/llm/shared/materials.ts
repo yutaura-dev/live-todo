@@ -59,6 +59,17 @@ export const TaskMaterial = Schema.Struct({
 });
 export type TaskMaterial = typeof TaskMaterial.Type;
 
+/** 提案中の提案（届いた事実が同じ件かを聞くときに渡す）。題・状況・作業は外の文から作ったものなので、入力の側にだけ置く */
+export const ProposalMaterial = Schema.Struct({
+  kind: Schema.Literals(["新しい Task", "既存の Task に足す"]),
+  title: Schema.String,
+  brief: Schema.String,
+  work: Schema.NullOr(Schema.Struct({ title: Schema.String, detail: Schema.String })),
+  /** 提案のもとになった事実の見出し */
+  facts: Schema.Array(Schema.Struct({ id: Schema.String, source: Schema.String, kind: Schema.String, title: Schema.String })),
+});
+export type ProposalMaterial = typeof ProposalMaterial.Type;
+
 /** 事実が求める作業 1 つ（Generation が事実から切り出す。判定 2・3 の単位） */
 export const Work = Schema.Struct({
   /** 何をするか（Task の title にそのまま使える言い方） */

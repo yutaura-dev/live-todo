@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Decision } from "effect/ai";
 import type { Answer } from "../../shared/answer.js";
 import { type Band, bandOfAnswer, makeThresholds, type Thresholds } from "../../shared/band.js";
-import { FactContent, FactMaterial, TaskMaterial, Work } from "../../shared/materials.js";
+import { FactContent, FactMaterial, ProposalMaterial, TaskMaterial, Work } from "../../shared/materials.js";
 import { defineQuestion } from "../question.js";
 
 // 振り分け（routing.spec）の判定。閾値の初期値は task-proposal.spec の autoAccept に書いた値と揃える
@@ -83,12 +83,37 @@ export const workNeedsNewActionQuestion = defineQuestion({
   }),
 });
 
+/**
+ * 提案を作る前に: 届いた事実（と、そこから切り出した作業）は、別の事実から出た提案中の提案と同じ件か（同じ種類・同じ寄せ先の提案ごと）。
+ * 確信が高いときだけ、その提案に事実を足す（task-proposal.spec の addFact）。
+ */
+export const factSameAsProposalQuestion = defineQuestion({
+  purpose: "routing.fact-same-as-proposal",
+  version: 1,
+  input: Schema.Struct({ fact: FactMaterial, work: Work, proposal: ProposalMaterial }),
+  decisions: () => ({
+    sameCase: Decision.probability({
+      instructions: `この事実（fact）とそこから出た作業（work）は、すでにある提案（proposal）と同じ件か。同じ依頼の念押し・続き・別の経路からの同じ依頼なら同じ件。同じ相手や同じ場所からでも、頼まれていることが違えば別の件。${TRUST}`,
+      criteria: {
+        true: "提案と同じ依頼・同じ用件で、提案に事実として足せば済む",
+        false: "提案とは別の依頼・別の用件で、別に見せる必要がある",
+      },
+    }),
+  }),
+});
+
+/** 同じ件かの答えを、提案に足すか・別の提案にするかにする。高いとき以外は別の件にする（別の依頼を黙ってまとめて消さないため。fail closed） */
+export const interpretSameCase = (answer: Answer<{ readonly probability: number }>): "同じ件" | "別の件" =>
+  routingBand(factSameAsProposalQuestion, answer) === "高い" ? "同じ件" : "別の件";
+
 const thresholds: Record<string, Thresholds> = {
   [factRequestsWorkQuestion.purpose]: makeThresholds({ highAtLeast: 0.7, lowBelow: 0.2 }),
   // 緩めに紐づける（中間でも紐づける）ので、低いの幅を狭くする
   [factBelongsToTaskQuestion.purpose]: makeThresholds({ highAtLeast: 0.7, lowBelow: 0.3 }),
   [workOutlivesTaskQuestion.purpose]: makeThresholds({ highAtLeast: 0.75, lowBelow: 0.35 }),
   [workNeedsNewActionQuestion.purpose]: makeThresholds({ highAtLeast: 0.8, lowBelow: 0.4 }),
+  // 中間と低いはどちらも別の提案にするので、低いの境は読まない。高いの境は、黙って Task を作る閾値（判定 3）と揃える
+  [factSameAsProposalQuestion.purpose]: makeThresholds({ highAtLeast: 0.8, lowBelow: 0.4 }),
 };
 
 export const routingThresholds = (purpose: string): Thresholds => {
