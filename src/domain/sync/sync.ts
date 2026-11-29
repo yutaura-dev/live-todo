@@ -1,0 +1,121 @@
+import { Effect, Schema } from "effect";
+import { guard } from "../denied.js";
+
+// specs/sync.spec.ts の Sync（Source の取り込み 1 つ。アカウントごと）
+
+export const SyncStatus = Schema.Literals(["待っている", "取り込んでいる", "ユーザー待ち", "止めている", "外した"]);
+export const SyncError = Schema.Literals(["回数の上限", "ネットワーク", "Source のエラー", "想定外の応答"]);
+export type SyncError = typeof SyncError.Type;
+
+export const Sync = Schema.Struct({
+  id: Schema.String,
+  // 状態を持つ前に保存した記録も読めるよう、ない項目は既定の値で読む
+  status: Schema.optionalKey(SyncStatus).pipe(Schema.withDecodingDefaultKey(Effect.succeed("待っている" as const))),
+  stream: Schema.optionalKey(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed("通知"))),
+  cursor: Schema.Unknown,
+  nextRunAt: Schema.String,
+  /** 続けて取り込めなかった回数（次に取りに行くまでを延ばすのと、知らせるかに使う） */
+  failures: Schema.Number,
+  lastError: Schema.NullOr(Schema.String),
+  /** 一度に大量に消えたので、確かめるまで反映を止めている変化と、そのあとのカーソル */
+  pending: Schema.optionalKey(Schema.NullOr(Schema.Struct({ cursor: Schema.Unknown, changes: Schema.Unknown }))).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+});
+export type Sync = typeof Sync.Type;
+export type SyncActor = { readonly kind: "app" } | { readonly kind: "source" } | { readonly kind: "user" };
+
+/** アカウントをつないだので、取り込みを始める（すぐ初めの取り込みをする） */
+export const startSync = Effect.fn("Sync.initial")(function* (actor: SyncActor, accountId: string, stream: string, now: string) {
+  yield* guard("sync", "initial")(actor.kind === "app", "アプリだけ");
+  return { id: accountId, status: "待っている", stream, cursor: null, nextRunAt: now, failures: 0, lastError: null, pending: null } satisfies Sync as Sync;
+});
+
+export const start = Effect.fn("Sync.start")(function* (sync: Sync, actor: SyncActor, now: string) {
+  const ensure = guard("sync", "start");
+  yield* ensure(actor.kind === "app", "アプリだけ");
+  yield* ensure(sync.status === "待っている", "待っているときだけ");
+  yield* ensure(now >= sync.nextRunAt, "次に取りに行く時刻を過ぎたときだけ");
+  return { ...sync, status: "取り込んでいる" as const };
+});
+
+/** 取り込めた。一度に大量に消えたなら、変化とカーソルを預かってユーザーに確かめる（カーソルは進めない） */
+export const succeed = Effect.fn("Sync.succeed")(function* (sync: Sync, actor: SyncActor, removal: "ふつう" | "一度に大量に消えた", cursor: unknown, nextRunAt: string, changes: unknown = null) {
+  const ensure = guard("sync", "succeed");
+  yield* ensure(actor.kind === "source", "Source だけ");
+  yield* ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
+  if (removal === "一度に大量に消えた") return { ...sync, status: "ユーザー待ち" as const, pending: { cursor, changes } };
+  return { ...sync, status: "待っている" as const, cursor, nextRunAt, failures: 0, lastError: null };
+});
+
+export const fail = Effect.fn("Sync.fail")(function* (sync: Sync, actor: SyncActor, error: SyncError, nextRunAt: string) {
+  const ensure = guard("sync", "fail");
+  yield* ensure(actor.kind === "source", "Source だけ");
+  yield* ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
+  return { ...sync, status: "待っている" as const, nextRunAt, failures: sync.failures + 1, lastError: error };
+});
+
+export const resetCursor = Effect.fn("Sync.resetCursor")(function* (sync: Sync, actor: SyncActor, now: string) {
+  const ensure = guard("sync", "resetCursor");
+  yield* ensure(actor.kind === "source", "Source だけ");
+  yield* ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
+  return { ...sync, status: "待っている" as const, cursor: null, nextRunAt: now };
+});
+
+export const confirmRemoval = Effect.fn("Sync.confirmRemoval")(function* (sync: Sync, actor: SyncActor, nextRunAt: string) {
+  const ensure = guard("sync", "confirmRemoval");
+  yield* ensure(actor.kind === "user", "ユーザーだけ");
+  yield* ensure(sync.status === "ユーザー待ち", "ユーザー待ちのときだけ");
+  return { ...sync, status: "待っている" as const, cursor: sync.pending?.cursor ?? sync.cursor, nextRunAt, failures: 0, lastError: null, pending: null };
+});
+
+/** 大量に消えたのは間違いだとする。そのまま次の回にやり直すと同じ消え方を確かめ続けるので、つなぎ直すまで止める */
+export const rejectRemoval = Effect.fn("Sync.rejectRemoval")(function* (sync: Sync, actor: SyncActor) {
+  const ensure = guard("sync", "rejectRemoval");
+  yield* ensure(actor.kind === "user", "ユーザーだけ");
+  yield* ensure(sync.status === "ユーザー待ち", "ユーザー待ちのときだけ");
+  return { ...sync, status: "止めている" as const, lastError: "想定外の応答", pending: null };
+});
+
+export const reject = Effect.fn("Sync.reject")(function* (sync: Sync, actor: SyncActor) {
+  const ensure = guard("sync", "reject");
+  yield* ensure(actor.kind === "source", "Source だけ");
+  yield* ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
+  return { ...sync, status: "止めている" as const, lastError: "トークンが通らない" };
+});
+
+export const interrupt = Effect.fn("Sync.interrupt")(function* (sync: Sync, actor: SyncActor, now: string) {
+  const ensure = guard("sync", "interrupt");
+  yield* ensure(actor.kind === "app", "アプリだけ");
+  yield* ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
+  return { ...sync, status: "待っている" as const, nextRunAt: now };
+});
+
+export const resume = Effect.fn("Sync.resume")(function* (sync: Sync, actor: SyncActor, now: string) {
+  const ensure = guard("sync", "resume");
+  yield* ensure(actor.kind === "app", "アプリだけ");
+  yield* ensure(sync.status === "止めている", "止めているときだけ");
+  return { ...sync, status: "待っている" as const, nextRunAt: now };
+});
+
+export const end = Effect.fn("Sync.end")(function* (sync: Sync, actor: SyncActor) {
+  const ensure = guard("sync", "end");
+  yield* ensure(actor.kind === "app", "アプリだけ");
+  yield* ensure(sync.status !== "外した", "外していないときだけ");
+  return { ...sync, status: "外した" as const };
+});
+
+export const restart = Effect.fn("Sync.restart")(function* (sync: Sync, actor: SyncActor, now: string) {
+  const ensure = guard("sync", "restart");
+  yield* ensure(actor.kind === "app", "アプリだけ");
+  yield* ensure(sync.status === "外した", "外したときだけ");
+  return { ...sync, status: "待っている" as const, nextRunAt: now };
+});
+
+export const rescope = Effect.fn("Sync.rescope")(function* (sync: Sync, actor: SyncActor, now: string) {
+  const ensure = guard("sync", "rescope");
+  yield* ensure(actor.kind === "app", "アプリだけ");
+  yield* ensure(sync.status === "待っている" || sync.status === "止めている", "待っている・止めているときだけ");
+  return { ...sync, cursor: null, nextRunAt: now };
+});
+
+/** 判断表「一度に大量に消えたか」（10 件以上で、あった件数の 5 割以上が一度に消えた） */
+export const massRemoval = (had: number, removed: number): "ふつう" | "一度に大量に消えた" => (removed >= 10 && removed * 2 >= had ? "一度に大量に消えた" : "ふつう");

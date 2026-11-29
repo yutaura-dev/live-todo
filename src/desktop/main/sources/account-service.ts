@@ -1,15 +1,38 @@
-import { Context, Effect, Layer, Option } from "effect";
+import { Context, DateTime, Effect, Layer, Option } from "effect";
 import { Account, addAccount, connect, removeAccount, restoreAccount } from "../../../domain/account/account.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { SourceGateway } from "./gateway.js";
+import { end, restart, resume } from "../../../domain/sync/sync.js";
+import { lockSync, syncs } from "./syncs.js";
 
 export const accounts = documentsOf("account", Account);
 
-export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secrets: ReadonlyArray<string> };
+export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secrets: ReadonlyArray<string>; syncStatus?: string };
 
 const user = { kind: "user" } as const;
+const app = { kind: "app" } as const;
+
+const resumeSync = (accountId: string) =>
+  lockSync(accountId)(
+    Effect.gen(function* () {
+      const record = Option.getOrUndefined(yield* syncs.find(accountId));
+      if (record === undefined) return;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      if (record.status === "外した") yield* syncs.save(yield* Effect.orDie(restart(record, app, now)));
+      else if (record.status === "止めている") yield* syncs.save(yield* Effect.orDie(resume(record, app, now)));
+    }),
+  );
+
+// 次の回を待って止めると、その間に足し直したときに前の段階（止めている など）が残る
+const endSync = (accountId: string) =>
+  lockSync(accountId)(
+    Effect.gen(function* () {
+      const record = Option.getOrUndefined(yield* syncs.find(accountId));
+      if (record !== undefined && record.status !== "外した") yield* syncs.save(yield* Effect.orDie(end(record, app)));
+    }),
+  );
 const nameTaken = { ok: false, reason: "その名前は、ほかのアカウントが使っています" } as const;
 const KEY = /^[a-z0-9-]+$/;
 
@@ -79,6 +102,7 @@ export class AccountService extends Context.Service<
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `github-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
           const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
           yield* accounts.save(account);
+          yield* resumeSync(account.id);
           return { ok: true, value: viewOf(account) } as const;
         });
 
@@ -95,6 +119,7 @@ export class AccountService extends Context.Service<
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `gmail-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
           const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
           yield* accounts.save(account);
+          yield* resumeSync(account.id);
           return { ok: true, value: viewOf(account) } as const;
         });
 
@@ -116,6 +141,7 @@ export class AccountService extends Context.Service<
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `slack-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
           const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
           yield* accounts.save(account);
+          yield* resumeSync(account.id);
           return { ok: true, value: viewOf(account) } as const;
         });
 
@@ -126,11 +152,18 @@ export class AccountService extends Context.Service<
           const removed = yield* removeAccount(found.value, user).pipe(Effect.map((a) => ({ ok: true, value: a }) as const), Effect.catch((e) => Effect.succeed({ ok: false, reason: e.reason } as const)));
           if (!removed.ok) return removed;
           yield* accounts.save(removed.value);
+          yield* endSync(removed.value.id);
           return { ok: true, value: viewOf(removed.value) } as const;
         });
 
       return AccountService.of({
-        list: () => withDocs(Effect.map(accounts.all(), (all) => all.map(viewOf))),
+        list: () =>
+          withDocs(
+            Effect.gen(function* () {
+              const records = new Map((yield* syncs.all()).map((record) => [record.id, record.status]));
+              return (yield* accounts.all()).map((account) => ({ ...viewOf(account), ...(records.has(account.id) ? { syncStatus: records.get(account.id)! } : {}) }));
+            }),
+          ),
         addGitHub: (input) => withDocs(addGitHub(input)),
         addGmail: (input) => withDocs(addGmail(input)),
         addSlack: (input) => withDocs(addSlack(input)),

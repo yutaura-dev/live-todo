@@ -44,6 +44,24 @@ export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onComman
                 {account.status}
                 {account.problem && `（${account.problem}。.env.local の ${account.secrets.join(" と ")} を確かめてください）`}
               </span>
+              {account.status === "つないでいる" && account.syncStatus === "止めている" && (
+                <span className="ui-queue-problem" role="alert">
+                  取り込みを止めています。外して足し直すと、続きから取り込みます
+                </span>
+              )}
+              {account.syncStatus === "ユーザー待ち" && (
+                <span className="ui-stack-4" role="alert">
+                  <span className="ui-queue-problem">一度にたくさん消えました。権限や範囲が変わって、消えたように見えているだけかもしれません。確かめるまで反映していません</span>
+                  <span className="ui-row">
+                    <Button size="sm" onClick={() => void props.onCommand({ _tag: "ConfirmRemoval", id: account.id })}>
+                      消えたことにする
+                    </Button>
+                    <Button size="sm" tone="quiet" onClick={() => void props.onCommand({ _tag: "RejectRemoval", id: account.id })}>
+                      間違いなので止める
+                    </Button>
+                  </span>
+                </span>
+              )}
             </span>
             {account.status !== "外した" && (
               <Button size="sm" tone="quiet" onClick={() => void props.onCommand({ _tag: "RemoveAccount", id: account.id })}>
