@@ -3,6 +3,8 @@ import { capture, Fact, Removal, remove, restore, type Snapshot, type SourceItem
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import { TaskIds } from "../task-service.js";
+import { DocumentStore } from "../../../store/document-store.js";
+import { withdrawPending } from "../writes/writes.js";
 
 /** Adapter が届けた 1 件を、Source を知らない形にしたもの（uri はアカウントの origin にパスを続けたもの） */
 export type Observed = { externalId: string; uri: string; url: string | null; stream: string; snapshot: Snapshot };
@@ -27,6 +29,9 @@ export const ObservedChanges = Schema.Array(
 export type Ingested = { event: "appeared" | "changed" | "restored" | "removed" | "unchanged"; item: SourceItem };
 
 const sync = { kind: "sync" } as const;
+/** Source の言葉で、もう閉じた状態（書き込む意味がなくなった。PR が閉じられた・マージされた、To-do を完了にした） */
+const CLOSED_STATES = new Set(["閉じた", "マージ済み", "完了にした"]);
+const closed = (item: SourceItem) => CLOSED_STATES.has(item.latest.fact.trusted.find((line) => line.key === "状態")?.value ?? "");
 
 /** 取り込んだ変化を、事実（Source Item）に反映する。同じ事実かは uri だけで決める（source-item.spec） */
 /**
@@ -57,6 +62,15 @@ export class Ingestor extends Context.Service<
     Effect.gen(function* () {
       const store = yield* SourceItemStore;
       const ids = yield* TaskIds;
+      const docs = yield* DocumentStore;
+      /** 対象が閉じた・消えたら、確認中の書き込みを取りやめる（source-item.spec の links） */
+      const withdrawStale = (results: ReadonlyArray<Ingested>) =>
+        Effect.gen(function* () {
+          for (const { event, item } of results) {
+            if (event === "removed" || ((event === "changed" || event === "restored") && closed(item))) yield* withdrawPending((write) => write.subject.uri === item.uri);
+          }
+          return results;
+        }).pipe(Effect.provideService(DocumentStore, docs));
       // 同期だけが呼ぶので、ドメインに断られるのは実装の誤り
       const orDie = <A, E>(effect: Effect.Effect<A, E>) => Effect.orDie(effect);
 
@@ -125,7 +139,11 @@ export class Ingestor extends Context.Service<
           return [{ event: streams.length > 0 ? "unchanged" : "removed", item } as Ingested];
         });
 
-      return Ingestor.of({ ingest, watched, leave });
+      return Ingestor.of({
+        ingest: (accountId, changes) => Effect.flatMap(ingest(accountId, changes), withdrawStale),
+        watched: (accountId, observed) => Effect.flatMap(watched(accountId, observed), (result) => Effect.as(withdrawStale([result]), result)),
+        leave: (uri, stream) => Effect.flatMap(leave(uri, stream), withdrawStale),
+      });
     }),
   );
 }

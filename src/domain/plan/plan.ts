@@ -1,5 +1,5 @@
 import { Effect, Option, Schema } from "effect";
-import { Aspect, Effort } from "../../llm/shared/vocabulary.js";
+import { Aspect, Effort, WaitEstimate as WaitEstimateSchema } from "../../llm/shared/vocabulary.js";
 import { CompletionEffect, withdraw as withdrawEffect } from "../completion-effect/completion-effect.js";
 import { guard } from "../denied.js";
 import { DueDate } from "../values.js";
@@ -11,7 +11,15 @@ export interface DraftTree {
   readonly items: ReadonlyArray<Definition | DraftTree | EffectDraft>;
 }
 /** 完了したときにすることの中身（番に入らず、完了条件にもならない） */
-export type EffectDraft = { readonly kind: "completionEffect"; readonly title: string; readonly subjectUri: string; readonly operation: string; readonly paramsJson: string };
+export type EffectDraft = {
+  readonly kind: "completionEffect";
+  readonly title: string;
+  readonly subjectUri: string;
+  readonly operation: string;
+  readonly paramsJson: string;
+  /** 計画を立てたときに書き込み先が答えた版（Generation は書かない。withVersions が持たせる） */
+  readonly version?: string | null | undefined;
+};
 /** 得るもの・失うもの 1 つ（観点は Decisions が、中身は Generation が決める） */
 export type Point = { readonly aspect: Aspect; readonly detail: string };
 export type Option = {
@@ -22,11 +30,31 @@ export type Option = {
   readonly unclear?: ReadonlyArray<Aspect> | undefined;
   readonly then: { readonly type: "planned"; readonly plan: DraftTree } | { readonly type: "planLater"; readonly direction: string };
 };
+/** 待つ見込み（長いほうの日数で優先度の余裕から引く。分からなければ null） */
+export type WaitEstimate = { readonly text: string; readonly minDays: number; readonly maxDays: number; readonly businessDays: boolean };
+// 場所・待つ見込みなどを省けるのは、これらを持つ前に保存した計画を読めるようにするため
 export type How =
-  | { readonly type: "human" }
+  | { readonly type: "human"; readonly place?: { readonly url: string; readonly label: string } | null | undefined }
   | { readonly type: "claude"; readonly tools: "読むだけ" | "直す"; readonly trigger: "on_request" | "auto"; readonly subjectUri?: string | null | undefined }
-  | { readonly type: "condition"; readonly subjectUri: string; readonly name: string; readonly label: string }
-  | { readonly type: "write"; readonly subjectUri: string; readonly operation: string; readonly paramsJson: string; readonly trigger: "on_request" | "auto" }
+  | {
+      readonly type: "condition";
+      readonly subjectUri: string;
+      readonly name: string;
+      readonly label: string;
+      readonly afterStart?: boolean | undefined;
+      readonly expectedWait?: WaitEstimate | null | undefined;
+    }
+  | {
+      readonly type: "write";
+      readonly subjectUri: string;
+      readonly operation: string;
+      readonly paramsJson: string;
+      readonly trigger: "on_request" | "auto";
+      /** 計画を立てたときの対象の版（版を持たない操作は null）。この版のまま自動で書き込む。省くのは、版を持たせる前に保存した計画を読めるようにするため */
+      readonly version?: string | null | undefined;
+      /** 作る操作で、作る場所（作らない操作は null） */
+      readonly place?: { readonly uri: string } | null | undefined;
+    }
   | {
       readonly type: "decision";
       readonly kind: "確かめる" | "選ぶ";
@@ -71,11 +99,26 @@ const suspendedGroup = Schema.suspend((): Schema.Codec<PlanGroup> => PlanGroupSc
 const Trigger = Schema.Literals(["on_request", "auto"]);
 const PointSchema = Schema.Struct({ aspect: Aspect, detail: Schema.String });
 const HowSchema = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("human") }),
+  Schema.Struct({ type: Schema.Literal("human"), place: Schema.optional(Schema.NullOr(Schema.Struct({ url: Schema.String, label: Schema.String }))) }),
   // 直す対象（PR の uri）。対象を持つ前に保存した計画も読めるよう、なくてもよい
   Schema.Struct({ type: Schema.Literal("claude"), tools: Schema.Literals(["読むだけ", "直す"]), trigger: Trigger, subjectUri: Schema.optional(Schema.NullOr(Schema.String)) }),
-  Schema.Struct({ type: Schema.Literal("condition"), subjectUri: Schema.String, name: Schema.String, label: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("write"), subjectUri: Schema.String, operation: Schema.String, paramsJson: Schema.String, trigger: Trigger }),
+  Schema.Struct({
+    type: Schema.Literal("condition"),
+    subjectUri: Schema.String,
+    name: Schema.String,
+    label: Schema.String,
+    afterStart: Schema.optional(Schema.Boolean),
+    expectedWait: Schema.optional(Schema.NullOr(WaitEstimateSchema)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("write"),
+    subjectUri: Schema.String,
+    operation: Schema.String,
+    paramsJson: Schema.String,
+    trigger: Trigger,
+    version: Schema.optional(Schema.NullOr(Schema.String)),
+    place: Schema.optional(Schema.NullOr(Schema.Struct({ uri: Schema.String }))),
+  }),
   Schema.Struct({
     type: Schema.Literal("decision"),
     kind: Schema.Literals(["確かめる", "選ぶ"]),
@@ -94,7 +137,7 @@ const HowSchema = Schema.Union([
   }),
 ]);
 export const DefinitionSchema = Schema.Struct({ title: Schema.String, effort: Effort, due: Schema.NullOr(DueDate), completes: Schema.Boolean, how: HowSchema });
-const EffectDraftSchema = Schema.Struct({ kind: Schema.Literal("completionEffect"), title: Schema.String, subjectUri: Schema.String, operation: Schema.String, paramsJson: Schema.String });
+const EffectDraftSchema = Schema.Struct({ kind: Schema.Literal("completionEffect"), title: Schema.String, subjectUri: Schema.String, operation: Schema.String, paramsJson: Schema.String, version: Schema.optional(Schema.NullOr(Schema.String)) });
 const DraftTreeSchema: Schema.Codec<DraftTree> = Schema.Struct({ type: Schema.Literals(["serial", "parallel"]), items: Schema.Array(Schema.Union([DefinitionSchema, suspendedDraft, EffectDraftSchema])) });
 const ActionItemSchema = Schema.Struct({
   id: Schema.String,
@@ -123,8 +166,28 @@ const isEffectDraft = (entry: Definition | DraftTree | EffectDraft): entry is Ef
 const decodeParams = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const effectOf = (draft: EffectDraft, id: string): CompletionEffect => {
   const params = Option.getOrNull(decodeParams(draft.paramsJson));
-  return { id, checked: true, delivery: "まだ", addedBy: { type: "AI" }, title: draft.title, subject: { uri: draft.subjectUri }, operation: draft.operation, params, version: null, writeId: null };
+  return { id, checked: true, delivery: "まだ", addedBy: { type: "AI" }, title: draft.title, subject: { uri: draft.subjectUri }, operation: draft.operation, params, version: draft.version ?? null, writeId: null };
 };
+
+/**
+ * 計画を立てたときの、書き込む対象の版を持たせる（分かれ道の選択肢の先も、計画と一緒に見せるので同じとき）。
+ * 版は、足したあと変えない（completion-effect.spec・write.spec の不変条件）ので、あとで見せるときに取り直さない
+ */
+export const withVersions = <E, R>(tree: DraftTree, versionOf: (subjectUri: string, operation: string, paramsJson: string) => Effect.Effect<string | null, E, R>): Effect.Effect<DraftTree, E, R> =>
+  Effect.gen(function* () {
+    const items: Array<Definition | DraftTree | EffectDraft> = [];
+    for (const entry of tree.items) {
+      if (isTree(entry)) items.push(yield* withVersions(entry, versionOf));
+      else if (isEffectDraft(entry)) items.push({ ...entry, version: yield* versionOf(entry.subjectUri, entry.operation, entry.paramsJson) });
+      else if (entry.how.type === "write") items.push({ ...entry, how: { ...entry.how, version: yield* versionOf(entry.how.subjectUri, entry.how.operation, entry.how.paramsJson) } });
+      else if (entry.how.type === "decision") {
+        const options: Option[] = [];
+        for (const option of entry.how.options) options.push(option.then.type === "planned" ? { ...option, then: { type: "planned", plan: yield* withVersions(option.then.plan, versionOf) } } : option);
+        items.push({ ...entry, how: { ...entry.how, options } });
+      } else items.push(entry);
+    }
+    return { ...tree, items };
+  });
 
 /** 計画の中身（Generation の下書き・選んだ選択肢の先）から、Action Item の並びを作る */
 export function fromDrafts(draft: DraftTree, nextId: () => string, addedFrom: string | null = null): { plan: PlanGroup } {

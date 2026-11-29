@@ -1,6 +1,6 @@
 import { DateTime, Effect, Schema } from "effect";
 import { DueDate } from "../values.js";
-import { type ActionItem, appendItem, completionOf, fromDrafts, itemsOf, type PlanGroup, PlanGroupSchema, removeItems } from "../plan/plan.js";
+import { type ActionItem, appendItem, completionOf, fromDrafts, itemsOf, type PlanGroup, PlanGroupSchema, removeItems, retire } from "../plan/plan.js";
 import { RecurringSchedule } from "../recurring/recurring-task.js";
 import { type ActivityBy, PLAN_FIELDS, TaskActivity, type TaskFieldChange } from "./activity.js";
 
@@ -187,14 +187,16 @@ export const dismiss = Effect.fn("Task.dismiss")(function* (task: Task, actor: A
   yield* ensure(actor.kind === allowed, "自分で片付けるのはユーザー、絞り込みの外は同期、もう要らないと判定するのは AI だけ");
   yield* ensure(isOpen(task) || task.status === "完了待ち", "やること・完了待ちのときだけ");
   yield* ensure(inFlight === "頼んだものはない", "書き込みを頼んで結果を待っている完了したときにすることがないときだけ（宙に浮かないように）");
+  const skipped = task.plan === null ? [] : itemsOf(task.plan).filter((item) => item.status === "まだ");
   return yield* noted(
     task,
     actor,
     [
       { field: "列", before: task.status, after: "終わった", target: null },
       { field: "どう終わったか", before: null, after: reason, target: null },
+      ...skipped.map((item) => ({ field: "Action Item の進み" as const, before: null, after: null, target: item.id })),
     ],
-    { status: "終わった", pendingReason: null, closure: { outcome: "dismissed", reason } },
+    { status: "終わった", pendingReason: null, closure: { outcome: "dismissed", reason }, plan: task.plan === null ? null : retire(task.plan) },
   );
 });
 
@@ -241,7 +243,7 @@ export const revisePlan = Effect.fn("Task.revisePlan")(function* (task: Task, ac
   const completion = completionOf(plan);
   return yield* noted(task, actor, [{ field: "計画", before: null, after: null, target: null }, { field: "完了条件", before: task.completion, after: completion, target: null }], {
     plan,
-    previousPlans: task.plan === null ? task.previousPlans : [...task.previousPlans, task.plan],
+    previousPlans: task.plan === null ? task.previousPlans : [...task.previousPlans, retire(task.plan)],
     completion,
   });
 });

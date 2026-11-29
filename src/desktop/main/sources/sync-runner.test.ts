@@ -5,7 +5,7 @@ import * as AccountSpec from "../../../../specs/account.spec.ts";
 import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import { route, startRouting } from "../../../domain/routing/routing.js";
 import { complete, create } from "../../../domain/task/task.js";
-import { arrivalImpactQuestion, factRequestsWorkQuestion, priorityLevelQuestion, workNeedsNewActionQuestion } from "../../../llm/decision/questions/index.js";
+import { arrivalImpactQuestion, blocksOthersQuestion, factRequestsWorkQuestion, priorityLevelQuestion, workNeedsNewActionQuestion } from "../../../llm/decision/questions/index.js";
 import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { extractWorkWriting, proposalReasonWriting, rewriteTaskWriting, taskDraftWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
@@ -54,7 +54,7 @@ function layerWith(
 ) {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: (_account, cursor) => fetch(cursor) }));
-  const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest(scripts.decisions).layer, generationTest(scripts.generation).layer)));
+  const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest({ [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }), ...scripts.decisions }).layer, generationTest(scripts.generation).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway).pipe(Layer.provideMerge(stores));
   const deps = Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)));

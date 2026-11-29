@@ -17,6 +17,8 @@ import { sequentialIds, TaskService } from "../task-service.js";
 import { type Inspection, WriteProvider, type WriteOutcome } from "./write-provider.js";
 import { checklistOf, WriteService, writes } from "./write-service.js";
 import { effectsOf } from "../../../domain/plan/plan.js";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as AccountSpec from "../../../../specs/account.spec.ts";
 
 function layerWith(opts: { inspect?: () => Inspection; inspectWith?: () => Effect.Effect<Inspection>; outcome?: WriteOutcome; outcomeOf?: () => WriteOutcome; executeWith?: () => Effect.Effect<WriteOutcome> } = {}) {
   const executed: string[] = [];
@@ -244,8 +246,8 @@ describe("WriteService（承認がなければ書き込まない）", () => {
           type: "serial",
           items: [
             { title: "直す", effort: "easy", due: null, completes: true, how: { type: "human" } },
-            { kind: "completionEffect", title: "PR を merge する", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: '{"method":"squash"}' },
-            { kind: "completionEffect", title: "別の PR を merge する", subjectUri: "github://me@github.com/acme/app/pull/43", operation: "github.merge", paramsJson: '{"method":"squash"}' },
+            { kind: "completionEffect", title: "PR を merge する", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: '{"method":"squash"}', version: "abc" },
+            { kind: "completionEffect", title: "別の PR を merge する", subjectUri: "github://me@github.com/acme/app/pull/43", operation: "github.merge", paramsJson: '{"method":"squash"}', version: "abc" },
           ],
         },
         () => `n${++n}`,
@@ -256,8 +258,8 @@ describe("WriteService（承認がなければ書き込まない）", () => {
       return waiting;
     });
 
-    // 計画から作った完了したときにすることは見せたときの版を持たないので、版を持たない操作として書き込みを確かめる
-    const versionless = () => ({ ready: "書き込める", version: null, summary: "merge", reason: null }) as const;
+    // merge は版を持つので、計画を立てたときに見せた版（abc）のまま、書き込み先が答える
+    const shownVersion = () => ({ ready: "書き込める", version: "abc", summary: "merge", reason: null }) as const;
     const effectOf = (id: string) => Effect.map(taskOf, (task) => effectsOf(task.plan!).find((effect) => effect.id === id));
 
     it.effect("完了したときにすることがあれば、完了にすると完了待ちになり、まだ書き込まない", () => {
@@ -269,7 +271,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
     });
 
     it.effect("完了のボタンを押すと ☑ が付いているものだけ書き込み、すべて済んだら Task が終わる", () => {
-      const { executed, layer } = layerWith({ inspect: versionless });
+      const { executed, layer } = layerWith({ inspect: shownVersion });
       return Effect.gen(function* () {
         yield* seedWaiting;
         const service = yield* WriteService;
@@ -295,7 +297,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
 
     it.effect("書き込めなかったものは完了待ちに残り、もう一度頼んで書けたら終わる", () => {
       let ok = false;
-      const { executed, layer } = layerWith({ inspect: versionless, outcomeOf: () => (ok ? { ok: true } : { ok: false, kind: "書き込み先のエラー", message: "GitHub が断った" }) });
+      const { executed, layer } = layerWith({ inspect: shownVersion, outcomeOf: () => (ok ? { ok: true } : { ok: false, kind: "書き込み先のエラー", message: "GitHub が断った" }) });
       return Effect.gen(function* () {
         yield* seedWaiting;
         const service = yield* WriteService;
@@ -309,8 +311,8 @@ describe("WriteService（承認がなければ書き込まない）", () => {
       }).pipe(Effect.provide(layer));
     });
 
-    it.effect("見せたときの版を持たないものは、書き込み先が版を持つ（merge など）なら、版を確かめられないので書き込まない", () => {
-      const { executed, layer } = layerWith();
+    it.effect("見せたあとに版が変わっていたら（PR に commit が足された など）、書き込まずに書き込めなかったにする", () => {
+      const { executed, layer } = layerWith({ inspect: () => ({ ready: "書き込める", version: "def", summary: "merge", reason: null }) });
       return Effect.gen(function* () {
         yield* seedWaiting;
         const service = yield* WriteService;
@@ -322,8 +324,23 @@ describe("WriteService（承認がなければ書き込まない）", () => {
       }).pipe(Effect.provide(layer));
     });
 
+    it.effect("見せたときの版を持たずに保存した（版を持たせる前の）ものは、書き込み先が版を持つ（merge など）なら、版を確かめられないので書き込まない", () => {
+      const { executed, layer } = layerWith();
+      return Effect.gen(function* () {
+        const waiting = yield* seedWaiting;
+        const unversioned = { ...waiting.plan!, nodes: waiting.plan!.nodes.map((node) => (node.type === "effect" ? { ...node, effect: { ...node.effect, version: null } } : node)) };
+        yield* (yield* TaskStore).save({ ...waiting, plan: unversioned });
+        const service = yield* WriteService;
+        yield* service.effectAction("t1", "n3", "uncheck");
+        yield* service.confirmCompletion("t1", yield* shownNow);
+        assert.deepStrictEqual(executed, []);
+        assert.strictEqual((yield* effectOf("n2"))?.delivery, "書き込めなかった");
+        assert.strictEqual((yield* taskOf).status, "完了待ち");
+      }).pipe(Effect.provide(layer));
+    });
+
     it.effect("完了したときにすることが操作の形に合わない中身なら、書き込まずに書き込めなかったにする", () => {
-      const { executed, layer } = layerWith({ inspect: versionless });
+      const { executed, layer } = layerWith({ inspect: shownVersion });
       return Effect.gen(function* () {
         const waiting = yield* seedWaiting;
         const broken = { ...waiting.plan!, nodes: waiting.plan!.nodes.map((node) => (node.type === "effect" ? { ...node, effect: { ...node.effect, params: null } } : node)) };
@@ -354,7 +371,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
 
     it.effect("書き込み先へ書き込む前に、頼んだことを Task に残す（書き込んでいるあいだ、やらない・やり直すを断れるように）", () => {
       const held = heldExecute();
-      const { layer } = layerWith({ inspect: versionless, executeWith: held.executeWith });
+      const { layer } = layerWith({ inspect: shownVersion, executeWith: held.executeWith });
       return Effect.gen(function* () {
         yield* seedWaiting;
         const service = yield* WriteService;
@@ -370,7 +387,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
 
     it.effect("書き込み中にアプリが止まったら、起動したときにその完了したときにすることを書き込めなかったにし、書き込み先で確かめるよう Task に届ける", () => {
       const held = heldExecute();
-      const { executed, layer } = layerWith({ inspect: versionless, executeWith: held.executeWith });
+      const { executed, layer } = layerWith({ inspect: shownVersion, executeWith: held.executeWith });
       return Effect.gen(function* () {
         yield* seedWaiting;
         const service = yield* WriteService;
@@ -387,7 +404,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
 
     it.effect("完了のボタンを続けて 2 回押しても、書き込み先には 1 回だけ書き込む", () => {
       const held = heldExecute();
-      const { executed, layer } = layerWith({ inspect: versionless, executeWith: held.executeWith });
+      const { executed, layer } = layerWith({ inspect: shownVersion, executeWith: held.executeWith });
       return Effect.gen(function* () {
         yield* seedWaiting;
         const service = yield* WriteService;
@@ -603,6 +620,137 @@ describe("選び直しでやらなくなった書き込みの Action Item（PR #
       const writeId = requested.ok ? requested.value.id : "";
       assert.strictEqual(Option.getOrThrow(yield* writes.find(writeId)).stage, "取りやめた");
       assert.deepStrictEqual(yield* service.approve(writeId), { ok: false, reason: "確認中のときだけ" });
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+});
+
+describe("Task をやらないことにした・終えた書き込みの Action Item（task.spec の dismiss → action-item の skip → write の withdraw）", () => {
+  const STALE = "やらなくなった Action Item・終わった Task の書き込みなので、取りやめました";
+
+  it.effect("やらないことにしたら、承認待ちの書き込みを取りやめる", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      yield* (yield* TaskService).command({ _tag: "DismissTask", id: "t1" });
+      yield* service.withdrawSkipped("t1");
+      assert.strictEqual(Option.getOrThrow(yield* writes.find(requested.ok ? requested.value.id : "")).stage, "取りやめた");
+      assert.deepStrictEqual(yield* service.list(), []);
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("やらないことにした Task の書き込みは、取りやめる前に承認しても書き込まない（fail closed）", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      yield* (yield* TaskService).command({ _tag: "DismissTask", id: "t1" });
+      const writeId = requested.ok ? requested.value.id : "";
+      assert.deepStrictEqual(yield* service.approve(writeId), { ok: false, reason: STALE });
+      assert.strictEqual(Option.getOrThrow(yield* writes.find(writeId)).stage, "取りやめた");
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("自分で完了にして終わった Task の書き込みも、承認しても書き込まない（fail closed）", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      yield* (yield* TaskService).command({ _tag: "CompleteTask", id: "t1" });
+      assert.strictEqual((yield* taskOf).status, "終わった");
+      assert.deepStrictEqual(yield* service.approve(requested.ok ? requested.value.id : ""), { ok: false, reason: STALE });
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+});
+
+describe("計画を立て直して外れた書き込みの Action Item（action-item.spec の skip「計画を立て直して外れた」→ write の withdraw）", () => {
+  it.effect("立て直す前の計画の書き込みが承認待ちなら取りやめ、承認しても書き込まない", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "読む", effort: "easy", due: null, completes: true, how: { type: "human" } }] }, () => "b1");
+      yield* (yield* TaskStore).save(yield* revisePlan(yield* taskOf, { kind: "agent" }, plan));
+      yield* service.withdrawSkipped("t1");
+      const writeId = requested.ok ? requested.value.id : "";
+      assert.strictEqual(Option.getOrThrow(yield* writes.find(writeId)).stage, "取りやめた");
+      assert.deepStrictEqual(yield* service.approve(writeId), { ok: false, reason: "確認中のときだけ" });
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+});
+
+describe(specOf(AccountSpec.remove), () => {
+  it.effect("アカウントを外したら、そのアカウントへの承認待ちの書き込みを取りやめる（ほかのアカウントへの書き込みは残す）", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      const writeId = requested.ok ? requested.value.id : "";
+      const other = Option.getOrThrow(yield* writes.find(writeId));
+      yield* writes.save({ ...other, id: "other", subject: { uri: "github://someone@github.com/acme/app/pull/42" } });
+      yield* service.forgetAccount("github://me@github.com");
+      assert.strictEqual(Option.getOrThrow(yield* writes.find(writeId)).stage, "取りやめた");
+      assert.strictEqual(Option.getOrThrow(yield* writes.find("other")).stage, "承認待ち");
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("書き込み中の書き込みは、アカウントを外したとして失敗にし、Task に書き込めなかったことが届く", () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      const writeId = requested.ok ? requested.value.id : "";
+      const asked = Option.getOrThrow(yield* writes.find(writeId));
+      yield* writes.save({ ...asked, stage: "書き込み中", approval: { by: "ユーザーが確かめた", at: "2026-11-28T00:00:00Z", policy: null } });
+      yield* service.forgetAccount("github://me@github.com");
+      const failed = Option.getOrThrow(yield* writes.find(writeId));
+      assert.deepStrictEqual([failed.stage, failed.failure?.kind], ["失敗", "アカウントを外した"]);
+      assert.strictEqual((yield* taskOf).brief, "書き込めなかった（アカウントを外した）。直してから、もう一度頼む");
+    }).pipe(Effect.provide(layer));
+  });
+});
+
+describe("計画を立てたときの版のまま、自動で書き込む（action-definition.value.ts の write「この中身と版のまま自動で書き込む」）", () => {
+  const seedVersioned = Effect.gen(function* () {
+    const subjectUri = "github://me@github.com/acme/app/pull/42";
+    const item = yield* capture({ id: "s1", uri: subjectUri, url: null, stream: "通知", snapshot: { title: "PR", author: "alice", fact: { trusted: [], body: "" }, sourceUpdatedAt: null } }, { kind: "sync" });
+    yield* (yield* SourceItemStore).save(item, { accountId: "a", externalId: "pr42" });
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    const { plan } = fromDrafts(
+      { type: "serial", items: [{ title: "merge する", effort: "easy", due: null, completes: true, how: { type: "write", subjectUri, operation: "github.merge", paramsJson: '{"method":"squash"}', trigger: "auto", version: "abc" } }] },
+      () => "a1",
+    );
+    const task = yield* revisePlan(yield* create({ id: "t1", title: "PR を merge する", actor: { kind: "user" }, origin: "手で足した", sourceItemIds: ["s1"] }), { kind: "agent" }, plan);
+    yield* (yield* TaskStore).save(task);
+    yield* (yield* WriteService).setLimit("github.merge", "外への書き込み（本番）");
+  });
+
+  it.effect("計画を立てたときの版が今も同じなら、範囲に入る merge を自動で書き込む", () => {
+    const { executed, layer } = layerWith({ inspect: () => ({ ready: "書き込める", version: "abc", summary: "merge", reason: null }) });
+    return Effect.gen(function* () {
+      yield* seedVersioned;
+      yield* (yield* WriteService).autoRun();
+      assert.deepStrictEqual(executed, ["github://me@github.com/acme/app/pull/42"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("計画を立てたあとに版が変わっていたら、自動では書き込まない（ユーザーが頼むまで待つ）", () => {
+    const { executed, layer } = layerWith({ inspect: () => ({ ready: "書き込める", version: "def", summary: "merge", reason: null }) });
+    return Effect.gen(function* () {
+      yield* seedVersioned;
+      yield* (yield* WriteService).autoRun();
       assert.deepStrictEqual(executed, []);
     }).pipe(Effect.provide(layer));
   });

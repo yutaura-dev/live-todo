@@ -155,6 +155,26 @@ describe("見通し", () => {
     fireEvent.click(within(group).getByRole("button", { name: "今日中" }));
     await waitFor(() => assert.deepStrictEqual(sent.at(-1), { _tag: "SetPriority", id: "t1", level: "今日中" }));
   });
+
+  it("期日を過ぎた Task は、今すぐの段の上で見出しと理由を見せ、急いで着手する段を選べる", async () => {
+    const overdue: BoardCard = { ...cards[0]!, priority: { status: "期日の確認待ち（過ぎた）", level: "今すぐ", reason: "期日を過ぎている" } };
+    const { api, sent } = fakeApi([overdue]);
+    render(<App api={api} />);
+    const band = await screen.findByRole("region", { name: "期日" });
+    assert.isNotNull(within(band).getByText(/期日を過ぎています/));
+    const group = within(band).getByRole("group", { name: "「請求書を送る」をどうするか" });
+    fireEvent.click(within(group).getByRole("button", { name: "今日中に着手" }));
+    await waitFor(() => assert.deepStrictEqual(sent.at(-1), { _tag: "Hurry", id: "t1", level: "今日中" }));
+  });
+
+  it("期日の確認待ちで「期日を直す」を押すと、Task を開く（期日は詳細で直す）", async () => {
+    const atRisk: BoardCard = { ...cards[0]!, priority: { status: "期日の確認待ち（過ぎそう）", level: "今すぐ", reason: "期日まで 1 日で、手間が 2 日" } };
+    const { api, sent } = fakeApi([atRisk]);
+    render(<App api={api} />);
+    const group = await screen.findByRole("group", { name: "「請求書を送る」をどうするか" });
+    fireEvent.click(within(group).getByRole("button", { name: "期日を直す" }));
+    await waitFor(() => assert.deepStrictEqual(sent.at(-1), { _tag: "ViewTask", id: "t1" }));
+  });
 });
 
 describe("カンバン", () => {
