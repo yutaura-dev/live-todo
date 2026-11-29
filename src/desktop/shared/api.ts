@@ -3,7 +3,7 @@ import { DueDate } from "../../domain/values.js";
 import { TaskActivity } from "../../domain/task/activity.js";
 import { Closure, Completion, TaskStatus } from "../../domain/task/task.js";
 import { PrioritizationStatus } from "../../domain/priority/prioritization.js";
-import { PriorityLevel } from "../../llm/shared/vocabulary.js";
+import { Aspect, PriorityLevel } from "../../llm/shared/vocabulary.js";
 
 // renderer と main の間でやりとりする形。renderer はこれだけを知り、DB・秘密情報・AI には触れない（ADR-0002）
 
@@ -21,6 +21,16 @@ export const FactView = Schema.Struct({
 export type FactView = typeof FactView.Type;
 
 /** 計画の 1 行（木を、字下げ付きの行の並びにして見せる） */
+const PointView = Schema.Struct({ aspect: Aspect, detail: Schema.String });
+/** 分かれ道で選ぶための材料（選ぶ分かれ道は選択肢ごとの得るもの・失うものとおすすめ、確かめる分かれ道は確かめ方） */
+export const DecisionView = Schema.Struct({
+  kind: Schema.Literals(["確かめる", "選ぶ"]),
+  howToCheck: Schema.NullOr(Schema.String),
+  recommendation: Schema.NullOr(Schema.Struct({ label: Schema.String, reason: Schema.String })),
+  options: Schema.Array(Schema.Struct({ label: Schema.String, gains: Schema.Array(PointView), costs: Schema.Array(PointView), unclear: Schema.Array(Aspect), then: Schema.String })),
+});
+export type DecisionView = typeof DecisionView.Type;
+
 export const PlanRow = Schema.Struct({
   kind: Schema.Literals(["item", "decision", "branch", "group"]),
   id: Schema.String,
@@ -32,6 +42,7 @@ export const PlanRow = Schema.Struct({
   options: Schema.Array(Schema.String),
   chosen: Schema.NullOr(Schema.Number),
   added: Schema.Boolean,
+  decision: Schema.NullOr(DecisionView),
 });
 export type PlanRow = typeof PlanRow.Type;
 

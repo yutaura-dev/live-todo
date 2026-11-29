@@ -1,5 +1,5 @@
 import { Effect, Option, Schema } from "effect";
-import { Effort } from "../../llm/shared/vocabulary.js";
+import { Aspect, Effort } from "../../llm/shared/vocabulary.js";
 import { CompletionEffect } from "../completion-effect/completion-effect.js";
 import { guard } from "../denied.js";
 import { DueDate } from "../values.js";
@@ -12,8 +12,14 @@ export interface DraftTree {
 }
 /** 完了したときにすることの中身（番に入らず、完了条件にもならない） */
 export type EffectDraft = { readonly kind: "completionEffect"; readonly title: string; readonly subjectUri: string; readonly operation: string; readonly paramsJson: string };
+/** 得るもの・失うもの 1 つ（観点は Decisions が、中身は Generation が決める） */
+export type Point = { readonly aspect: Aspect; readonly detail: string };
 export type Option = {
   readonly label: string;
+  // 省くのは、この形より前に保存した計画を読めるようにするため（ないときは比べる材料がないものとして見せる）
+  readonly gains?: ReadonlyArray<Point> | undefined;
+  readonly costs?: ReadonlyArray<Point> | undefined;
+  readonly unclear?: ReadonlyArray<Aspect> | undefined;
   readonly then: { readonly type: "planned"; readonly plan: DraftTree } | { readonly type: "planLater"; readonly direction: string };
 };
 export type How =
@@ -27,7 +33,15 @@ export type How =
       readonly question: string;
       readonly howToCheck: string | null;
       readonly options: ReadonlyArray<Option>;
+      /** AI のおすすめ（選ぶ分かれ道で、Decisions が閾値以上で選んだときだけ） */
+      readonly recommendation?: { readonly label: string; readonly reason: string } | null | undefined;
     };
+const titlesOf = (tree: DraftTree): string[] => tree.items.flatMap((entry) => (isTree(entry) ? titlesOf(entry) : isEffectDraft(entry) ? [] : [entry.title]));
+
+/** 選んだらどう進めるかを 1 行で（選ぶ人に見せ、Decisions・Generation に比べる材料として渡す） */
+export const thenOf = (option: Option): string =>
+  option.then.type === "planned" ? `このあと: ${titlesOf(option.then.plan).join(" → ")}` : `選んでから考える: ${option.then.direction}`;
+
 export type Definition = { readonly title: string; readonly effort: Effort; readonly due: DueDate | null; readonly completes: boolean; readonly how: How };
 export type ItemStatus = "まだ" | "済んだ" | "やらなくなった";
 export type ActionItem = {
@@ -52,6 +66,7 @@ export interface PlanGroup {
 const suspendedDraft = Schema.suspend((): Schema.Codec<DraftTree> => DraftTreeSchema);
 const suspendedGroup = Schema.suspend((): Schema.Codec<PlanGroup> => PlanGroupSchema);
 const Trigger = Schema.Literals(["on_request", "auto"]);
+const PointSchema = Schema.Struct({ aspect: Aspect, detail: Schema.String });
 const HowSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal("human") }),
   Schema.Struct({ type: Schema.Literal("claude"), tools: Schema.Literals(["読むだけ", "直す"]), trigger: Trigger }),
@@ -65,9 +80,13 @@ const HowSchema = Schema.Union([
     options: Schema.Array(
       Schema.Struct({
         label: Schema.String,
+        gains: Schema.optional(Schema.Array(PointSchema)),
+        costs: Schema.optional(Schema.Array(PointSchema)),
+        unclear: Schema.optional(Schema.Array(Aspect)),
         then: Schema.Union([Schema.Struct({ type: Schema.Literal("planned"), plan: suspendedDraft }), Schema.Struct({ type: Schema.Literal("planLater"), direction: Schema.String })]),
       }),
     ),
+    recommendation: Schema.optional(Schema.NullOr(Schema.Struct({ label: Schema.String, reason: Schema.String }))),
   }),
 ]);
 export const DefinitionSchema = Schema.Struct({ title: Schema.String, effort: Effort, due: Schema.NullOr(DueDate), completes: Schema.Boolean, how: HowSchema });

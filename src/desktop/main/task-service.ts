@@ -13,7 +13,7 @@ import { factViewOf, sourceOf } from "./materials.js";
 import type { BoardCard, Command, PriorityView, Reply, TaskView } from "../shared/api.js";
 import { Prioritizer } from "./prioritizer.js";
 import { Planner } from "./plan/planner.js";
-import { type PlanGroup, turnsOf, effectsOf, replaceEffect } from "../../domain/plan/plan.js";
+import { type PlanGroup, thenOf, turnsOf, effectsOf, replaceEffect } from "../../domain/plan/plan.js";
 import type { PlanRow } from "../shared/api.js";
 
 export class TaskIds extends Context.Service<TaskIds, { readonly next: Effect.Effect<string> }>()("live-todo/desktop/TaskIds") {
@@ -57,10 +57,10 @@ export function planRowsOf(plan: PlanGroup): PlanRow[] {
   const walk = (group: PlanGroup, depth: number) => {
     for (const node of group.nodes) {
       if (node.type === "group") {
-        rows.push({ kind: "group", id: `group-${rows.length}`, title: node.group.arrangement === "parallel" ? "同時に進める" : "順に進める", depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false });
+        rows.push({ kind: "group", id: `group-${rows.length}`, title: node.group.arrangement === "parallel" ? "同時に進める" : "順に進める", depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false, decision: null });
         walk(node.group, depth + 1);
       } else if (node.type === "branch") {
-        rows.push({ kind: "branch", id: `branch-${node.decisionId}`, title: `「${node.option}」を選んだ${node.plan === null ? "（AI が先の計画を考えています）" : ""}`, depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false });
+        rows.push({ kind: "branch", id: `branch-${node.decisionId}`, title: `「${node.option}」を選んだ${node.plan === null ? "（AI が先の計画を考えています）" : ""}`, depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false, decision: null });
         if (node.plan !== null && node.state === "進めている") walk(node.plan, depth + 1);
       } else if (node.type === "item") {
         const { item } = node;
@@ -76,6 +76,15 @@ export function planRowsOf(plan: PlanGroup): PlanRow[] {
           options: how.type === "decision" ? how.options.map((option) => option.label) : [],
           chosen: item.chosen ?? null,
           added: item.addedFrom !== null,
+          decision:
+            how.type === "decision"
+              ? {
+                  kind: how.kind,
+                  howToCheck: how.howToCheck,
+                  recommendation: how.recommendation ?? null,
+                  options: how.options.map((option) => ({ label: option.label, gains: option.gains ?? [], costs: option.costs ?? [], unclear: option.unclear ?? [], then: thenOf(option) })),
+                }
+              : null,
         });
       }
     }

@@ -6,6 +6,77 @@ const TURN_LABELS = { 番が来ている: "今できる", 番待ち: "番待ち"
 const STATE_CLASS = { 番が来ている: "now", 番待ち: "waiting", 済んだ: "done", やらない: "skipped" } as const;
 const HOW_LABELS = { human: null, claude: "Claude Code", condition: "待つ", write: "書き込み", decision: null } as const;
 
+/**
+ * 分かれ道で選ぶための材料。選ぶ分かれ道は選択肢ごとの得るもの・失うものと AI のおすすめ、確かめる分かれ道は確かめ方を見せる。
+ * おすすめがあっても選ぶのはユーザーなので、どの選択肢にも同じ形のボタンを置く（おすすめだけを押しやすくしない）。
+ */
+function DecisionBody(props: { row: PlanRow; canChoose: boolean; onChoose: (index: number) => void }) {
+  const { row } = props;
+  const decision = row.decision;
+  const options = decision?.options ?? row.options.map((label) => ({ label, gains: [], costs: [], unclear: [], then: "" }));
+  return (
+    <div className="ui-decision-body">
+      {decision?.kind === "確かめる" && decision.howToCheck && (
+        <div className="ui-howto">
+          <p className="ui-howto-label">確かめ方</p>
+          <p>{decision.howToCheck}</p>
+        </div>
+      )}
+      {decision?.kind === "選ぶ" &&
+        (decision.recommendation ? (
+          <div className="ui-ai">
+            <p className="ui-ai-label">AI のおすすめ</p>
+            <p className="ui-ai-body">
+              <strong>{decision.recommendation.label}</strong>　{decision.recommendation.reason}
+            </p>
+          </div>
+        ) : (
+          <p className="ui-sub">AI はおすすめを決めきれませんでした</p>
+        ))}
+      <ul className="ui-options" aria-label={row.title}>
+        {options.map((option, index) => {
+          const recommended = decision?.recommendation?.label === option.label;
+          return (
+            <li key={option.label} className={`ui-option${recommended ? " ui-option--recommended" : ""}`}>
+              <p className="ui-option-head">
+                <strong>{option.label}</strong>
+                {recommended && <Pill tone="seiji">おすすめ</Pill>}
+              </p>
+              {option.gains.length + option.costs.length > 0 && (
+                <ul className="ui-tradeoffs" aria-label={`「${option.label}」を選ぶと`}>
+                  {option.gains.map((point) => (
+                    <li key={point.aspect} className="ui-tradeoff ui-tradeoff--gain">
+                      <span className="ui-tradeoff-sign" aria-label="得るもの">
+                        ＋
+                      </span>
+                      <span className="ui-tradeoff-aspect">{point.aspect}</span>
+                      <span>{point.detail}</span>
+                    </li>
+                  ))}
+                  {option.costs.map((point) => (
+                    <li key={point.aspect} className="ui-tradeoff ui-tradeoff--cost">
+                      <span className="ui-tradeoff-sign" aria-label="失うもの">
+                        −
+                      </span>
+                      <span className="ui-tradeoff-aspect">{point.aspect}</span>
+                      <span>{point.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {option.unclear.length > 0 && <p className="ui-sub">判断できなかった観点: {option.unclear.join("、")}</p>}
+              {option.then && <p className="ui-option-then">{option.then}</p>}
+              <Button size="sm" tone={row.chosen === index ? "primary" : "secondary"} className="ui-self-start" disabled={!props.canChoose} onClick={() => props.onChoose(index)}>
+                {option.label}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 /** 計画。番が来ている Action Item にだけ操作を出す（番待ちのものは、押せても断られるだけなので出さない） */
 export function PlanView(props: {
   rows: ReadonlyArray<PlanRow> | null;
@@ -75,19 +146,11 @@ export function PlanView(props: {
                     </Button>
                   )}
                   {row.kind === "decision" && (
-                    <div className="ui-options ui-row" role="group" aria-label={row.title}>
-                      {row.options.map((option, index) => (
-                        <Button
-                          key={option}
-                          size="sm"
-                          tone={row.chosen === index ? "primary" : "secondary"}
-                          disabled={!props.open || row.turn !== "番が来ている"}
-                          onClick={() => props.onCommand({ _tag: "PlanAction", action: { _tag: "ChooseOption", itemId: row.id, option: index } })}
-                        >
-                          {option}
-                        </Button>
-                      ))}
-                    </div>
+                    <DecisionBody
+                      row={row}
+                      canChoose={props.open && row.turn === "番が来ている"}
+                      onChoose={(index) => props.onCommand({ _tag: "PlanAction", action: { _tag: "ChooseOption", itemId: row.id, option: index } })}
+                    />
                   )}
                 </div>
               </li>

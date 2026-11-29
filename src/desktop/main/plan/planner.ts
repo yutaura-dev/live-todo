@@ -3,8 +3,10 @@ import {
   type ActionItem,
   chooseOption,
   completeItem,
+  type Definition,
   type DraftTree,
   fillBranch,
+  thenOf,
   fromDrafts,
   type How,
   itemsOf,
@@ -13,9 +15,21 @@ import {
   skipItem,
 } from "../../../domain/plan/plan.js";
 import { complete, noteProgress, receive, revisePlan, type Task } from "../../../domain/task/task.js";
-import { interpretEffort, itemEffortQuestion } from "../../../llm/decision/questions/index.js";
-import { type HowDraft, type ItemDraft, type PlanDraft, planWriting } from "../../../llm/generation/writings/index.js";
-import type { Effort } from "../../../llm/shared/vocabulary.js";
+import type { Decisions } from "../../../llm/decision/decisions.js";
+import {
+  interpretEffort,
+  interpretOptionAspects,
+  interpretRecommendation,
+  itemEffortQuestion,
+  optionAspectAnswer,
+  optionAspectsQuestion,
+  recommendationQuestion,
+} from "../../../llm/decision/questions/index.js";
+import type { Generation } from "../../../llm/generation/generation.js";
+import { checkPointDetails, type HowDraft, type ItemDraft, type PlanDraft, planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
+import type { AiUnreachableError } from "../../../llm/shared/errors.js";
+import type { TaskMaterial } from "../../../llm/shared/materials.js";
+import { ASPECTS, type Effort } from "../../../llm/shared/vocabulary.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
@@ -106,6 +120,93 @@ function itemsToRate(draft: PlanDraft): ItemDraft[] {
   });
 }
 
+
+type Ai = { readonly decisions: Decisions["Service"]; readonly generation: Generation["Service"]; readonly task: typeof TaskMaterial.Type };
+
+/**
+ * 選ぶ分かれ道に、選択肢ごとの得るもの・失うもの・判断できなかった観点と、おすすめを付ける（action-definition.value.ts の Option・Decision）。
+ * 観点と勧める選択肢は Decisions が決め、中身と理由は Generation が書く。確かめる分かれ道は好みで選ぶものではないので、比べる材料を作らない。
+ * 比べる材料を作れない分かれ道があれば null（材料のない分かれ道を出すより、計画を立てられなかったことにする）。
+ */
+const compareDecision = (definition: Definition, ai: Ai): Effect.Effect<Definition | null, AiUnreachableError> =>
+  Effect.gen(function* () {
+    const how = definition.how;
+    if (how.type !== "decision") return definition;
+    const options: Array<(typeof how.options)[number]> = [];
+    for (const option of how.options) {
+      if (option.then.type !== "planned") {
+        options.push(option);
+        continue;
+      }
+      const plan = yield* compareTree(option.then.plan, ai);
+      if (plan === null) return null;
+      options.push({ ...option, then: { type: "planned", plan } });
+    }
+    if (how.kind === "確かめる") {
+      return { ...definition, how: { ...how, options: options.map((option) => ({ ...option, gains: [], costs: [], unclear: [] })), recommendation: null } };
+    }
+    const drafts = options.map((option) => ({ label: option.label, then: thenOf(option) }));
+    const asked = yield* ai.decisions.ask(optionAspectsQuestion, { task: ai.task, question: how.question, options: drafts, aspects: ASPECTS });
+    const aspects = interpretOptionAspects({ options: drafts, aspects: ASPECTS }, optionAspectAnswer(asked.answers));
+    if (aspects.every((a) => a.gains.length + a.costs.length === 0)) return null;
+    const withAspects = drafts.map((draft, i) => ({ ...draft, gains: aspects[i]!.gains.map((p) => p.aspect), costs: aspects[i]!.costs.map((p) => p.aspect) }));
+    const written = yield* ai.generation.write(pointDetailsWriting, { task: ai.task, question: how.question, options: withAspects });
+    const details = checkPointDetails({ options: withAspects }, written.answer);
+    if (details._tag === "Unanswered") return null;
+    // 書いた順ではなく、Decisions の確率の高い順に並べる（Generation に並べ替えさせない）
+    const pointsOf = (want: ReadonlyArray<{ readonly aspect: (typeof ASPECTS)[number] }>, got: ReadonlyArray<{ readonly aspect: (typeof ASPECTS)[number]; readonly detail: string }>) =>
+      want.map(({ aspect }) => ({ aspect, detail: got.find((point) => point.aspect === aspect)!.detail }));
+    const compared = options.map((option, i) => ({
+      ...option,
+      gains: pointsOf(aspects[i]!.gains, details.value.options[i]!.gains),
+      costs: pointsOf(aspects[i]!.costs, details.value.options[i]!.costs),
+      unclear: aspects[i]!.unclear,
+    }));
+    const recommendation = yield* recommend(how.question, compared, withAspects, ai);
+    return { ...definition, how: { ...how, options: compared, recommendation } };
+  });
+
+/** おすすめ。Decisions が閾値以上で選び、Generation が理由を書けたときだけ（迷ったまま・理由のないまま勧めない） */
+const recommend = (
+  question: string,
+  options: ReadonlyArray<{ readonly label: string; readonly gains: ReadonlyArray<{ readonly aspect: (typeof ASPECTS)[number]; readonly detail: string }>; readonly costs: ReadonlyArray<{ readonly aspect: (typeof ASPECTS)[number]; readonly detail: string }> }>,
+  withAspects: ReadonlyArray<{ readonly label: string; readonly then: string; readonly gains: ReadonlyArray<(typeof ASPECTS)[number]>; readonly costs: ReadonlyArray<(typeof ASPECTS)[number]> }>,
+  ai: Ai,
+) =>
+  Effect.gen(function* () {
+    const asked = yield* ai.decisions.ask(recommendationQuestion, { task: ai.task, question, options: withAspects });
+    const index = interpretRecommendation(asked.answers.recommendation);
+    const chosen = index === null ? undefined : options[index];
+    if (chosen === undefined) return null;
+    const written = yield* ai.generation.write(recommendationReasonWriting, {
+      task: ai.task,
+      question,
+      options: options.map(({ label, gains, costs }) => ({ label, gains, costs })),
+      recommended: chosen.label,
+    });
+    if (written.answer._tag === "Unanswered" || written.answer.value.reason.trim() === "") return null;
+    return { label: chosen.label, reason: written.answer.value.reason };
+  });
+
+function compareTree(tree: DraftTree, ai: Ai): Effect.Effect<DraftTree | null, AiUnreachableError> {
+  return Effect.gen(function* () {
+    const items: Array<DraftTree["items"][number]> = [];
+    for (const entry of tree.items) {
+      if ("kind" in entry) items.push(entry);
+      else if ("items" in entry) {
+        const nested = yield* compareTree(entry, ai);
+        if (nested === null) return null;
+        items.push(nested);
+      } else {
+        const compared = yield* compareDecision(entry, ai);
+        if (compared === null) return null;
+        items.push(compared);
+      }
+    }
+    return { ...tree, items };
+  });
+}
+
 const summaryOfHow = (how: HowDraft) =>
   how.type === "human" ? "人がやる" : how.type === "claude" ? `Claude Code が${how.tools === "直す" ? "直す" : "調べる"}` : how.type === "write" ? "外へ書き込む" : how.type === "condition" ? "待つ" : "分かれ道";
 
@@ -151,7 +252,8 @@ export class Planner extends Context.Service<
             // 決まらなければ重いほうに倒す（すぐ済むと扱うと、優先度を低く見積もる）
             efforts.set(item.title, effort === "判断できなかった" ? "hard" : effort);
           }
-          return keepOwnEffects(treeOf(plan, (title) => efforts.get(title) ?? "easy"), new Set(facts.map((fact) => fact.uri)));
+          const tree = keepOwnEffects(treeOf(plan, (title) => efforts.get(title) ?? "easy"), new Set(facts.map((fact) => fact.uri)));
+          return yield* compareTree(tree, { decisions: decisions.value, generation: generation.value, task: taskMaterialOf(task, facts) });
         });
 
       const saveAndPrioritize = (task: Task) =>

@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
-import { itemEffortQuestion, priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
+import { itemEffortQuestion, optionAspectsQuestion, priorityLevelQuestion, recommendationQuestion } from "../../../llm/decision/questions/index.js";
 import { classified, decisionsTest } from "../../../llm/decision/test-double.js";
-import { planWriting } from "../../../llm/generation/writings/index.js";
+import { planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { create, type Task } from "../../../domain/task/task.js";
@@ -42,10 +42,49 @@ const draft = {
   },
 };
 
-const layerWith = (plan: () => ReturnType<typeof answered> | ReturnType<typeof unanswered>, effort = classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 })) => {
+type AspectsInput = { options: ReadonlyArray<unknown>; aspects: ReadonlyArray<string> };
+type DetailsInput = { options: ReadonlyArray<{ label: string; gains: ReadonlyArray<string>; costs: ReadonlyArray<string> }> };
+
+/** 選択肢 0 は最初の観点が良く 2 つ目が悪い、選択肢 1 はその逆。ほかの観点は差がない */
+const tradeoffs = (input: unknown) => {
+  const { options, aspects } = input as AspectsInput;
+  return Object.fromEntries(
+    options.flatMap((_o, o) =>
+      aspects.map((_a, a) => [
+        `option${o}_aspect${a}`,
+        a === 0 ? classified(o === 0 ? { 良い: 0.9, 差がない: 0.05, 悪い: 0.05 } : { 良い: 0.05, 差がない: 0.05, 悪い: 0.9 })
+          : a === 1 ? classified(o === 0 ? { 良い: 0.05, 差がない: 0.05, 悪い: 0.9 } : { 良い: 0.9, 差がない: 0.05, 悪い: 0.05 })
+          : classified({ 良い: 0.05, 差がない: 0.9, 悪い: 0.05 }),
+      ]),
+    ),
+  );
+};
+const echoDetails = (input: unknown) =>
+  answered({
+    options: (input as DetailsInput).options.map((option) => ({
+      label: option.label,
+      gains: option.gains.map((aspect) => ({ aspect, detail: `${option.label}は${aspect}が良い` })),
+      costs: option.costs.map((aspect) => ({ aspect, detail: `${option.label}は${aspect}が悪い` })),
+    })),
+  });
+
+type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0] };
+
+const layerWith = (plan: () => ReturnType<typeof answered> | ReturnType<typeof unanswered>, effort = classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }), scripts: Scripts = {}) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const d = decisionsTest({ [itemEffortQuestion.purpose]: () => ({ effort }), [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }) });
-  const g = generationTest({ [planWriting.purpose]: () => plan() });
+  const d = decisionsTest({
+    [itemEffortQuestion.purpose]: () => ({ effort }),
+    [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }),
+    [optionAspectsQuestion.purpose]: tradeoffs,
+    [recommendationQuestion.purpose]: () => ({ recommendation: classified({ option0: 0.2, option1: 0.8 }) }),
+    ...scripts.decisions,
+  });
+  const g = generationTest({
+    [planWriting.purpose]: () => plan(),
+    [pointDetailsWriting.purpose]: echoDetails,
+    [recommendationReasonWriting.purpose]: () => answered({ reason: "確実さを取るほうがよい" }),
+    ...scripts.generation,
+  });
   const ai = AiServices.fromContext.pipe(Layer.provide(Layer.merge(d.layer, g.layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   return Planner.layer.pipe(Layer.provideMerge(Layer.mergeAll(prioritizer, sequentialIds("a")).pipe(Layer.provideMerge(stores))));
@@ -136,6 +175,95 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
               ],
             },
           }),
+        ),
+      ),
+    ));
+});
+
+describe("選ぶ分かれ道の、得るもの・失うものとおすすめ（action-definition.value.ts の Option・Decision）", () => {
+  const decisionOf = (task: Task) => {
+    const how = itemsOf(task.plan!).find((item) => item.definition.how.type === "decision")!.definition.how;
+    if (how.type !== "decision") throw new Error("分かれ道がない");
+    return how;
+  };
+
+  it.effect("観点ごとに Decisions が比べ、良い観点を得るもの・悪い観点を失うものにし、中身は Generation が書く", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      const decision = decisionOf(yield* reload);
+      assert.deepStrictEqual(
+        decision.options.map((option) => ({ label: option.label, gains: option.gains, costs: option.costs, unclear: option.unclear })),
+        [
+          { label: "merge する", gains: [{ aspect: "期日", detail: "merge するは期日が良い" }], costs: [{ aspect: "手間", detail: "merge するは手間が悪い" }], unclear: [] },
+          { label: "調べる", gains: [{ aspect: "手間", detail: "調べるは手間が良い" }], costs: [{ aspect: "期日", detail: "調べるは期日が悪い" }], unclear: [] },
+        ],
+      );
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("どれの確率も閾値に届かない観点は、判断できなかった観点にする（迷ったら黙って決めない）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      const unclear = decisionOf(yield* reload).options.map((option) => option.unclear);
+      assert.deepStrictEqual(unclear, [["あとの負担"], ["あとの負担"]]);
+    }).pipe(
+      Effect.provide(
+        layerWith(() => answered(draft), undefined, {
+          decisions: {
+            [optionAspectsQuestion.purpose]: (input) => ({
+              ...tradeoffs(input),
+              option0_aspect2: classified({ 良い: 0.4, 差がない: 0.3, 悪い: 0.3 }),
+              option1_aspect2: unanswered("Refused"),
+            }),
+          },
+        }),
+      ),
+    ));
+
+  it.effect("おすすめは、Decisions が閾値以上で選んだ選択肢で、理由は Generation が書く", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.deepStrictEqual(decisionOf(yield* reload).recommendation, { label: "調べる", reason: "確実さを取るほうがよい" });
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("おすすめの確率が閾値に届かなければ、勧めない", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.isNull(decisionOf(yield* reload).recommendation);
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { decisions: { [recommendationQuestion.purpose]: () => ({ recommendation: classified({ option0: 0.55, option1: 0.45 }) }) } }))));
+
+  it.effect("おすすめの理由を書けなければ、勧めない（理由のないおすすめは出さない）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.isNull(decisionOf(yield* reload).recommendation);
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { generation: { [recommendationReasonWriting.purpose]: () => unanswered("Refused") } }))));
+
+  it.effect("どの選択肢にも得るもの・失うものが作れなければ、計画を立てられなかったことにする（比べる材料のない分かれ道を出さない）", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Planner).revise(yield* seed);
+      assert.isFalse(result.ok);
+      assert.strictEqual((yield* reload).plan, null);
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { decisions: { [optionAspectsQuestion.purpose]: () => ({}) } }))));
+
+  it.effect("中身を Decisions の決めた観点のとおりに書けなければ、計画を立てられなかったことにする", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Planner).revise(yield* seed);
+      assert.isFalse(result.ok);
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { generation: { [pointDetailsWriting.purpose]: () => answered({ options: [] }) } }))));
+
+  it.effect("確かめる分かれ道には、得るもの・失うもの・おすすめを聞かない（好みで選ぶものではない）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      const decision = decisionOf(yield* reload);
+      assert.deepStrictEqual(
+        { recommendation: decision.recommendation, points: decision.options.map((o) => [o.gains, o.costs, o.unclear]) },
+        { recommendation: null, points: [[[], [], []], [[], [], []]] },
+      );
+    }).pipe(
+      Effect.provide(
+        layerWith(
+          () => answered({ plan: { ...draft.plan, items: draft.plan.items.map((item) => (item.how.type === "decision" ? { ...item, how: { ...item.how, kind: "確かめる" as const, howToCheck: "PR の CI を見る" } } : item)) } }),
+          undefined,
+          { decisions: { [optionAspectsQuestion.purpose]: () => { throw new Error("聞かない"); } } },
         ),
       ),
     ));

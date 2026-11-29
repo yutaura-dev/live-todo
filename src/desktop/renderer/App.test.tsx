@@ -50,10 +50,30 @@ const settingsWith = (status: AiSettingsView["status"], problem: AiSettingsView[
 });
 
 const planRows: NonNullable<TaskView["plan"]> = [
-  { kind: "item", id: "a1", title: "PR を読む", depth: 0, turn: "番が来ている", completes: false, how: "human", options: [], chosen: null, added: false },
-  { kind: "decision", id: "a2", title: "merge するか", depth: 0, turn: "番待ち", completes: false, how: "decision", options: ["merge する", "調べる"], chosen: null, added: true },
-  { kind: "item", id: "a3", title: "PR を merge する", depth: 0, turn: "番が来ている", completes: true, how: "write", options: [], chosen: null, added: false },
-  { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", options: [], chosen: null, added: false },
+  { kind: "item", id: "a1", title: "PR を読む", depth: 0, turn: "番が来ている", completes: false, how: "human", options: [], chosen: null, added: false, decision: null },
+  {
+    kind: "decision",
+    id: "a2",
+    title: "merge するか",
+    depth: 0,
+    turn: "番待ち",
+    completes: false,
+    how: "decision",
+    options: ["merge する", "調べる"],
+    chosen: null,
+    added: true,
+    decision: {
+      kind: "選ぶ",
+      howToCheck: null,
+      recommendation: { label: "調べる", reason: "型エラーが本番に出ると取り返しがつかないため" },
+      options: [
+        { label: "merge する", gains: [{ aspect: "期日", detail: "今日中にリリースできる" }], costs: [{ aspect: "確実さ", detail: "型エラーが本番で問題になるかもしれない" }], unclear: ["お金"], then: "このあと: merge する" },
+        { label: "調べる", gains: [{ aspect: "確実さ", detail: "影響が分かってから決められる" }], costs: [{ aspect: "期日", detail: "1 日ほど遅れる" }], unclear: [], then: "選んでから考える: 原因を調べる" },
+      ],
+    },
+  },
+  { kind: "item", id: "a3", title: "PR を merge する", depth: 0, turn: "番が来ている", completes: true, how: "write", options: [], chosen: null, added: false, decision: null },
+  { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", options: [], chosen: null, added: false, decision: null },
 ];
 
 const emptyInbox: InboxView = { proposals: [], undecided: [], accounts: [], writes: [], autonomy: [] };
@@ -325,6 +345,25 @@ describe("計画", () => {
   it("番待ちの分かれ道は、選択肢を見せるが選べない", async () => {
     const plan = await openFirst(fakeApi(cards).api);
     assert.isTrue((within(plan).getByRole("button", { name: "merge する" }) as HTMLButtonElement).disabled);
+  });
+
+  it("選ぶ分かれ道は、選択肢ごとの得るもの・失うもの・判断できなかった観点と、AI のおすすめを見せる", async () => {
+    const plan = await openFirst(fakeApi(cards).api);
+    const merge = within(plan).getByRole("list", { name: "「merge する」を選ぶと" });
+    assert.isNotNull(within(merge).getByText("今日中にリリースできる"));
+    assert.isNotNull(within(merge).getByText("型エラーが本番で問題になるかもしれない"));
+    assert.isNotNull(within(plan).getByText("判断できなかった観点: お金"));
+    assert.isNotNull(within(plan).getByText("型エラーが本番に出ると取り返しがつかないため"));
+    assert.isNotNull(within(plan).getByText("選んでから考える: 原因を調べる"));
+  });
+
+  it("確かめる分かれ道は、おすすめの代わりに確かめ方を見せる", async () => {
+    const checkRows = planRows.map((row) =>
+      row.kind === "decision" ? { ...row, decision: { kind: "確かめる" as const, howToCheck: "PR の CI の結果を見る", recommendation: null, options: row.decision!.options.map((o) => ({ ...o, gains: [], costs: [], unclear: [] })) } } : row,
+    );
+    const plan = await openFirst(fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: checkRows } } : undefined)).api);
+    assert.isNotNull(within(plan).getByText("PR の CI の結果を見る"));
+    assert.isNull(within(plan).queryByText("AI のおすすめ"));
   });
 
   it("事実から足した Action Item には印を付ける", async () => {

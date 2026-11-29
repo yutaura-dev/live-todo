@@ -9,7 +9,8 @@ export type PriorityLevel = typeof PriorityLevel.Type;
 export const Effort = Schema.Literals(["easy", "normal", "hard", "tedious"]);
 export type Effort = typeof Effort.Type;
 
-export const Aspect = Schema.Literals(["期日", "手間", "あとの負担", "お金", "確実さ", "取り返し", "セキュリティ", "ほかの人", "機会", "決まり", "出来"]);
+export const ASPECTS = ["期日", "手間", "あとの負担", "お金", "確実さ", "取り返し", "セキュリティ", "ほかの人", "機会", "決まり", "出来"] as const;
+export const Aspect = Schema.Literals(ASPECTS);
 export type Aspect = typeof Aspect.Type;
 
 export { DueDate } from "../../domain/values.js";
