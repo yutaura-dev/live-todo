@@ -8,12 +8,15 @@ import type { DecisionResult } from "../../../llm/decision/decisions.js";
 import {
   factBelongsToTaskQuestion,
   factRequestsWorkQuestion,
+  interpretEffort,
+  itemEffortQuestion,
   routingBand,
   workNeedsNewActionQuestion,
   workOutlivesTaskQuestion,
 } from "../../../llm/decision/questions/index.js";
 import { extractWorkWriting, proposalReasonWriting, taskDraftWriting } from "../../../llm/generation/writings/index.js";
 import type { Work } from "../../../llm/shared/materials.js";
+import type { Effort } from "../../../llm/shared/vocabulary.js";
 import type { CallRecord } from "../../../llm/shared/record.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
@@ -34,7 +37,7 @@ const sync = { kind: "sync" } as const;
 type Plan = {
   links: Task[];
   /** 紐づけた Task の計画で受ける作業（判定 2 で「計画に足す」） */
-  add: Array<{ taskId: string; work: Work }>;
+  add: Array<{ taskId: string; work: Work; effort: Effort }>;
   create: Array<{ title: string; brief: string; due: Work["due"] }>;
   propose: Array<{ kind: "新しい Task" | "既存の Task に足す"; title: string; brief: string; targetTaskId: string | null }>;
   undecided: boolean;
@@ -122,7 +125,11 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
                 完了したあとも残るかの確率: routingBand(workOutlivesTaskQuestion, outlives.answers.outlives),
               });
               if (placement === "計画に足す") {
-                plan.add.push({ taskId: task.id, work });
+                const rated = yield* decisions.ask(itemEffortQuestion, { task: yield* materialOf(task), item: { title: work.title, how: "人がやる" } });
+                noted(rated as never);
+                const effort = interpretEffort(rated.answers.effort);
+                // 決まらなければ重いほうに倒す（すぐ済むと扱うと、優先度を低く見積もる。planner と同じ）
+                plan.add.push({ taskId: task.id, work, effort: effort === "判断できなかった" ? "hard" : effort });
                 placed = true;
               }
               if (placement === "判断できなかった") return { ...plan, undecided: true };
@@ -191,9 +198,9 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
                 }
                 let next = attached.value;
                 // 事実が求める作業を、その Task の計画の最後に足す（どの事実から足したかを持つ。足したことは出来事に残り、更新マークになる）
-                for (const { work } of plan.add.filter((entry) => entry.taskId === task.id)) {
+                for (const { work, effort } of plan.add.filter((entry) => entry.taskId === task.id)) {
                   if (next.plan === null) continue;
-                  const added = appendItem(next.plan, { id: yield* ids.next, status: "まだ", definition: { title: work.title, effort: "normal", due: work.due, completes: false, how: { type: "human" } }, addedFrom: item.id, chosen: null });
+                  const added = appendItem(next.plan, { id: yield* ids.next, status: "まだ", definition: { title: work.title, effort, due: work.due, completes: false, how: { type: "human" } }, addedFrom: item.id, chosen: null });
                   const noted = yield* noteProgress(next, agent, added, item.id).pipe(Effect.option);
                   if (Option.isNone(noted)) {
                     blocked = true;

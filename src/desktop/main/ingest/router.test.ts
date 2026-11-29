@@ -320,6 +320,7 @@ describe("Router（届いた事実を振り分ける）", () => {
           }),
         [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
         [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }),
+        [itemEffortQuestion.purpose]: () => ({ effort: classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }) }),
         [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
       },
       generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }) },
@@ -443,4 +444,36 @@ describe(specOf(RoutingSpec, { scenario: "AI が決められなかった事実�
         }).layer,
       ),
     ));
+});
+
+describe(specOf(RoutingSpec.route) + "（事実から計画に足す Action Item の手間）", () => {
+  const addedEffort = Effect.gen(function* () {
+    const saved = Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
+    return itemsOf(saved.plan!).find((entry) => entry.addedFrom === "s1")?.definition.effort;
+  });
+  const layerFor = (effort: ReturnType<typeof classified> | ReturnType<typeof unanswered>) =>
+    layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+        [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }),
+        [itemEffortQuestion.purpose]: () => ({ effort }),
+        ...noPriority,
+      },
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }) },
+    }).layer;
+
+  it.effect("手間は Decisions に聞いて決める", () =>
+    Effect.gen(function* () {
+      yield* plannedTask;
+      yield* (yield* Router).route(yield* arrive);
+      assert.strictEqual(yield* addedEffort, "tedious");
+    }).pipe(Effect.provide(layerFor(classified({ easy: 0.05, normal: 0.05, hard: 0.1, tedious: 0.8 })))));
+
+  it.effect("手間が決まらなければ、重いほうに倒す（すぐ済むと扱うと、優先度を低く見積もる）", () =>
+    Effect.gen(function* () {
+      yield* plannedTask;
+      yield* (yield* Router).route(yield* arrive);
+      assert.strictEqual(yield* addedEffort, "hard");
+    }).pipe(Effect.provide(layerFor(unanswered("Refused")))));
 });
