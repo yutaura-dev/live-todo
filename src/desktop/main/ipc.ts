@@ -117,6 +117,8 @@ export const handleInbox = (raw: unknown) =>
               ? yield* proposals.routeFact(command.id, command.to)
               : command._tag === "AddGitHubAccount"
                 ? yield* accounts.addGitHub({ key: command.key, label: command.label })
+                : command._tag === "AddGmailAccount"
+                  ? yield* accounts.addGmail({ key: command.key, label: command.label })
                 : command._tag === "RemoveAccount"
                   ? yield* accounts.remove(command.id)
                   : command._tag === "RequestWrite"

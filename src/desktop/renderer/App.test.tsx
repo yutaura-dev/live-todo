@@ -326,6 +326,18 @@ describe("アカウント", () => {
     fireEvent.click(screen.getByRole("button", { name: "足してつなぐ" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddGitHubAccount", key: "work", label: "会社の GitHub" }]));
   });
+
+  it("Gmail のアカウントは、gws でログインしておくよう案内して、足してつなぐを送る（トークンの名前は出さない）", async () => {
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, emptyInbox);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    fireEvent.change(await screen.findByLabelText("種類"), { target: { value: "gmail" } });
+    fireEvent.change(screen.getByLabelText("名前（英小文字・数字・ハイフン）"), { target: { value: "private" } });
+    assert.isNotNull(screen.getByText(/gws auth login/));
+    assert.isNull(screen.queryByText(/LIVE_TODO_SECRET_GITHUB_/));
+    fireEvent.click(screen.getByRole("button", { name: "足してつなぐ" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddGmailAccount", key: "private", label: "private" }]));
+  });
 });
 describe("計画", () => {
   const openFirst = async (api: LiveTodoApi) => {

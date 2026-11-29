@@ -248,6 +248,7 @@ export const InboxCommand = Schema.Union([
     to: Schema.Union([Schema.TaggedStruct("NewTask", {}), Schema.TaggedStruct("Ignore", {}), Schema.TaggedStruct("AttachTo", { taskId: Id })]),
   }),
   Schema.TaggedStruct("AddGitHubAccount", { key: Schema.String, label: Schema.String }),
+  Schema.TaggedStruct("AddGmailAccount", { key: Schema.String, label: Schema.String }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
   Schema.TaggedStruct("SyncNow", {}),
   Schema.TaggedStruct("RequestWrite", { taskId: Id, itemId: Id }),

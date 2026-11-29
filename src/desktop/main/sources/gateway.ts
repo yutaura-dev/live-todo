@@ -1,4 +1,7 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Context, Effect, Layer, Option, Schema } from "effect";
+import { GmailClientLive, Gws } from "../../../sources/gmail/gmail-client-live.js";
+import { fetchGmail } from "./gmail.js";
 import type { Account } from "../../../domain/account/account.js";
 import type { ObservedChange } from "../ingest/ingestor.js";
 import { fetchGitHub, type GitHubViewer, githubViewer } from "./github.js";
@@ -10,12 +13,19 @@ export class SourceFetchError extends Schema.TaggedError<SourceFetchError>()("So
 /** アカウントが持つ、つなぐのに要る情報（トークンそのものは持たず、.env.local のどの名前かだけ） */
 export const GitHubScope = Schema.Struct({ kind: Schema.Literal("github"), secret: Schema.String, login: Schema.String, teams: Schema.Array(Schema.String) });
 export type GitHubScope = typeof GitHubScope.Type;
+/** Gmail の認証は gws が持つ（アプリはトークンを持たない）。どのメールアドレスかだけを持つ */
+export const GmailScope = Schema.Struct({ kind: Schema.Literal("gmail"), email: Schema.String });
+
+const gwsLayer = Gws.layer.pipe(Layer.provide(NodeServices.layer));
+const Profile = Schema.Struct({ emailAddress: Schema.String });
 
 /** 外の Source を呼ぶ口（テストでは差し替える） */
 export class SourceGateway extends Context.Service<
   SourceGateway,
   {
     githubViewer(secret: string): Effect.Effect<Option.Option<GitHubViewer>, SourceFetchError>;
+    /** gws でログインしている Gmail のメールアドレス（読めなければ none） */
+    gmailEmail(): Effect.Effect<Option.Option<string>, SourceFetchError>;
     fetch(account: Account, cursor: unknown): Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>;
   }
 >()("live-todo/desktop/SourceGateway") {
@@ -28,8 +38,21 @@ export class SourceGateway extends Context.Service<
           if (token === undefined || token.trim() === "") return Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }));
           return githubViewer(token);
         },
+        gmailEmail: () =>
+          Effect.gen(function* () {
+            const result = yield* (yield* Gws).run(["gmail", "users", "getProfile", "--params", JSON.stringify({ userId: "me" })]);
+            if (result.exitCode !== 0) return Option.none<string>();
+            return Option.map(Schema.decodeUnknownOption(Schema.fromJsonString(Profile))(result.stdout), (profile) => profile.emailAddress);
+          }).pipe(Effect.provide(gwsLayer), Effect.orElseSucceed(() => Option.none<string>())),
         fetch: (account, cursor) =>
           Effect.gen(function* () {
+            const gmail = Schema.decodeUnknownOption(GmailScope)(account.scope);
+            if (Option.isSome(gmail)) {
+              return yield* fetchGmail(account.origin, cursor).pipe(
+                Effect.provide(GmailClientLive.pipe(Layer.provide(gwsLayer))),
+                Effect.mapError((error) => new SourceFetchError({ reason: "status" in error && (error.status === 401 || error.status === 403) ? "トークンが通らない" : "Source のエラー" })),
+              );
+            }
             const scope = yield* Schema.decodeUnknownEffect(GitHubScope)(account.scope).pipe(Effect.mapError(() => new SourceFetchError({ reason: "想定外の応答" })));
             const token = env[scope.secret];
             if (token === undefined || token.trim() === "") return yield* new SourceFetchError({ reason: "トークンが通らない" });
