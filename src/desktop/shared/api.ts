@@ -249,6 +249,7 @@ export const InboxCommand = Schema.Union([
   }),
   Schema.TaggedStruct("AddGitHubAccount", { key: Schema.String, label: Schema.String }),
   Schema.TaggedStruct("AddGmailAccount", { key: Schema.String, label: Schema.String }),
+  Schema.TaggedStruct("AddSlackAccount", { key: Schema.String, label: Schema.String, workspace: Schema.String, userAgent: Schema.String }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
   Schema.TaggedStruct("SyncNow", {}),
   Schema.TaggedStruct("RequestWrite", { taskId: Id, itemId: Id }),

@@ -2,6 +2,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { GmailClientLive, Gws } from "../../../sources/gmail/gmail-client-live.js";
 import { fetchGmail } from "./gmail.js";
+import { FetchHttpClient } from "effect/http";
+import { Redacted } from "effect";
+import { SlackClient } from "../../../sources/slack/slack-client.js";
+import { SlackClientLive } from "../../../sources/slack/slack-client-live.js";
+import { fetchSlackSaved } from "./slack.js";
 import type { Account } from "../../../domain/account/account.js";
 import type { ObservedChange } from "../ingest/ingestor.js";
 import { fetchGitHub, type GitHubViewer, githubViewer } from "./github.js";
@@ -16,6 +21,17 @@ export type GitHubScope = typeof GitHubScope.Type;
 /** Gmail の認証は gws が持つ（アプリはトークンを持たない）。どのメールアドレスかだけを持つ */
 export const GmailScope = Schema.Struct({ kind: Schema.Literal("gmail"), email: Schema.String });
 
+/** Slack はブラウザのセッション（xoxc- のトークンと d の Cookie）で読む（ADR-0010）。秘密は .env.local の名前だけを持つ。User-Agent はセッションを取ったブラウザのもの */
+export const SlackScope = Schema.Struct({ kind: Schema.Literal("slack"), workspace: Schema.String, userAgent: Schema.String, secret: Schema.String, cookieSecret: Schema.String });
+export type SlackScope = typeof SlackScope.Type;
+
+const slackLayer = (env: Readonly<Record<string, string | undefined>>, scope: SlackScope) => {
+  const token = env[scope.secret];
+  const cookie = env[scope.cookieSecret];
+  if (token === undefined || token.trim() === "" || cookie === undefined || cookie.trim() === "") return null;
+  return SlackClientLive({ workspace: scope.workspace, token: Redacted.make(token), cookie: Redacted.make(cookie), userAgent: scope.userAgent }).pipe(Layer.provide(FetchHttpClient.layer));
+};
+
 const gwsLayer = Gws.layer.pipe(Layer.provide(NodeServices.layer));
 const Profile = Schema.Struct({ emailAddress: Schema.String });
 
@@ -26,6 +42,8 @@ export class SourceGateway extends Context.Service<
     githubViewer(secret: string): Effect.Effect<Option.Option<GitHubViewer>, SourceFetchError>;
     /** gws でログインしている Gmail のメールアドレス（読めなければ none） */
     gmailEmail(): Effect.Effect<Option.Option<string>, SourceFetchError>;
+    /** Slack のセッションの持ち主（通らなければ none） */
+    slackUser(scope: SlackScope): Effect.Effect<Option.Option<{ userId: string; team: string }>, SourceFetchError>;
     fetch(account: Account, cursor: unknown): Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>;
   }
 >()("live-todo/desktop/SourceGateway") {
@@ -44,8 +62,29 @@ export class SourceGateway extends Context.Service<
             if (result.exitCode !== 0) return Option.none<string>();
             return Option.map(Schema.decodeUnknownOption(Schema.fromJsonString(Profile))(result.stdout), (profile) => profile.emailAddress);
           }).pipe(Effect.provide(gwsLayer), Effect.orElseSucceed(() => Option.none<string>())),
+        slackUser: (scope) => {
+          const layer = slackLayer(env, scope);
+          if (layer === null) return Effect.succeed(Option.none());
+          return Effect.gen(function* () {
+            const me = yield* (yield* SlackClient).authTest;
+            return Option.some({ userId: me.userId, team: me.team });
+          }).pipe(Effect.provide(layer), Effect.orElseSucceed(() => Option.none()));
+        },
         fetch: (account, cursor) =>
           Effect.gen(function* () {
+            const slack = Schema.decodeUnknownOption(SlackScope)(account.scope);
+            if (Option.isSome(slack)) {
+              const layer = slackLayer(env, slack.value);
+              if (layer === null) return yield* new SourceFetchError({ reason: "トークンが通らない" });
+              return yield* fetchSlackSaved(account.origin, slack.value.workspace, cursor).pipe(
+                Effect.provide(layer),
+                Effect.catchTags({
+                  SlackRateLimitedError: () => Effect.fail(new SourceFetchError({ reason: "回数の上限" })),
+                  SlackRequestError: (error) =>
+                    Effect.fail(new SourceFetchError({ reason: error.error === "invalid_auth" || error.error === "not_authed" || error.error === "token_revoked" ? "トークンが通らない" : "Source のエラー" })),
+                }),
+              );
+            }
             const gmail = Schema.decodeUnknownOption(GmailScope)(account.scope);
             if (Option.isSome(gmail)) {
               return yield* fetchGmail(account.origin, cursor).pipe(

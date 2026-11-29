@@ -338,6 +338,20 @@ describe("アカウント", () => {
     fireEvent.click(screen.getByRole("button", { name: "足してつなぐ" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddGmailAccount", key: "private", label: "private" }]));
   });
+
+  it("Slack のアカウントは、.env.local に書くセッションの名前を見せ、ワークスペースと User-Agent を添えて足してつなぐを送る", async () => {
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, emptyInbox);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    fireEvent.change(await screen.findByLabelText("種類"), { target: { value: "slack" } });
+    fireEvent.change(screen.getByLabelText("名前（英小文字・数字・ハイフン）"), { target: { value: "acme" } });
+    fireEvent.change(screen.getByLabelText("ワークスペースのドメイン"), { target: { value: "acme.slack.com" } });
+    fireEvent.change(screen.getByLabelText("セッションを取ったブラウザの User-Agent"), { target: { value: "Mozilla/5.0" } });
+    assert.isNotNull(screen.getByText(/LIVE_TODO_SECRET_SLACK_ACME_TOKEN/));
+    assert.isNotNull(screen.getByText(/LIVE_TODO_SECRET_SLACK_ACME_COOKIE/));
+    fireEvent.click(screen.getByRole("button", { name: "足してつなぐ" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddSlackAccount", key: "acme", label: "acme", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" }]));
+  });
 });
 describe("計画", () => {
   const openFirst = async (api: LiveTodoApi) => {

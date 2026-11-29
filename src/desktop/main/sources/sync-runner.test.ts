@@ -33,9 +33,10 @@ function layerWith(
   fetch: () => Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>,
   viewer: Option.Option<{ login: string; teams: string[] }> = Option.some({ login: "me", teams: [] }),
   gmailEmail: Option.Option<string> = Option.some("me@example.com"),
+  slackUser: Option.Option<{ userId: string; team: string }> = Option.some({ userId: "U0", team: "acme" }),
 ) {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => Effect.succeed(viewer), gmailEmail: () => Effect.succeed(gmailEmail), fetch: () => fetch() }));
+  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => Effect.succeed(viewer), gmailEmail: () => Effect.succeed(gmailEmail), slackUser: () => Effect.succeed(slackUser), fetch: () => fetch() }));
   const ai = AiServices.fromContext;
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway).pipe(Layer.provideMerge(stores));
@@ -53,6 +54,31 @@ const start = Effect.gen(function* () {
 });
 
 describe("アカウントを足してつなぐ", () => {
+  it.effect("Slack のアカウントは、.env.local のセッションで持ち主を確かめ、ワークスペースで origin を決める", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const reply = yield* (yield* AccountService).addSlack({ key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" });
+      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secret: reply.value.secret } : reply, {
+        id: "slack-acme",
+        origin: "slack://acme.slack.com",
+        status: "つないでいる",
+        secret: "LIVE_TODO_SECRET_SLACK_ACME_TOKEN",
+      });
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("Slack のセッションが通らなければ、どの名前を確かめればよいかを返す", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* (yield* AccountService).addSlack({ key: "acme", label: "x", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" }), {
+        ok: false,
+        reason: "Slack のセッションが通りません。.env.local の LIVE_TODO_SECRET_SLACK_ACME_TOKEN と LIVE_TODO_SECRET_SLACK_ACME_COOKIE、ワークスペースのドメイン、User-Agent を確かめてください",
+      });
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, Option.none()))));
+
+  it.effect("Slack のワークスペースのドメインでなければ断る", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* (yield* AccountService).addSlack({ key: "acme", label: "x", workspace: "evil.example.com", userAgent: "Mozilla/5.0" }), { ok: false, reason: "ワークスペースのドメインは <名前>.slack.com の形で書いてください" });
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
   it.effect("Gmail のアカウントは、gws で確かめたメールアドレスで origin を決める（トークンは gws が持つ）", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);

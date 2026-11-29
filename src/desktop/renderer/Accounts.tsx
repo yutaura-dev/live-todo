@@ -2,17 +2,26 @@ import { useState } from "react";
 import { Button, SourceMarks } from "../../design/components.js";
 import type { AccountView, InboxCommand } from "../shared/api.js";
 
+const slackSecretOf = (key: string, part: "TOKEN" | "COOKIE") => `LIVE_TODO_SECRET_SLACK_${key.replaceAll("-", "_").toUpperCase()}_${part}`;
 const secretOf = (key: string) => `LIVE_TODO_SECRET_GITHUB_${key.replaceAll("-", "_").toUpperCase()}_TOKEN`;
 
-/** アカウント（GitHub・Gmail）。GitHub のトークンは .env.local に書き、Gmail の認証は gws が持つ。どちらもアプリの画面には出さない */
+/** アカウント（GitHub・Gmail・Slack）。GitHub のトークンと Slack のセッションは .env.local に書き、Gmail の認証は gws が持つ。どれもアプリの画面には出さない */
 export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onCommand: (command: InboxCommand) => Promise<string | null> }) {
-  const [kind, setKind] = useState<"github" | "gmail">("github");
+  const [kind, setKind] = useState<"github" | "gmail" | "slack">("github");
+  const [workspace, setWorkspace] = useState("");
+  const [userAgent, setUserAgent] = useState("");
   const [key, setKey] = useState("");
   const [label, setLabel] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const add = async () => {
     const name = label.trim() === "" ? key : label.trim();
-    const result = await props.onCommand(kind === "gmail" ? { _tag: "AddGmailAccount", key, label: name } : { _tag: "AddGitHubAccount", key, label: name });
+    const result = await props.onCommand(
+      kind === "gmail"
+        ? { _tag: "AddGmailAccount", key, label: name }
+        : kind === "slack"
+          ? { _tag: "AddSlackAccount", key, label: name, workspace: workspace.trim(), userAgent: userAgent.trim() }
+          : { _tag: "AddGitHubAccount", key, label: name },
+    );
     setProblem(result);
     if (result === null) {
       setKey("");
@@ -59,9 +68,10 @@ export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onComman
         <h3>アカウントを足す</h3>
         <label className="ui-field">
           種類
-          <select className="ui-input" value={kind} onChange={(event) => setKind(event.target.value === "gmail" ? "gmail" : "github")}>
+          <select className="ui-input" value={kind} onChange={(event) => setKind(event.target.value === "gmail" ? "gmail" : event.target.value === "slack" ? "slack" : "github")}>
             <option value="github">GitHub</option>
             <option value="gmail">Gmail</option>
+            <option value="slack">Slack</option>
           </select>
         </label>
         <label className="ui-field">
@@ -73,6 +83,23 @@ export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onComman
           <input className="ui-input" value={label} onChange={(event) => setLabel(event.target.value)} />
         </label>
         {kind === "github" && key !== "" && <p className="ui-sub">トークンを .env.local の {secretOf(key)} に書いてから、足してください（アプリを起動し直すと読み込みます）</p>}
+        {kind === "slack" && (
+          <>
+            <label className="ui-field">
+              ワークスペースのドメイン
+              <input className="ui-input" placeholder="acme.slack.com" value={workspace} onChange={(event) => setWorkspace(event.target.value)} />
+            </label>
+            <label className="ui-field">
+              セッションを取ったブラウザの User-Agent
+              <input className="ui-input" value={userAgent} onChange={(event) => setUserAgent(event.target.value)} />
+            </label>
+            {key !== "" && (
+              <p className="ui-sub">
+                ブラウザの Slack のセッション（xoxc- のトークンと d の Cookie）を、.env.local の {slackSecretOf(key, "TOKEN")} と {slackSecretOf(key, "COOKIE")} に書いてから、足してください。User-Agent は、そのセッションを取ったブラウザのものと同じにしてください（違うと、全端末がログアウトされることがあります）
+              </p>
+            )}
+          </>
+        )}
         {kind === "gmail" && <p className="ui-sub">Gmail は gws で読みます。先にターミナルで gws auth login を実行して、読むアカウントでログインしてください（アプリはトークンを持ちません）</p>}
         {problem && (
           <p className="ui-role-problem" role="alert">

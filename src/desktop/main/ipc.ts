@@ -119,6 +119,8 @@ export const handleInbox = (raw: unknown) =>
                 ? yield* accounts.addGitHub({ key: command.key, label: command.label })
                 : command._tag === "AddGmailAccount"
                   ? yield* accounts.addGmail({ key: command.key, label: command.label })
+                : command._tag === "AddSlackAccount"
+                  ? yield* accounts.addSlack({ key: command.key, label: command.label, workspace: command.workspace, userAgent: command.userAgent })
                 : command._tag === "RemoveAccount"
                   ? yield* accounts.remove(command.id)
                   : command._tag === "RequestWrite"
