@@ -15,13 +15,16 @@ export type Aspect = typeof Aspect.Type;
 
 export { DueDate } from "../../domain/values.js";
 
+/** 待つ見込みの上限。Generation が書いた日数をそのまま数えるので、巨大な値で数えきれなくならないように絞る（1 年より長い待ちは、優先度の余裕で比べる意味がない） */
+export const MAX_WAIT_DAYS = 365;
+const WaitDays = Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: MAX_WAIT_DAYS }));
 export const WaitEstimate = Schema.Struct({
   /** 元の書き方（「2〜3 営業日」） */
   text: Schema.String,
-  minDays: Schema.Number,
-  maxDays: Schema.Number,
+  minDays: WaitDays,
+  maxDays: WaitDays,
   businessDays: Schema.Boolean,
-});
+}).check(Schema.makeFilter((wait) => wait.minDays <= wait.maxDays || "短いほうの日数が、長いほうを超えている"));
 export type WaitEstimate = typeof WaitEstimate.Type;
 
 export const TaskStatus = Schema.Literals(["やること", "完了待ち", "終わった"]);

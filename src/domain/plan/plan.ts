@@ -1,5 +1,5 @@
 import { Effect, Option, Schema } from "effect";
-import { Aspect, Effort } from "../../llm/shared/vocabulary.js";
+import { Aspect, Effort, WaitEstimate as WaitEstimateSchema } from "../../llm/shared/vocabulary.js";
 import { CompletionEffect, withdraw as withdrawEffect } from "../completion-effect/completion-effect.js";
 import { guard } from "../denied.js";
 import { DueDate } from "../values.js";
@@ -90,7 +90,7 @@ const HowSchema = Schema.Union([
     name: Schema.String,
     label: Schema.String,
     afterStart: Schema.optional(Schema.Boolean),
-    expectedWait: Schema.optional(Schema.NullOr(Schema.Struct({ text: Schema.String, minDays: Schema.Number, maxDays: Schema.Number, businessDays: Schema.Boolean }))),
+    expectedWait: Schema.optional(Schema.NullOr(WaitEstimateSchema)),
   }),
   Schema.Struct({ type: Schema.Literal("write"), subjectUri: Schema.String, operation: Schema.String, paramsJson: Schema.String, trigger: Trigger, placeUri: Schema.optional(Schema.NullOr(Schema.String)) }),
   Schema.Struct({
