@@ -1398,3 +1398,180 @@
   line-height: 18px;
   opacity: 0.8;
 }
+
+.wf-settings-nav a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wf-settings-nav-off {
+  padding: 4px 8px;
+  color: var(--wf-sub);
+}
+
+.wf-policy th[scope="rowgroup"] {
+  padding-block-start: 16px;
+  color: var(--wf-sub);
+  font-size: 12px;
+  text-align: start;
+}
+
+.wf-policy td:last-child {
+  text-align: start;
+}
+
+.wf-segmented {
+  display: inline-flex;
+  border: var(--wf-line) solid var(--wf-line-color);
+  border-radius: 4px;
+}
+
+.wf-segmented label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 32px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+
+.wf-segmented label + label {
+  border-inline-start: var(--wf-line) solid var(--wf-line-color);
+}
+
+.wf-segmented label:has(input:checked) {
+  color: var(--wf-accent);
+  font-weight: 700;
+}
+
+.wf-fact--mine {
+  border: 2px solid var(--wf-text);
+}
+
+.wf-fact--off {
+  background: var(--wf-surface);
+  color: var(--wf-sub);
+}
+
+.wf-modal-host {
+  position: relative;
+  block-size: 100%;
+}
+
+.wf-modal-behind {
+  block-size: 100%;
+}
+
+.wf-modal-layer {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 0.3);
+}
+
+.wf-dialog--over {
+  position: static;
+  max-block-size: calc(100% - 48px);
+  margin: 0;
+  overflow: auto;
+}
+
+.wf-dialog--wide {
+  inline-size: min(640px, 92vw);
+}
+
+.wf-dialog-body {
+  display: grid;
+  gap: 16px;
+}
+
+.wf-dialog-body h1 {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.wf-steps {
+  display: flex;
+  gap: 16px;
+  color: var(--wf-sub);
+  font-size: 12px;
+}
+
+.wf-steps [aria-current="step"] {
+  color: var(--wf-text);
+  font-weight: 700;
+}
+
+.wf-choices {
+  display: grid;
+  gap: 8px;
+}
+
+.wf-choice {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  padding: 8px;
+  border: var(--wf-line) solid var(--wf-line-color);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.wf-choice:has(input:checked) {
+  border: 2px solid var(--wf-accent);
+}
+
+.wf-choice input {
+  margin-block-start: 6px;
+}
+
+.wf-code {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.wf-field input[aria-invalid="true"] {
+  border: 2px solid var(--wf-error);
+}
+
+.wf-inline-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wf-inline-fields label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wf-inline-fields input:not([type="radio"], [type="checkbox"]) {
+  inline-size: 64px;
+  min-block-size: 32px;
+  padding: 4px 8px;
+  border: var(--wf-line) solid var(--wf-line-color);
+  border-radius: 4px;
+}
+
+.wf-dialog-actions {
+  display: flex;
+  justify-content: end;
+  gap: 8px;
+}
+
+/* 縦に長いダイアログでも、主要操作がスクロールの外に出ないように下に留める */
+.wf-dialog--over .wf-dialog-actions {
+  position: sticky;
+  inset-block-end: -24px;
+  margin-block-end: -24px;
+  padding-block: 16px 24px;
+  border-block-start: var(--wf-line) solid var(--wf-line-color);
+  background: var(--wf-bg);
+}
