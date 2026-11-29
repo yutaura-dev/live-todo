@@ -568,3 +568,42 @@ describe("切り出した・まとめた書き込みの Action Item（PR #46 の
     }).pipe(Effect.provide(layer));
   });
 });
+
+describe("選び直しでやらなくなった書き込みの Action Item（PR #50 のレビュー）", () => {
+  it.effect("前の枝の書き込みが承認待ちのまま選び直すと、その書き込みを取りやめ、承認しても書き込まない", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      let n = 0;
+      const merge = { title: "merge する", effort: "easy" as const, due: null, completes: true, how: { type: "write" as const, subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: '{"method":"squash"}', trigger: "on_request" as const } };
+      const close = { title: "閉じる", effort: "easy" as const, due: null, completes: true, how: { type: "human" as const } };
+      const { plan } = fromDrafts(
+        {
+          type: "serial",
+          items: [
+            {
+              title: "merge するか決める",
+              effort: "easy",
+              due: null,
+              completes: false,
+              how: { type: "decision", kind: "選ぶ", question: "merge するか", howToCheck: null, options: [{ label: "merge する", then: { type: "planned", plan: { type: "serial", items: [merge] } } }, { label: "閉じる", then: { type: "planned", plan: { type: "serial", items: [close] } } }] },
+            },
+          ],
+        },
+        () => `r${++n}`,
+      );
+      yield* (yield* TaskStore).save(yield* revisePlan(yield* create({ id: "t1", title: "PR を merge する", actor: { kind: "user" }, origin: "手で足した" }), { kind: "agent" }, plan));
+      const planner = yield* Planner;
+      yield* planner.act("t1", { _tag: "ChooseOption", itemId: "r1", option: 0 });
+      const mergeId = itemsOf((yield* taskOf).plan!).find((item) => item.definition.title === "merge する")!.id;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", mergeId);
+      yield* planner.act("t1", { _tag: "RechooseOption", itemId: "r1", option: 1 });
+      yield* service.withdrawSkipped("t1");
+      const writeId = requested.ok ? requested.value.id : "";
+      assert.strictEqual(Option.getOrThrow(yield* writes.find(writeId)).stage, "取りやめた");
+      assert.deepStrictEqual(yield* service.approve(writeId), { ok: false, reason: "確認中のときだけ" });
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+});

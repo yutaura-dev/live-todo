@@ -13,7 +13,7 @@ import { unanswered } from "../../llm/shared/answer.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar, Prioritizer } from "./prioritizer.js";
 import { create, revisePlan, setDue } from "../../domain/task/task.js";
-import { fromDrafts, itemsOf } from "../../domain/plan/plan.js";
+import { chooseOption, fillBranch, fromDrafts, itemsOf, rechooseOption } from "../../domain/plan/plan.js";
 import { prioritizations } from "../../store/schema.js";
 import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
 import { decisionsTest } from "../../llm/decision/test-double.js";
@@ -195,6 +195,19 @@ describe("計画の行（planRowsOf）", () => {
   it("比べたうえで勧めなかった選ぶ分かれ道は、比べたものとして見せる", () => {
     assert.deepStrictEqual(planRowsOf(decisionPlan({ recommendation: null })).map((row) => row.decision?.compared), [true]);
   });
+
+  it.effect("選び直したあとは、枝ごとに別の行として出し、取りやめた枝はそうと分かる見出しにする", () =>
+    Effect.gen(function* () {
+      const user = { kind: "user" } as const;
+      let n = 0;
+      const nextId = () => `b${++n}`;
+      const laterPlan = (title: string) => fromDrafts({ type: "serial", items: [{ title, effort: "easy", due: null, completes: true, how: { type: "human" } }] }, nextId).plan;
+      const chosen = fillBranch(yield* chooseOption(decisionPlan({}), "a1", 0, user, nextId), "a1", laterPlan("merge する"));
+      const rechosen = fillBranch(yield* rechooseOption(chosen, "a1", 1, user, nextId), "a1", laterPlan("原因を調べる"));
+      const branches = planRowsOf(rechosen).filter((row) => row.kind === "branch");
+      assert.deepStrictEqual(branches.map((row) => row.title), ["「merge する」を選んでいた（選び直した）", "「調べる」を選んだ"]);
+      assert.strictEqual(new Set(branches.map((row) => row.id)).size, 2);
+    }));
 });
 
 const seedPlanned = (id: string, title: string, items: ReadonlyArray<string>, facts: ReadonlyArray<string>) =>

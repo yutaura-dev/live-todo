@@ -59,13 +59,15 @@ const priorityOf = (p: Prioritization | undefined): PriorityView =>
 export function planRowsOf(plan: PlanGroup): PlanRow[] {
   const turns = turnsOf(plan);
   const rows: PlanRow[] = [];
+  let branches = 0;
   const walk = (group: PlanGroup, depth: number) => {
     for (const node of group.nodes) {
       if (node.type === "group") {
         rows.push({ kind: "group", id: `group-${rows.length}`, title: node.group.arrangement === "parallel" ? "同時に進める" : "順に進める", depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false, decision: null, condition: null });
         walk(node.group, depth + 1);
       } else if (node.type === "branch") {
-        rows.push({ kind: "branch", id: `branch-${node.decisionId}`, title: `「${node.option}」を選んだ${node.plan === null ? "（AI が先の計画を考えています）" : ""}`, depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false, decision: null, condition: null });
+        const title = node.state === "取りやめた" ? `「${node.option}」を選んでいた（選び直した）` : `「${node.option}」を選んだ${node.plan === null ? "（AI が先の計画を考えています）" : ""}`;
+        rows.push({ kind: "branch", id: `branch-${node.decisionId}-${branches++}`, title, depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false, decision: null, condition: null });
         if (node.plan !== null && node.state === "進めている") walk(node.plan, depth + 1);
       } else if (node.type === "item") {
         const { item } = node;

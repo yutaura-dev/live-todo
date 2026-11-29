@@ -11,7 +11,7 @@ import {
 } from "../../../domain/completion-effect/completion-effect.js";
 import { autoRequestWrite, completeByWrite, effectsOf, itemsOf, type PlanGroup, replaceEffect, turnOf } from "../../../domain/plan/plan.js";
 import { confirmCompletion, finishCompletion, noteEffects, receive, type Task } from "../../../domain/task/task.js";
-import { approve, cancel, fail, interrupt, requestWrite, settle, succeed, Write } from "../../../domain/write/write.js";
+import { approve, cancel, fail, interrupt, requestWrite, settle, succeed, withdraw, Write } from "../../../domain/write/write.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { AutonomyView, Reply, WriteView } from "../../shared/api.js";
@@ -79,6 +79,8 @@ export class WriteService extends Context.Service<
     autoRun(): Effect.Effect<ReadonlyArray<string>, StoreCorrupted>;
     /** 起動したとき、書き込み中のまま残っていた書き込みを、やり直さずに「書けたか分からない」から確かめる */
     recover(): Effect.Effect<void, StoreCorrupted>;
+    /** やらなくなった書き込みの Action Item の、承認待ちの書き込みを取りやめる（やめた方針の書き込みを、あとから承認して外に出さないため） */
+    withdrawSkipped(taskId: string): Effect.Effect<void, StoreCorrupted>;
   }
 >()("live-todo/desktop/WriteService") {
   static readonly layer = Layer.effect(
@@ -458,6 +460,24 @@ export class WriteService extends Context.Service<
           }
         });
 
+      const withdrawSkippedOf = (taskId: string) =>
+        Effect.gen(function* () {
+          const task = yield* tasks.find(taskId);
+          if (Option.isNone(task) || task.value.plan === null) return;
+          const skipped = new Set(itemsOf(task.value.plan).filter((item) => item.status === "やらなくなった").map((item) => item.id));
+          const pending = (yield* writes.all()).filter((w) => w.stage === "承認待ち" && w.requestedBy.type === "actionItem" && skipped.has(w.requestedBy.actionItemId));
+          for (const write of pending) {
+            yield* lock(`write:${write.id}`)(
+              Effect.gen(function* () {
+                const latest = yield* writes.find(write.id);
+                if (Option.isNone(latest)) return;
+                const withdrawn = yield* withdraw(latest.value, app).pipe(Effect.option);
+                if (Option.isSome(withdrawn)) yield* writes.save(withdrawn.value);
+              }),
+            );
+          }
+        });
+
       const list = () => Effect.gen(function* () {
         const all = (yield* writes.all()).filter((w) => w.stage === "承認待ち" || w.stage === "失敗");
         return yield* Effect.forEach(all, viewOf);
@@ -470,6 +490,7 @@ export class WriteService extends Context.Service<
         approve: (id) => withDocs(approveOne(id)),
         cancel: (id) => withDocs(cancelOne(id)),
         recover: () => withDocs(recover()),
+        withdrawSkipped: (taskId) => withDocs(withdrawSkippedOf(taskId)),
         autonomy: () => withDocs(autonomyOf()),
         setLimit: (operation, limit) => withDocs(setLimitOf(operation, limit)),
         autoRun: () => withDocs(autoRunOf()),

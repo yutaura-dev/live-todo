@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { Aspect, Effort } from "../../llm/shared/vocabulary.js";
-import { CompletionEffect } from "../completion-effect/completion-effect.js";
+import { CompletionEffect, withdraw as withdrawEffect } from "../completion-effect/completion-effect.js";
 import { guard } from "../denied.js";
 import { DueDate } from "../values.js";
 
@@ -413,26 +413,36 @@ export const rechooseOption = Effect.fn("Plan.rechooseOption")(function* (plan: 
   const option = how?.type === "decision" ? how.options[optionIndex] : undefined;
   yield* ensure(option !== undefined, "選択肢から選ぶときだけ");
   const branch: PlanNode = { type: "branch", decisionId: id, option: option!.label, state: "進めている", plan: option!.then.type === "planned" ? fromDrafts(option!.then.plan, nextId).plan : null };
+  const retired: PlanGroup[] = [];
   const rewrite = (group: PlanGroup): PlanGroup => {
     const nodes = group.nodes.map((node): PlanNode => {
       if (node.type === "item") return node.item.id === id ? { ...node, item: { ...node.item, chosen: optionIndex } } : node;
       if (node.type === "group") return { ...node, group: rewrite(node.group) };
       if (node.type === "effect") return node;
-      if (node.decisionId === id && node.state === "進めている") return { ...node, state: "取りやめた", plan: node.plan === null ? null : retire(node.plan) };
+      if (node.decisionId === id && node.state === "進めている") {
+        if (node.plan !== null) retired.push(node.plan);
+        return { ...node, state: "取りやめた", plan: node.plan === null ? null : retire(node.plan) };
+      }
       return node.plan === null ? node : { ...node, plan: rewrite(node.plan) };
     });
     // 新しい枝は、この分かれ道の枝の並びの最後に置く（取りやめた枝は、やったことの記録として残す）
     const last = nodes.reduce((at, node, index) => ((node.type === "item" && node.item.id === id) || (node.type === "branch" && node.decisionId === id) ? index : at), -1);
     return last === -1 ? { ...group, nodes } : { ...group, nodes: [...nodes.slice(0, last + 1), branch, ...nodes.slice(last + 1)] };
   };
-  return rewrite(plan);
+  let next = rewrite(plan);
+  // 頼んで結果を待っているものは取りやめられない（書き込みの結果を待つ）ので、取りやめられたものだけを差し替える
+  for (const effect of retired.flatMap((group) => effectsOf(group, { activeOnly: false }))) {
+    const withdrawn = yield* withdrawEffect(effect, { kind: "app" }).pipe(Effect.option);
+    if (Option.isSome(withdrawn)) next = replaceEffect(next, withdrawn.value);
+  }
+  return next;
 });
 
 /** 選んでから考える枝に、Generation が考えた先の計画を入れる */
 export const fillBranch = (plan: PlanGroup, decisionId: string, filled: PlanGroup): PlanGroup => ({
   ...plan,
   nodes: plan.nodes.map((node) => {
-    if (node.type === "branch") return node.decisionId === decisionId && node.plan === null ? { ...node, plan: filled } : node.plan === null ? node : { ...node, plan: fillBranch(node.plan, decisionId, filled) };
+    if (node.type === "branch") return node.decisionId === decisionId && node.state === "進めている" && node.plan === null ? { ...node, plan: filled } : node.plan === null ? node : { ...node, plan: fillBranch(node.plan, decisionId, filled) };
     if (node.type === "group") return { ...node, group: fillBranch(node.group, decisionId, filled) };
     return node;
   }),
