@@ -7,6 +7,7 @@ import { PrioritizationStore } from "../../../store/prioritization-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
+import { Delivery } from "../ingest/delivery.js";
 import { Ingestor, type ObservedChange } from "../ingest/ingestor.js";
 import { Router, routings } from "../ingest/router.js";
 import { Receiver } from "../ingest/receiver.js";
@@ -38,7 +39,8 @@ function layerWith(fetch: () => Effect.Effect<{ changes: ReadonlyArray<ObservedC
   const router = Router.layer.pipe(Layer.provideMerge(deps));
   const ingestor = Ingestor.layer.pipe(Layer.provide(deps));
   const receiver = Receiver.layer.pipe(Layer.provide(deps));
-  return Layer.mergeAll(SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(router, ingestor, receiver))), AccountService.layer.pipe(Layer.provide(deps))).pipe(Layer.provideMerge(router));
+  const delivery = Delivery.layer.pipe(Layer.provide(Layer.mergeAll(deps, router, receiver)));
+  return Layer.mergeAll(SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(deps, ingestor, delivery))), AccountService.layer.pipe(Layer.provide(deps))).pipe(Layer.provideMerge(router));
 }
 
 const start = Effect.gen(function* () {

@@ -1,12 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as Spec from "../../../../specs/watch-target.spec.ts";
 import { DateTime, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { fromDrafts, itemsOf, type Definition } from "../../../domain/plan/plan.js";
 import { create, revisePlan } from "../../../domain/task/task.js";
-import { priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
+import { factBelongsToTaskQuestion, factRequestsWorkQuestion, priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
 import { decisionsTest } from "../../../llm/decision/test-double.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
-import { unanswered } from "../../../llm/shared/answer.js";
+import { answered, unanswered } from "../../../llm/shared/answer.js";
+import { extractWorkWriting } from "../../../llm/generation/writings/index.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -16,11 +19,36 @@ import { AiServices } from "../ai/ai-services.js";
 import { Planner } from "../plan/planner.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
+import { Delivery } from "../ingest/delivery.js";
+import { Ingestor, type Observed } from "../ingest/ingestor.js";
+import { Receiver } from "../ingest/receiver.js";
+import { Router } from "../ingest/router.js";
+import { AccountService } from "../sources/account-service.js";
+import { SourceGateway } from "../sources/gateway.js";
 import { ConditionChecker, type ConditionVerdict } from "./condition-checker.js";
+import { type InvolvedEntry, type Inspection, InvolvedProvider } from "./involved.js";
 import { WatchService, watchTargets } from "./watch-service.js";
 
 const PR = "github://me@github.com/acme/app/pull/42";
-const world = { verdict: { verdict: "まだ", fingerprint: "open" } as ConditionVerdict, calls: 0 };
+const world = {
+  verdict: { verdict: "まだ", fingerprint: "open" } as ConditionVerdict,
+  calls: 0,
+  involved: Option.some<ReadonlyArray<InvolvedEntry>>([]),
+  inspection: { kind: "分からない" } as Inspection,
+  inspections: 0,
+};
+const involved = Layer.succeed(
+  InvolvedProvider,
+  InvolvedProvider.of({
+    list: () => Effect.sync(() => world.involved),
+    inspect: () =>
+      Effect.sync(() => {
+        world.inspections += 1;
+        return world.inspection;
+      }),
+  }),
+);
+const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => Effect.succeed(Option.some({ login: "me", teams: [] })), fetch: () => Effect.succeed({ changes: [], nextCursor: null }) }));
 const checker = Layer.succeed(
   ConditionChecker,
   ConditionChecker.of({
@@ -35,13 +63,25 @@ const checker = Layer.succeed(
 const layer = Layer.suspend(() => {
   world.verdict = { verdict: "まだ", fingerprint: "open" };
   world.calls = 0;
+  world.involved = Option.some([]);
+  world.inspection = { kind: "分からない" };
+  world.inspections = 0;
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const d = decisionsTest({ [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }) });
-  const ai = AiServices.fromContext.pipe(Layer.provide(Layer.merge(d.layer, generationTest({}).layer)));
+  const d = decisionsTest({
+    [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }),
+    [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: unanswered("Refused") }),
+    [factBelongsToTaskQuestion.purpose]: () => ({ belongs: unanswered("Refused") }),
+  });
+  const ai = AiServices.fromContext.pipe(Layer.provide(Layer.merge(d.layer, generationTest({ [extractWorkWriting.purpose]: () => answered({ works: [] }) }).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
-  const base = Layer.mergeAll(prioritizer, sequentialIds("a")).pipe(Layer.provideMerge(stores));
+  const base = Layer.mergeAll(prioritizer, sequentialIds("a"), gateway).pipe(Layer.provideMerge(stores));
   const planner = Planner.layer.pipe(Layer.provideMerge(base));
-  return WatchService.layer.pipe(Layer.provideMerge(Layer.mergeAll(planner, checker)));
+  const router = Router.layer.pipe(Layer.provide(planner));
+  const receiver = Receiver.layer.pipe(Layer.provide(planner));
+  const delivery = Delivery.layer.pipe(Layer.provide(Layer.mergeAll(planner, router, receiver)));
+  const ingestor = Ingestor.layer.pipe(Layer.provide(planner));
+  const accountsLayer = AccountService.layer.pipe(Layer.provide(planner));
+  return WatchService.layer.pipe(Layer.provideMerge(Layer.mergeAll(planner, checker, involved, delivery, ingestor, accountsLayer)));
 });
 
 const waitMerge: Definition = { title: "merge を待つ", effort: "easy", due: null, completes: true, how: { type: "condition", subjectUri: PR, name: "github.merged", label: "PR #42 が merge される" } };
@@ -132,5 +172,115 @@ describe("WatchService（待つ条件を見張り、成り立ったら待つ Act
       yield* watch.runOnce();
       assert.strictEqual(world.calls, 1);
       assert.strictEqual(Option.getOrThrow(yield* watchTargets.find(PR)).reason, "見張らない");
+    }).pipe(Effect.provide(layer)));
+});
+
+const rows = (conflict: string, state = "開いている"): Inspection => ({
+  kind: "確かめた",
+  fingerprint: `${state}:${conflict}`,
+  observed: {
+    externalId: PR,
+    uri: PR,
+    url: "https://github.com/acme/app/pull/42",
+    stream: "関わっている",
+    snapshot: { title: "Fix login", author: "me", fact: { trusted: [{ key: "状態", value: state }, { key: "conflict", value: conflict }], body: "" }, sourceUpdatedAt: null },
+  } satisfies Observed,
+});
+const connect = Effect.gen(function* () {
+  yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+  yield* (yield* AccountService).addGitHub({ key: "work", label: "会社の GitHub" });
+});
+const fact = Effect.gen(function* () {
+  return Option.getOrUndefined(yield* (yield* SourceItemStore).findByUri(PR));
+});
+const rowOf = (key: string) => Effect.map(fact, (item) => item?.latest.fact.trusted.find((l) => l.key === key)?.value);
+
+describe(`${specOf(Spec.listed)}（関わっている PR を見張り、一覧からは分からない状態を事実として届ける）`, () => {
+  it.effect("一覧に初めて載った PR をすぐ確かめ、conflict などの行を事実として取り込む", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("あり");
+      yield* (yield* WatchService).runOnce();
+      assert.deepStrictEqual([yield* rowOf("conflict"), (yield* fact)?.streams], ["あり", ["関わっている"]]);
+      assert.strictEqual(Option.getOrThrow(yield* watchTargets.find(PR)).reason, "関わっている");
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("次に確かめる時刻までは確かめず、変わった状態は事実の行として届ける", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("なし");
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      world.inspection = rows("あり");
+      yield* watch.runOnce();
+      assert.deepStrictEqual([world.inspections, yield* rowOf("conflict")], [1, "なし"]);
+      yield* later(5);
+      yield* watch.runOnce();
+      assert.deepStrictEqual([world.inspections, yield* rowOf("conflict")], [2, "あり"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.revisionChanged, "一覧に載っている対象だけ") + "：一覧の更新の値が変わったら、予定より前でも確かめる", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("なし");
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      world.involved = Option.some([{ uri: PR, revision: "r2" }]);
+      yield* watch.runOnce();
+      assert.strictEqual(world.inspections, 2);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("GitHub が計算中で分からない値があるときは、事実の行を変えない", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("あり");
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      const unknown = rows("なし");
+      world.inspection = unknown.kind === "確かめた" ? { ...unknown, fingerprint: null } : unknown;
+      yield* later(5);
+      yield* watch.runOnce();
+      assert.strictEqual(yield* rowOf("conflict"), "あり");
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.unlisted, "一覧に載っているときだけ") + "：一覧から外れたらすぐ最後に確かめ、事実を変えてから範囲の外として消し、見張らない", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("なし");
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      world.involved = Option.some([]);
+      world.inspection = rows("なし", "マージ済み");
+      yield* watch.runOnce();
+      const item = yield* fact;
+      assert.deepStrictEqual([yield* rowOf("状態"), item?.presence, item?.history.at(-1)?.removal], ["マージ済み", "消えた", "範囲の外になった"]);
+      assert.strictEqual(Option.getOrThrow(yield* watchTargets.find(PR)).reason, "見張らない");
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("一覧が取れなかったときは、一覧から外れたとは決めない", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("なし");
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      world.involved = Option.none();
+      yield* watch.runOnce();
+      assert.strictEqual(Option.getOrThrow(yield* watchTargets.find(PR)).reason, "関わっている");
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("待っている PR が一覧にも載ったら、理由は両方になり、待つ条件と事実の行の両方を確かめる", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      yield* seed([waitMerge]);
+      world.involved = Option.some([{ uri: PR, revision: "r1" }]);
+      world.inspection = rows("あり");
+      yield* (yield* WatchService).runOnce();
+      assert.deepStrictEqual([Option.getOrThrow(yield* watchTargets.find(PR)).reason, world.calls, yield* rowOf("conflict")], ["両方", 1, "あり"]);
     }).pipe(Effect.provide(layer)));
 });

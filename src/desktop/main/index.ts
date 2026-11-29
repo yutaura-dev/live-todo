@@ -12,6 +12,7 @@ import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurri
 import { SourceGateway } from "./sources/gateway.js";
 import { WriteProvider } from "./writes/write-provider.js";
 import { ConditionChecker } from "./watch/condition-checker.js";
+import { InvolvedProvider } from "./watch/involved.js";
 import { WriteService } from "./writes/write-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { ClaudeCodeRunner } from "./agent/claude-code-runner.js";
@@ -44,6 +45,7 @@ const runtime = ManagedRuntime.make(
     gateway: SourceGateway.live(process.env),
     writer: (stores) => WriteProvider.live(process.env).pipe(Layer.provide(stores)),
     checker: (stores) => ConditionChecker.live(process.env).pipe(Layer.provide(stores)),
+    involved: (stores) => InvolvedProvider.live(process.env).pipe(Layer.provide(stores)),
     agent: ClaudeCodeRunner.live({
       env: process.env,
       // Claude Code の会話は作業場所に結び付くので、Task ごとに決まった場所で動かす

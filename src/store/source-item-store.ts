@@ -12,6 +12,8 @@ export class SourceItemStore extends Context.Service<
   SourceItemStore,
   {
     save(item: SourceItem, key: { accountId: string; externalId: string }): Effect.Effect<void>;
+    /** 外の ID を変えずに中身だけを書き換える（見張りのように、通知とは別の口から届いた変化を書くため） */
+    replace(item: SourceItem): Effect.Effect<void>;
     find(id: string): Effect.Effect<Option.Option<SourceItem>, StoreCorrupted>;
     findByUri(uri: string): Effect.Effect<Option.Option<SourceItem>, StoreCorrupted>;
     findByExternal(accountId: string, externalId: string): Effect.Effect<Option.Option<SourceItem>, StoreCorrupted>;
@@ -29,6 +31,7 @@ export class SourceItemStore extends Context.Service<
       };
       return SourceItemStore.of({
         save,
+        replace: (item) => db.update(sourceItems).set({ body: Schema.encodeUnknownSync(codec)(item) as string }).where(eq(sourceItems.id, item.id)).pipe(Effect.asVoid, Effect.orDie),
         find: (id) => db.select().from(sourceItems).where(eq(sourceItems.id, id)).pipe(Effect.orDie, Effect.flatMap(one)),
         findByUri: (uri) => db.select().from(sourceItems).where(eq(sourceItems.uri, uri)).pipe(Effect.orDie, Effect.flatMap(one)),
         findByExternal: (accountId, externalId) =>

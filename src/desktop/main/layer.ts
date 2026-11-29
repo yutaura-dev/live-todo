@@ -8,6 +8,7 @@ import { SourceItemStore } from "../../store/source-item-store.js";
 import { AiServices } from "./ai/ai-services.js";
 import { AiSettingsService } from "./ai/ai-settings-service.js";
 import type { AiConnector } from "./ai/connector.js";
+import { Delivery } from "./ingest/delivery.js";
 import { Ingestor } from "./ingest/ingestor.js";
 import { Router } from "./ingest/router.js";
 import { Receiver } from "./ingest/receiver.js";
@@ -24,6 +25,7 @@ import { AgentService } from "./agent/agent-service.js";
 import { RecurringService } from "./recurring/recurring-service.js";
 import type { AgentRunner } from "../../llm/agent/agent.js";
 import { ConditionChecker } from "./watch/condition-checker.js";
+import { InvolvedProvider } from "./watch/involved.js";
 import { WatchService } from "./watch/watch-service.js";
 
 /** main プロセスの層の組み立て（起動とテストで同じ形にする）。AI につなぐ口（connector）は、起動とテストで差し替える */
@@ -37,6 +39,8 @@ export const desktopLayer = (options: {
   agent: Layer.Layer<AgentRunner>;
   /** 待つ条件を確かめる口。渡さなければ、どの条件も「分からない」にする（トークンを持たないので、外に問い合わせない） */
   checker?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<ConditionChecker>;
+  /** 自分が関わっている対象の一覧と確かめ方。渡さなければ、一覧は取れず、確かめても分からないにする（外に問い合わせない） */
+  involved?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<InvolvedProvider>;
 }) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, AiSettingsStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provide(options.database));
   const ai = AiServices.live;
@@ -47,7 +51,8 @@ export const desktopLayer = (options: {
   const router = Router.layer.pipe(Layer.provide(base));
   const ingestor = Ingestor.layer.pipe(Layer.provide(base));
   const receiver = Receiver.layer.pipe(Layer.provide(base));
-  const sync = SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(base, router, ingestor, receiver)));
+  const delivery = Delivery.layer.pipe(Layer.provide(Layer.mergeAll(base, router, receiver)));
+  const sync = SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(base, ingestor, delivery)));
   return Layer.mergeAll(
     TaskService.layer.pipe(Layer.provide(base)),
     settings,
@@ -57,6 +62,10 @@ export const desktopLayer = (options: {
     WriteService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.writer(stores)))),
     AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent))),
     RecurringService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.calendar))),
-    WatchService.layer.pipe(Layer.provide(Layer.mergeAll(base, (options.checker ?? ((s) => ConditionChecker.live({}).pipe(Layer.provide(s))))(stores)))),
+    WatchService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(base, ingestor, delivery, (options.checker ?? ((s) => ConditionChecker.live({}).pipe(Layer.provide(s))))(stores), options.involved?.(stores) ?? InvolvedProvider.none),
+      ),
+    ),
   );
 };

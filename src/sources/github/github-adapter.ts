@@ -31,6 +31,8 @@ export class GitHubClient extends Context.Service<GitHubClient, {
   getSubject(apiUrl: string): Effect.Effect<Option.Option<unknown>, GitHubClientError>;
   /** 自分が author の open な PR（Search API: is:pr is:open author:@me） */
   readonly searchMyOpenPullRequests: Effect.Effect<unknown, GitHubClientError>;
+  /** 自分にレビュー依頼が来ている open な PR（Search API: is:pr is:open review-requested:@me） */
+  readonly searchReviewRequestedPullRequests: Effect.Effect<unknown, GitHubClientError>;
   /** 通知の latest_comment_url が指すコメント。見つからなければ Option.none */
   getComment(apiUrl: string): Effect.Effect<Option.Option<unknown>, GitHubClientError>;
   /** トークンの持ち主（自分）のアカウント */
