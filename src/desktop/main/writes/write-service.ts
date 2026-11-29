@@ -426,14 +426,13 @@ export class WriteService extends Context.Service<
                       taskColumn: "やること",
                       trigger: how.trigger,
                       autoTried: earlier.some((w) => w.approval?.by === "自動でやってよい範囲"),
+                      limit: limit === "決めていない" ? "ローカルの書き込み" : limit,
                     },
                     inspection.ready,
                   ).pipe(Effect.option);
                   if (Option.isNone(requested) || requested.value.approval === null) return Option.none<Write>();
-                  // あとで範囲を変えても、なぜ書き込んだかを追えるよう、そのときの操作と上限を残す（write.spec）
-                  const approved: Write = { ...requested.value, approval: { ...requested.value.approval, policy: { operation: how.operation, limit: limit === "決めていない" ? "ローカルの書き込み" : limit } } };
-                  yield* writes.save(approved);
-                  return Option.some(approved);
+                  yield* writes.save(requested.value);
+                  return requested;
                 }),
               );
               if (Option.isNone(reserved)) continue;
