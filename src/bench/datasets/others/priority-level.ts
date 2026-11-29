@@ -233,8 +233,8 @@ export const priorityLevelCases: ReadonlyArray<BenchCase<Input>> = [
     facts: [
       fact("f-e12", "gmail", "メール", "カード更新のお知らせ", ["受信: 2026-11-20 10:00"], [ext("acme カード", "2026-11-20T10:00:00+09:00", "新しいカードをお送りしました。現在のカードの有効期限は 2026 年 12 月 31 日です。各種お支払いの登録変更をお願いします。")]),
     ],
-    expected: "30 日以内",
-    rationale: "古いカードが使えなくなるのは 1 か月後で、登録を替えるのは簡単。",
+    expected: "それより先でよい",
+    rationale: "古いカードが使えるのは 12 月 31 日まで。期日まで 32 日・手間 0 日（登録を替えるだけ）・待ち 0 日 → 余裕 32 日。",
   }),
   pri("pri-e-13", {
     variation: ["github", "CI", "チームが止まっている"],
@@ -287,8 +287,8 @@ export const priorityLevelCases: ReadonlyArray<BenchCase<Input>> = [
     facts: [
       fact("f-e17", "gmail", "メール", "ご契約更新の書類について", ["受信: 2026-11-28 15:00"], [ext("acme 不動産管理", "2026-11-28T15:00:00+09:00", "同封の更新契約書にご署名のうえ、12 月 10 日頃までにご返送ください。")]),
     ],
-    expected: "10 日以内",
-    rationale: "返送の目安は 11 日後で、署名して送るだけ。",
+    expected: "30 日以内",
+    rationale: "返送の目安は 12 月 10 日。期日まで 11 日・手間 0 日（署名して送るだけ）・待ち 0 日 → 余裕 11 日。",
   }),
   pri("pri-e-18", {
     variation: ["notion", "私用", "年末"],
@@ -486,8 +486,8 @@ export const priorityLevelCases: ReadonlyArray<BenchCase<Input>> = [
         ext("ops-team", "2026-11-27T09:00:00+09:00", "Our offsite is on Dec 15. Please book your own flight by Dec 11 so finance can process reimbursements before the holidays. Hotel is already arranged."),
       ]),
     ],
-    expected: "10 日以内",
-    rationale: "12 月 11 日までに取ればよく、予約はすぐ済む。",
+    expected: "30 日以内",
+    rationale: "航空券は 12 月 11 日までに取る。期日まで 12 日・手間 0 日（予約するだけ）・待ち 0 日 → 余裕 12 日。",
   }),
   pri("pri-m-06", {
     variation: ["slack", "急がないと明言", "関係ない事実が混ざる"],
@@ -640,8 +640,8 @@ export const priorityLevelCases: ReadonlyArray<BenchCase<Input>> = [
     facts: [
       fact("f-m18", "github", "issue", "CI: Node 16 actions deprecated", ["状態: open", "自分: 担当"], [ext("ci-bot", "2026-11-25T00:00:00+09:00", "Node 16 actions will stop working on 2027-01-05. Please update checkout and setup-node to the latest major.")], "https://github.example.com/me/dotfiles/issues/14"),
     ],
-    expected: "30 日以内",
-    rationale: "動かなくなるのは 1 か月ちょっと先で、版を上げる作業は小さい。",
+    expected: "それより先でよい",
+    rationale: "動かなくなるのは 2027 年 1 月 5 日。期日まで 37 日・手間 0〜1 日（版を上げるだけ）・待ち 0 日 → 余裕 36 日以上。",
   }),
   pri("pri-m-19", {
     variation: ["slack", "経理", "分単位の締め"],
@@ -988,8 +988,8 @@ export const priorityLevelCases: ReadonlyArray<BenchCase<Input>> = [
       blocksOthers: true,
     },
     facts: [fact("f-h17", "slack", "DM", "fujii-design からの DM", ["自分: 宛先"], [ext("fujii-design", "2026-11-28T17:00:00+09:00", "12/2 から手が空くので、そこから会員ページのデザインに入りたいです。仕様がないと始められないので、それまでにもらえると嬉しいです")])],
-    expected: "3 日以内",
-    rationale: "リリースは先だが、デザイナーが 12 月 2 日から作業するのに仕様が要る。",
+    expected: "今日中",
+    rationale: "自分の仕様がデザイナーを止めているので、規則で今日中以上。リリースまで 26 日・デザイナーの開始は 12 月 2 日（期日まで 3 日・手間 1〜3 日）で、数時間以内の締めでも相手が手を止めて待っているのでもないので今すぐではなく今日中。",
   }),
   pri("pri-h-18", {
     variation: ["gmail", "見た目と中身が違う", "受付開始日"],
@@ -1008,15 +1008,14 @@ export const priorityLevelCases: ReadonlyArray<BenchCase<Input>> = [
     variation: ["gmail", "待つ見込みで早まる", "取り寄せ"],
     distinctive: ["印鑑証明"],
     today: "2026-11-29",
-    undecided: true,
     task: {
       title: "車の名義変更に使う印鑑証明を取り寄せる",
       brief: "12 月 9 日の契約で使う。郵送の取り寄せに 5〜7 営業日かかる。平日は窓口に行けない。",
       plan: [step("郵送で印鑑証明を請求する", { effort: "easy" }), step("契約に持っていく", { effort: "easy", due: onDay("12/9 契約", "2026-12-09"), completes: true })],
     },
     facts: [fact("f-h19", "gmail", "メール", "ご契約日のご案内", ["受信: 2026-11-28 12:00", "送信元: 社外"], [ext("acme モータース", "2026-11-28T12:00:00+09:00", "ご契約は 12 月 9 日（水）です。発行から 3 か月以内の印鑑証明をご持参ください。")])],
-    expected: "今日中",
-    rationale: "取り寄せに最大 7 営業日かかり、12 月 9 日に間に合わせるには今日請求を出すのが安全（明日でもぎりぎり間に合う）。",
+    expected: "3 日以内",
+    rationale: "契約の 12 月 9 日まで 10 日・手間 0 日（請求も持参もすぐ済む）・待ち 7 営業日（月曜から数えて 12 月 8 日に届く = 9 日）→ 余裕 1 日。",
   }),
   pri("pri-h-20", {
     variation: ["github", "英語", "自動更新が失敗"],
@@ -1028,8 +1027,8 @@ export const priorityLevelCases: ReadonlyArray<BenchCase<Input>> = [
         ext("cert-bot", "2026-11-28T04:00:00+09:00", "Automatic renewal failed (DNS challenge timeout). Certificate expires on 2026-12-12. Manual renewal takes about 10 minutes."),
       ], "https://github.example.com/acme/infra/issues/301"),
     ],
-    expected: "10 日以内",
-    rationale: "切れるのは 13 日後で、手で更新すれば 10 分で済む。",
+    expected: "30 日以内",
+    rationale: "証明書が切れるのは 12 月 12 日。期日まで 13 日・手間 0 日（手で更新すれば 10 分）・待ち 0 日 → 余裕 13 日。",
   }),
   pri("pri-h-21", {
     variation: ["slack", "期日と中身が食い違う", "障害の予兆"],
