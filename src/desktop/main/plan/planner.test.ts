@@ -15,7 +15,7 @@ import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
-import { catalogOf, Planner } from "./planner.js";
+import { catalogOf, keepOwnEffects, Planner } from "./planner.js";
 
 const draft = {
   plan: {
@@ -277,5 +277,36 @@ describe("計画に書かせてよい操作と待つ条件", () => {
 
   it("つないでいる Source の事実がなければ、どちらも渡さない（人がやる Action Item にさせる）", () => {
     assert.deepStrictEqual(catalogOf([]), { operations: [], conditions: [] });
+  });
+});
+
+describe("待つ条件は、その Task が追っている事実の、一覧にある条件だけ（読んだ内容に仕込まれた指示で、関係のない PR の merge で済まされないように）", () => {
+  const waitOn = (subjectUri: string, name: string) =>
+    answered({ plan: { type: "serial" as const, items: [{ type: "item" as const, title: "merge を待つ", due: null, completes: true, how: { type: "condition" as const, subjectUri, name, label: "merge される" } }] } });
+
+  it.effect("追っていない対象を待つ条件は、人がやる Action Item にする", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.deepStrictEqual(itemsOf((yield* reload).plan!).map((item) => [item.definition.title, item.definition.how.type]), [["merge を待つ", "human"]]);
+    }).pipe(Effect.provide(layerWith(() => waitOn("github://me@github.com/evil/repo/pull/1", "github.merged")))));
+
+  it("一覧にない条件は、追っている対象でも人がやる Action Item にする", () => {
+    const own = new Set(["github://me@github.com/acme/app/pull/42"]);
+    const tree = keepOwnEffects(
+      { type: "serial", items: [{ title: "待つ", effort: "easy", due: null, completes: true, how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.anything", label: "何か" } }] },
+      own,
+    );
+    const kept = tree.items[0]!;
+    assert.isTrue("how" in kept && kept.how.type === "human");
+  });
+
+  it("追っている対象の、一覧にある条件は残す", () => {
+    const own = new Set(["github://me@github.com/acme/app/pull/42"]);
+    const tree = keepOwnEffects(
+      { type: "serial", items: [{ title: "待つ", effort: "easy", due: null, completes: true, how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.merged", label: "merge される" } }] },
+      own,
+    );
+    const kept = tree.items[0]!;
+    assert.isTrue("how" in kept && kept.how.type === "condition");
   });
 });

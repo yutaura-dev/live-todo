@@ -91,7 +91,7 @@ function treeOf(draft: PlanDraft, effortOf: (title: string) => Effort): DraftTre
 }
 
 /**
- * 完了したときにすることは、その Task が追っている事実に書き込むものだけを残す。
+ * 完了したときにすることは、その Task が追っている事実に書き込むものだけを残す。待つ条件も、追っている事実の、一覧にある条件だけを残す（ほかは人がやる Action Item にする）。
  * 初めから ☑ なので、読んだ内容に仕込まれた指示でほかの対象を指されると、題名を見ただけで承認しかねないため（ADR-0023 の「事実そのもの」と同じ線）。
  */
 export function keepOwnEffects(tree: DraftTree, own: ReadonlySet<string>): DraftTree {
@@ -100,6 +100,11 @@ export function keepOwnEffects(tree: DraftTree, own: ReadonlySet<string>): Draft
     items: tree.items.flatMap((entry): DraftTree["items"][number][] => {
       if ("items" in entry) return [keepOwnEffects(entry, own)];
       if ("kind" in entry) return own.has(entry.subjectUri) ? [entry] : [];
+      // 待つ条件も同じ線で絞る。関係のない対象（もう merge された PR など）を待たせると、完了条件を勝手に満たされるため
+      if (entry.how.type === "condition") {
+        const allowed = own.has(entry.how.subjectUri) && CONDITIONS.some((condition) => condition.name === (entry.how as { name: string }).name);
+        return [allowed ? entry : { ...entry, how: { type: "human" } }];
+      }
       if (entry.how.type !== "decision") return [entry];
       return [
         {
