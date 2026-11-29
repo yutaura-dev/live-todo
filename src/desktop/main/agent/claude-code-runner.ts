@@ -1,6 +1,6 @@
 import { Effect, Layer, Option, Queue, Schema, Stream } from "effect";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
-import { unanswered } from "../../../llm/shared/answer.js";
+import { type Answer, answered, unanswered } from "../../../llm/shared/answer.js";
 
 /** 子プロセスのうち、ここで使うところだけ（テストで差し替えるため） */
 export type ChildLike = {
@@ -26,6 +26,8 @@ const FIX_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDI
 const parentOf = (path: string) => path.replace(/\/[^/]+\/?$/, "");
 
 /** 作業場所（task-<id>/fix）の隣に置く、認証のない gh の設定とパッケージのキャッシュ（作業場所を用意する側と同じ並び） */
+const ASK_TO_STOP_TIMEOUT = "5 minutes";
+
 export const fixPaths = (workspace: string) => ({ isolationDir: `${parentOf(workspace)}/no-credentials`, cacheDir: `${parentOf(workspace)}/package-cache` });
 
 /** 直す作業の引数。--restricted で作業場所の中の設定（.claude の hooks・.mcp.json）を読ませず、Bash は sandbox に閉じ込める */
@@ -231,11 +233,35 @@ export const ClaudeCodeRunner = {
         ),
       );
     };
-    return AgentRunner.of({
-      run,
-      // 追う項目が片付いたときの判断は、まだ頼まない（答えが返らないものとして、呼ぶ側がやめる。fail closed）
-      askToStop: () => Effect.succeed(unanswered("Missing")),
-    });
+    const askToStop = (input: { runId: string; sessionId: string; notice: string; workspace: string | null }): Effect.Effect<Answer<"やめる" | "続ける">> => {
+      const workspace = input.workspace;
+      if (workspace === null) return Effect.succeed(unanswered("Missing"));
+      const asked = Effect.callback<Answer<"やめる" | "続ける">>((resume) => {
+        // 判断だけを聞くので、道具は 1 つも渡さない
+        const args = ["-p", "--output-format", "stream-json", "--verbose", "--resume", input.sessionId, "--restricted", "--strict-mcp-config", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--tools", ""];
+        const child = deps.spawn("claude", args, { cwd: workspace, env: fixEnv(deps.env, workspace) });
+        let buffer = "";
+        let answer: Answer<"やめる" | "続ける"> = unanswered("Missing");
+        child.stdout.on("data", (chunk) => {
+          buffer += chunk.toString("utf8");
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            const event = parseLine(line);
+            const text = event?.type === "終わった" && event.outcome.type === "回答" ? event.outcome.text.trim() : null;
+            // 決まった形（一語）でなければ答えにしない（fail closed）
+            if (text === "やめる" || text === "続ける") answer = answered(text);
+          }
+        });
+        child.on("close", () => resume(Effect.succeed(answer)));
+        child.on("error", () => resume(Effect.succeed(unanswered("Missing"))));
+        child.stdin.end([input.notice, "「やめる」か「続ける」のどちらか一語だけで答えてください。ほかのことは書かないでください。"].join("\n"));
+        return Effect.sync(() => child.kill());
+      });
+      // 返らないまま待つと、判断中の作業がその Task の待ち行列を止め続けるので、時間を超えたら止めて答えが返らないにする（fail closed）
+      return asked.pipe(Effect.timeoutOption(ASK_TO_STOP_TIMEOUT), Effect.map(Option.getOrElse(() => unanswered("Missing"))));
+    };
+    return AgentRunner.of({ run, askToStop });
   },
   live: (deps: ClaudeCodeDeps) => Layer.succeed(AgentRunner, ClaudeCodeRunner.make(deps)),
 };
