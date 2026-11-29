@@ -16,13 +16,15 @@ export const TaskProposal = Schema.Struct({
   sourceItemIds: Schema.Array(Schema.String),
   judgment: Schema.String,
   createdAt: Schema.String,
+  /** 提案のもとになった作業（事実が変わったときに、同じ判定をし直すため）。持つ前に保存した提案も読めるよう、なくてもよい */
+  work: Schema.optional(Schema.NullOr(Schema.Struct({ title: Schema.String, detail: Schema.String }))),
 });
 export type TaskProposal = typeof TaskProposal.Type;
 
 export type ProposalActor = { readonly kind: "agent" } | { readonly kind: "user" };
 
 export const propose = Effect.fn("TaskProposal.propose")(function* (
-  input: { id: string; kind: ProposalKind; title: string; brief: string; targetTaskId: string | null; sourceItemId: string; judgment: string },
+  input: { id: string; kind: ProposalKind; title: string; brief: string; targetTaskId: string | null; sourceItemId: string; judgment: string; work?: { title: string; detail: string } | null },
   actor: ProposalActor,
 ) {
   yield* guard("task-proposal", "initial")(actor.kind === "agent", "AI だけ");
@@ -36,6 +38,7 @@ export const propose = Effect.fn("TaskProposal.propose")(function* (
     sourceItemIds: [input.sourceItemId],
     judgment: input.judgment,
     createdAt: DateTime.formatIso(yield* DateTime.now),
+    work: input.work ?? null,
   };
   return proposal;
 });

@@ -28,6 +28,7 @@ import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { proposals, Router, routings } from "./router.js";
+import { decline, propose } from "../../../domain/proposal/task-proposal.js";
 
 type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0]; ai?: boolean };
 
@@ -549,4 +550,39 @@ describe(specOf(RoutingSpec.route) + "（判断表 1〜3 をアプリで通す�
         }).layer,
       ),
     ));
+});
+
+describe(specOf(RoutingSpec.route) + "（同じ件の提案があれば、そこに事実を足す）", () => {
+  const seeded = (status: "提案中" | "見送った") =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const proposed = yield* propose({ id: "p0", kind: "新しい Task", title: "PR #42 をレビューする", brief: "前の理由", targetTaskId: null, sourceItemId: "s1", judgment: "前の判定" }, { kind: "agent" });
+      yield* proposals.save(status === "提案中" ? proposed : yield* decline(proposed, { kind: "user" }));
+    });
+  const layerFor = () =>
+    layerWith({
+      decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.6) }) },
+      generation: {
+        [extractWorkWriting.purpose]: () => answered({ works: [work] }),
+        [taskDraftWriting.purpose]: () => answered({ title: "PR #42 をレビューする", brief: "x", due: null }),
+        [proposalReasonWriting.purpose]: () => answered({ brief: "頼まれたかもしれない" }),
+      },
+    }).layer;
+
+  it.effect("同じ事実からの同じ提案が提案中なら、新しい提案は作らず、そこに事実と判定を足す", () =>
+    Effect.gen(function* () {
+      yield* seeded("提案中");
+      yield* (yield* Router).route(yield* arrive);
+      const all = yield* proposals.all();
+      assert.deepStrictEqual(all.map((p) => [p.id, p.status, p.sourceItemIds, p.judgment === "前の判定"]), [["p0", "提案中", ["s1"], false]]);
+    }).pipe(Effect.provide(layerFor())));
+
+  it.effect("同じ事実からの同じ提案を見送っていたら、同じ提案をまた出さない（見送った判断を残す）", () =>
+    Effect.gen(function* () {
+      yield* seeded("見送った");
+      yield* (yield* Router).route(yield* arrive);
+      const all = yield* proposals.all();
+      assert.deepStrictEqual(all.map((p) => [p.id, p.status]), [["p0", "見送った"]]);
+      assert.deepStrictEqual(yield* routingStatus, Option.some("振り分けた"));
+    }).pipe(Effect.provide(layerFor())));
 });

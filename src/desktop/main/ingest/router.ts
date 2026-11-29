@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
-import { TaskProposal, propose } from "../../../domain/proposal/task-proposal.js";
+import { addFact, TaskProposal, propose } from "../../../domain/proposal/task-proposal.js";
 import { createTask, linkTo, placeWork, Routing, route, startRouting } from "../../../domain/routing/routing.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
 import { attachFact, create, noteProgress, type Task } from "../../../domain/task/task.js";
@@ -39,7 +39,7 @@ type Plan = {
   /** 紐づけた Task の計画で受ける作業（判定 2 で「計画に足す」） */
   add: Array<{ taskId: string; work: Work; effort: Effort }>;
   create: Array<{ title: string; brief: string; due: Work["due"] }>;
-  propose: Array<{ kind: "新しい Task" | "既存の Task に足す"; title: string; brief: string; targetTaskId: string | null }>;
+  propose: Array<{ kind: "新しい Task" | "既存の Task に足す"; title: string; brief: string; targetTaskId: string | null; work: { title: string; detail: string } }>;
   undecided: boolean;
   records: CallRecord[];
 };
@@ -138,7 +138,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
                 plan.records.push(reason.record);
                 // 外の人が書いた文（work.detail）を、提案の理由としてそのまま見せない
                 if (reason.answer._tag === "Unanswered") return { ...plan, undecided: true };
-                plan.propose.push({ kind: "既存の Task に足す", title: work.title, brief: reason.answer.value.brief, targetTaskId: task.id });
+                plan.propose.push({ kind: "既存の Task に足す", title: work.title, brief: reason.answer.value.brief, targetTaskId: task.id, work: { title: work.title, detail: work.detail } });
                 placed = true;
               }
               if (placed) break;
@@ -163,7 +163,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             const reason = yield* generation.write(proposalReasonWriting, { kind: "新しい Task", work, facts: [fact], target: null });
             plan.records.push(reason.record);
             if (reason.answer._tag === "Unanswered") return { ...plan, undecided: true };
-            plan.propose.push({ kind: "新しい Task", title: drafted.title, brief: reason.answer.value.brief, targetTaskId: null });
+            plan.propose.push({ kind: "新しい Task", title: drafted.title, brief: reason.answer.value.brief, targetTaskId: null, work: { title: work.title, detail: work.detail } });
           }
           return plan;
         });
@@ -221,7 +221,18 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             changed.push(task.id);
             created.push(task.id);
           }
+          const existing = yield* proposals.all();
           for (const proposal of plan.propose) {
+            // 同じ事実から同じ提案を重ねない。別の事実が同じ件かを見分ける口は spec にまだない（task-proposal.spec の questions）ので、同じ事実から出た同じ題の提案だけを同じ件とみなす
+            const same = existing.find(
+              (p) => p.sourceItemIds.includes(item.id) && p.kind === proposal.kind && p.targetTaskId === proposal.targetTaskId && p.title === proposal.title && (p.status === "提案中" || p.status === "見送った"),
+            );
+            // 見送った提案をもう一度出すかは、事実の変化で決める（routing.spec の factChanged → repropose）。ここでまた出すと、見送った判断が消える
+            if (same?.status === "見送った") continue;
+            if (same !== undefined) {
+              yield* proposals.save(yield* Effect.orDie(addFact(same, agent, item.id, judgment)));
+              continue;
+            }
             yield* proposals.save(yield* Effect.orDie(propose({ id: yield* ids.next, ...proposal, sourceItemId: item.id, judgment }, agent)));
           }
           // 決められなかったことを、ほかの作業から Task・提案ができたことで覆い隠さない（ユーザーが見るまで待つ。fail closed）
