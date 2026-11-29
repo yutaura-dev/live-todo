@@ -56,6 +56,8 @@ export const desktopLayer = (options: {
   const receiver = Receiver.layer.pipe(Layer.provide(base));
   const delivery = Delivery.layer.pipe(Layer.provide(Layer.mergeAll(base, router, receiver)));
   const sync = SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(base, ingestor, delivery)));
+  // Claude Code に頼んだときから元の項目が変わったかを、見張りと同じ確かめ方で見る
+  const involved = options.involved?.(stores) ?? InvolvedProvider.none;
   return Layer.mergeAll(
     // テストが保存した中身を確かめられるように、保存の層も出す（同じ DB を指すものが 1 つだけになるように）
     stores,
@@ -67,11 +69,11 @@ export const desktopLayer = (options: {
     AccountService.layer.pipe(Layer.provide(base)),
     sync,
     WriteService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.writer(stores)))),
-    AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent, options.workspace ?? FixWorkspace.none))),
+    AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent, options.workspace ?? FixWorkspace.none, involved))),
     RecurringService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.calendar))),
     WatchService.layer.pipe(
       Layer.provide(
-        Layer.mergeAll(base, ingestor, delivery, (options.checker ?? ((s) => ConditionChecker.live({}).pipe(Layer.provide(s))))(stores), options.involved?.(stores) ?? InvolvedProvider.none),
+        Layer.mergeAll(base, ingestor, delivery, (options.checker ?? ((s) => ConditionChecker.live({}).pipe(Layer.provide(s))))(stores), involved),
       ),
     ),
   );

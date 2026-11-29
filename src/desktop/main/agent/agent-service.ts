@@ -37,6 +37,7 @@ import { currentPolicy } from "../writes/write-service.js";
 import { AGENT_OPERATIONS } from "./agent-operations.js";
 import { FixWorkspace, type PreparedFix } from "./fix-workspace.js";
 import { makeKeyedLock } from "../../../store/keyed-lock.js";
+import { InvolvedProvider } from "../watch/involved.js";
 
 export { agentRuns };
 const threads = documentsOf("agent-thread", AgentThread);
@@ -94,6 +95,20 @@ export class AgentService extends Context.Service<
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
       const workspace = yield* FixWorkspace;
+      const involved = yield* InvolvedProvider;
+      /** 元の項目の今の版（PR なら head の commit）。確かめられなければ null */
+      const versionOf = (uri: string) => Effect.map(involved.inspect(uri), (inspection) => (inspection.kind === "確かめた" ? (inspection.version ?? null) : null));
+      /**
+       * やり遂げた作業で Action Item を果たしてよいか（action-item.spec の succeed）。名指しする元の項目がなければいつも頼んだときのまま。
+       * 版を確かめられないときは、変わっていないと言えないので果たさない（fail closed）
+       */
+      const subjectOf = (run: AgentRun) =>
+        Effect.gen(function* () {
+          if (run.subjectUri == null) return "頼んだときのまま" as const;
+          const now = yield* versionOf(run.subjectUri);
+          return now !== null && now === run.subjectFingerprint ? ("頼んだときのまま" as const) : ("変わった" as const);
+        });
+      const readSubjectOf = (how: ReturnType<typeof itemsOf>[number]["definition"]["how"] | undefined) => (how?.type === "claude" && how.tools === "読むだけ" ? (how.subjectUri ?? null) : null);
       const preparedOf = new Map<string, PreparedFix>();
       const requestOf = new Map<string, AgentRunRequest>();
       const consumers = new Map<string, Fiber.Fiber<unknown, unknown>>();
@@ -158,7 +173,7 @@ export class AgentService extends Context.Service<
               if (plan._tag === "Failure") return (reply = { ok: false, reason: plan.failure.reason }), task;
               if (subject === "対象がない") return (reply = { ok: false, reason: FIX_NO_SUBJECT }), task;
               const kind: AgentRunKind = subject === null ? "Action Item をやる（読むだけ）" : "Action Item をやる（直す）";
-              const run = yield* requestRun(user, kind, openOf(task), { id: runId, taskId, request: item?.definition.title ?? "", actionItemId: itemId, subjectFingerprint: null, subjectUri: subject }).pipe(Effect.result);
+              const run = yield* requestRun(user, kind, openOf(task), { id: runId, taskId, request: item?.definition.title ?? "", actionItemId: itemId, subjectFingerprint: null, subjectUri: subject ?? readSubjectOf(item?.definition.how) }).pipe(Effect.result);
               if (run._tag === "Failure") return (reply = { ok: false, reason: run.failure.reason }), task;
               yield* agentRuns.save(run.success);
               reply = { ok: true, value: viewOf(run.success) };
@@ -209,7 +224,7 @@ export class AgentService extends Context.Service<
                   const next = yield* autoStartAgent(plan, item.id, app, { policy: rangeOf(how.tools), task: "やること" }, runId).pipe(Effect.option);
                   if (Option.isNone(next)) continue;
                   const kind: AgentRunKind = subject === null ? "Action Item をやる（読むだけ）" : "Action Item をやる（直す）";
-                  const run = yield* requestRun(app, kind, "開いている", { id: runId, taskId: task.id, request: item.definition.title, actionItemId: item.id, subjectFingerprint: null, subjectUri: subject }).pipe(Effect.option);
+                  const run = yield* requestRun(app, kind, "開いている", { id: runId, taskId: task.id, request: item.definition.title, actionItemId: item.id, subjectFingerprint: null, subjectUri: subject ?? readSubjectOf(how) }).pipe(Effect.option);
                   if (Option.isNone(run)) continue;
                   plan = next.value;
                   created.push(run.value);
@@ -491,6 +506,15 @@ export class AgentService extends Context.Service<
             if (!proceed || ready === undefined || ready._tag === "Failure") return;
             prepared = ready.success;
             preparedOf.set(run.id, prepared);
+          } else if (run.actionItemId != null && run.subjectUri != null) {
+            // 読むだけの作業は作業場所を用意しないので、調べ始めたときの版をここで残す（agent-run.spec の subjectFingerprint）
+            const version = yield* versionOf(run.subjectUri);
+            yield* lockRun(run.id)(
+              Effect.gen(function* () {
+                const latest = yield* working(run.id);
+                if (Option.isSome(latest)) yield* agentRuns.save({ ...latest.value, subjectFingerprint: version });
+              }),
+            );
           }
           const thread = yield* threads.find(run.taskId);
           const item = run.actionItemId === null || task.value.plan === null ? undefined : itemsOf(task.value.plan).find((entry) => entry.id === run.actionItemId);
@@ -617,7 +641,7 @@ export class AgentService extends Context.Service<
           for (const item of itemsOf(plan)) {
             const run = runs.find((entry) => entry.id === agentRunOf(plan, item.id));
             if (run === undefined || item.status !== "まだ" || run.status !== "終わった") continue;
-            const next = yield* succeedByAgent(plan, item.id, app, { run: "やり遂げた", subject: "頼んだときのまま" }).pipe(Effect.option);
+            const next = yield* succeedByAgent(plan, item.id, app, { run: "やり遂げた", subject: yield* subjectOf(run) }).pipe(Effect.option);
             if (Option.isNone(next)) continue;
             yield* planner.progressed(found.value, next.value, app, item.id);
             // 果たしたら計画が変わるので、次の Action Item は読み直してから見る

@@ -14,7 +14,11 @@ export type InvolvedEntry = { readonly uri: string; readonly revision: string };
  * 関わっている対象を確かめた結果。fingerprint が null のときは、分からない値がある（GitHub が conflict を計算している など）ので、
  * 事実の行を書き換えない（前に確かめた結果を引き継ぐ）
  */
-export type Inspection = { readonly kind: "分からない" } | { readonly kind: "消えた" } | { readonly kind: "確かめた"; readonly observed: Observed; readonly fingerprint: string | null };
+export type Inspection =
+  | { readonly kind: "分からない" }
+  | { readonly kind: "消えた" }
+  /** version: 中身の版（PR なら head の commit）。Claude Code に頼んだときから元の項目が変わったかを見るのに使う */
+  | { readonly kind: "確かめた"; readonly observed: Observed; readonly fingerprint: string | null; readonly version?: string };
 
 /** 見張りが書く事実の取り込みの種類（通知とは別に見えている、と分かるように） */
 export const INVOLVED_STREAM = "関わっている";
@@ -97,7 +101,7 @@ export const inspectPullRequest = (uri: string): Effect.Effect<Inspection, never
       stream: INVOLVED_STREAM,
       snapshot: { title: pull.title, author: pull.user?.login ?? null, fact: { trusted, body: "" }, sourceUpdatedAt: null },
     };
-    return { kind: "確かめた", observed, fingerprint: mergeable === null ? null : JSON.stringify([state, pullRequestFingerprint(subject)]) } as Inspection;
+    return { kind: "確かめた", observed, fingerprint: mergeable === null ? null : JSON.stringify([state, pullRequestFingerprint(subject)]), version: pull.head.sha } as Inspection;
   }).pipe(Effect.orElseSucceed(() => ({ kind: "分からない" }) as Inspection));
 
 /** 自分が関わっている対象の一覧と、その確かめ方（Source ごとの provider。テストでは差し替える） */
