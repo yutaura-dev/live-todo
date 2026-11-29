@@ -47,6 +47,13 @@ describe("Ingestor（Adapter が返した変化を、事実に反映する）", 
       assert.deepStrictEqual((yield* ingest([{ kind: "upserted", item: observed("開いている") }])).map((r) => r.event), ["unchanged"]);
     }).pipe(Effect.provide(layer)));
 
+  it.effect("Source が削除されたと言った消え方は、消えた理由を「削除された」にする（言わなければ範囲の外になった）", () =>
+    Effect.gen(function* () {
+      yield* ingest([{ kind: "upserted", item: observed("開いている") }]);
+      const removed = yield* ingest([{ kind: "removed", externalId: "https://api.github.com/repos/acme/app/pulls/42", reason: "削除された" }]);
+      assert.deepStrictEqual(removed.map((r) => r.item.history.at(-1)?.removal), ["削除された"]);
+    }).pipe(Effect.provide(layer)));
+
   it.effect("消えたものは、外の ID で探して消えたにし、また届いたら戻す", () =>
     Effect.gen(function* () {
       yield* ingest([{ kind: "upserted", item: observed("開いている") }]);

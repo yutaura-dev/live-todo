@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Option } from "effect";
 import { GitHubClient, type GitHubItem, GitHubRequestError } from "../../../sources/github/github-adapter.js";
-import { githubObserved, viewerOf } from "./github.js";
+import { githubObserved, observedChangeOf, viewerOf } from "./github.js";
 
 const item: GitHubItem = {
   externalId: "https://api.github.com/repos/acme/app/pulls/42",
@@ -20,6 +20,10 @@ const item: GitHubItem = {
 const viewer = { login: "me", teams: [] as string[] };
 
 describe("GitHub の通知を、Source を知らない事実の形にする", () => {
+  it("通知の対象が GitHub で見つからない（404・410）のは、削除されたとして消す（source-item.spec の消えた理由）", () => {
+    assert.deepStrictEqual(observedChangeOf({ kind: "removed", externalId: item.externalId }, "github://me@github.com", viewer), { kind: "removed", externalId: item.externalId, reason: "削除された" });
+  });
+
   it("uri はアカウントの origin に、PR のパスを続けたもの", () => {
     const observed = githubObserved(item, "github://me@github.com", viewer);
     assert.deepStrictEqual({ uri: observed.uri, url: observed.url, externalId: observed.externalId, stream: observed.stream }, {
