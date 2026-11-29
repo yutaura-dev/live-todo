@@ -49,7 +49,7 @@ const involved = Layer.succeed(
       }),
   }),
 );
-const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => Effect.succeed(Option.some({ login: "me", teams: [] })), fetch: () => Effect.succeed({ changes: [], nextCursor: null }) }));
+const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => Effect.succeed(Option.some({ login: "me", teams: [] })), gmailEmail: () => Effect.succeed(Option.none()), fetch: () => Effect.succeed({ changes: [], nextCursor: null }) }));
 const checker = Layer.succeed(
   ConditionChecker,
   ConditionChecker.of({

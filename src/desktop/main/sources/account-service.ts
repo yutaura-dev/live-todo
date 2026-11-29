@@ -10,6 +10,7 @@ export const accounts = documentsOf("account", Account);
 export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secret: string | null };
 
 const user = { kind: "user" } as const;
+const nameTaken = { ok: false, reason: "その名前は、ほかのアカウントが使っています" } as const;
 const KEY = /^[a-z0-9-]+$/;
 
 /** .env.local に書くトークンの名前（キーの "-" は "_" に、英字は大文字に。.env.example の決まり） */
@@ -30,6 +31,8 @@ export class AccountService extends Context.Service<
   {
     list(): Effect.Effect<ReadonlyArray<AccountView>, StoreCorrupted>;
     addGitHub(input: { key: string; label: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
+    /** gws でログインしている Gmail をつなぐ（トークンは gws が持つ） */
+    addGmail(input: { key: string; label: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     remove(id: string): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     connected(): Effect.Effect<ReadonlyArray<Account>, StoreCorrupted>;
   }
@@ -55,8 +58,26 @@ export class AccountService extends Context.Service<
           const scope = { kind: "github", secret, login: viewer.value.login, teams: viewer.value.teams };
           const same = (yield* accounts.all()).find((account) => account.origin === origin);
           if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ GitHub のアカウントを、もう足しています" } as const;
+          // accounts.save は ID で上書きするので、origin の違う同じ ID のアカウントを消してしまう
+          if (same === undefined && Option.isSome(yield* accounts.find(`github-${input.key}`))) return nameTaken;
           // 外したアカウントと同じ origin なら、前の ID のまま戻す（前の事実・Task・取り込みの続きを引き継ぐ。account.spec）
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `github-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
+          const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
+          yield* accounts.save(account);
+          return { ok: true, value: viewOf(account) } as const;
+        });
+
+      const addGmail = (input: { key: string; label: string }) =>
+        Effect.gen(function* () {
+          if (!KEY.test(input.key)) return { ok: false, reason: "名前は英小文字・数字・ハイフンで書いてください" } as const;
+          const email = yield* gateway.gmailEmail().pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(email)) return { ok: false, reason: "Gmail を読めません。gws が入っていて、gws auth login でログインしているか確かめてください" } as const;
+          const origin = `gmail://${email.value}`;
+          const scope = { kind: "gmail", email: email.value };
+          const same = (yield* accounts.all()).find((account) => account.origin === origin);
+          if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ Gmail のアカウントを、もう足しています" } as const;
+          if (same === undefined && Option.isSome(yield* accounts.find(`gmail-${input.key}`))) return nameTaken;
+          const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `gmail-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
           const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
           yield* accounts.save(account);
           return { ok: true, value: viewOf(account) } as const;
@@ -75,6 +96,7 @@ export class AccountService extends Context.Service<
       return AccountService.of({
         list: () => withDocs(Effect.map(accounts.all(), (all) => all.map(viewOf))),
         addGitHub: (input) => withDocs(addGitHub(input)),
+        addGmail: (input) => withDocs(addGmail(input)),
         remove: (id) => withDocs(remove(id)),
         connected: () => withDocs(Effect.map(accounts.all(), (all) => all.filter((account) => account.status === "つないでいる"))),
       });

@@ -61,6 +61,7 @@ const HistoryPage = Schema.Struct({
 });
 const Thread = Schema.Struct({ messages: Schema.optional(Schema.Array(Message)) });
 const Profile = Schema.Struct({ historyId: Schema.String });
+const EmailProfile = Schema.Struct({ emailAddress: Schema.String });
 const ErrorBody = Schema.Struct({ error: Schema.Struct({ code: Schema.Number }) });
 
 const decodeJson = <S extends Schema.Decoder<unknown>>(schema: S, stdout: string) =>
@@ -161,6 +162,7 @@ export const GmailClientLive = Layer.effect(
     });
 
     return GmailClient.of({
+      emailAddress: call(["getProfile"], {}).pipe(Effect.flatMap((stdout) => decodeJson(EmailProfile, stdout)), Effect.map((profile) => profile.emailAddress)),
       historyId: call(["getProfile"], {}).pipe(Effect.flatMap((stdout) => decodeJson(Profile, stdout)), Effect.map((profile) => profile.historyId)),
       listMessages: Effect.fn("GmailClient.listMessages")(function* (query: string, pageToken?: string) {
         const page = yield* decodeJson(MessageList, yield* call(["messages", "list"], { q: query, maxResults: 100, ...(pageToken === undefined ? {} : { pageToken }) }));
