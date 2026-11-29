@@ -6,6 +6,7 @@ import { classified, decisionsTest, probability } from "../../../llm/decision/te
 import { planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
+import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { create, receive, type Task } from "../../../domain/task/task.js";
 import { effectsOf, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
@@ -216,6 +217,115 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
       );
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("計画を立てられなくても、それまでの今の状況は残し、「確かめる」を足す", () =>
+    Effect.gen(function* () {
+      const task = yield* seed;
+      const briefed = yield* receive(task, { kind: "agent" }, "事実", { brief: "alice さんからレビューを頼まれた" }, "fact:s1");
+      yield* (yield* TaskStore).save(briefed);
+      yield* (yield* Planner).revise(briefed);
+      assert.strictEqual((yield* reload).brief, "alice さんからレビューを頼まれた\n計画を立てられなかった。確かめる");
+    }).pipe(Effect.provide(layerWith(() => unanswered("Invalid")))));
+
+  it.effect("題名が同じ Action Item でも、それぞれに判定した手間を持つ", () => {
+    let asked = 0;
+    const twice = {
+      plan: {
+        type: "serial" as const,
+        items: [
+          { type: "item" as const, title: "レビューを頼む", due: null, completes: false, how: { type: "human" as const, place: null } },
+          { type: "item" as const, title: "レビューを頼む", due: null, completes: true, how: { type: "human" as const, place: null } },
+        ],
+      },
+    };
+    const layer = layerWith(() => answered(twice), undefined, {
+      decisions: {
+        [itemEffortQuestion.purpose]: () => ({
+          effort: asked++ === 0 ? classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }) : classified({ easy: 0.02, normal: 0.03, hard: 0.9, tedious: 0.05 }),
+        }),
+      },
+    });
+    return Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.deepStrictEqual(itemsOf((yield* reload).plan!).map((item) => item.definition.effort), ["easy", "hard"]);
+    }).pipe(Effect.provide(layer));
+  });
+});
+
+describe("選んでから考える選択肢の、先の計画", () => {
+  const laterWith = (later: () => ReturnType<typeof answered> | ReturnType<typeof unanswered> | Effect.Effect<never, AiUnreachableError>, scripts: Scripts = {}) =>
+    layerWith(() => answered(draft), undefined, {
+      ...scripts,
+      generation: { [planWriting.purpose]: (input) => ((input as { direction: string | null }).direction === null ? answered(draft) : later()), ...scripts.generation },
+    });
+  const choose = Effect.gen(function* () {
+    const planner = yield* Planner;
+    yield* planner.revise(yield* seed);
+    yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "PR を読む") });
+    const decision = idOf(yield* reload, "merge するか決める");
+    const result = yield* planner.act("t1", { _tag: "ChooseOption", itemId: decision, option: 1 });
+    const task = yield* reload;
+    return { result, task, decision: itemsOf(task.plan!).find((item) => item.id === decision)!, branch: task.plan!.nodes.find((node) => node.type === "branch") };
+  });
+  const laterChoice = {
+    plan: {
+      type: "serial" as const,
+      items: [
+        {
+          type: "item" as const,
+          title: "調べ方を決める",
+          due: null,
+          completes: false,
+          how: {
+            type: "decision" as const,
+            kind: "選ぶ" as const,
+            question: "どう調べるか",
+            howToCheck: null,
+            options: [
+              { label: "ログを見る", then: { type: "planned" as const, plan: { type: "serial" as const, items: [{ type: "item" as const, title: "ログを見る", due: null, completes: true, how: { type: "human" as const, place: null } }] } } },
+              { label: "再現する", then: { type: "planned" as const, plan: { type: "serial" as const, items: [{ type: "item" as const, title: "再現する", due: null, completes: true, how: { type: "human" as const, place: null } }] } } },
+            ],
+          },
+        },
+      ],
+    },
+  };
+
+  it.effect("先の計画を書けなければ、選んだことを保存せずに断る（「考えています」のまま止めない）", () =>
+    Effect.gen(function* () {
+      const { result, decision, branch } = yield* choose;
+      assert.deepStrictEqual(result, { ok: false, reason: "先の計画を立てられませんでした。もう一度選ぶか、ほかの選択肢を選んでください" });
+      assert.deepStrictEqual({ status: decision.status, branch }, { status: "まだ", branch: undefined });
+    }).pipe(Effect.provide(laterWith(() => unanswered("Invalid")))));
+
+  it.effect("先の計画を書く途中で AI に届かなければ、選んだことを保存せずに断る", () =>
+    Effect.gen(function* () {
+      const { result, decision, branch } = yield* choose;
+      assert.deepStrictEqual(result, { ok: false, reason: "AI に届きませんでした。少し待ってから、もう一度試してください" });
+      assert.deepStrictEqual({ status: decision.status, branch }, { status: "まだ", branch: undefined });
+    }).pipe(Effect.provide(laterWith(() => Effect.fail(new AiUnreachableError({ role: "Generation", purpose: "x", reason: "Network" }))))));
+
+  it.effect("先の計画の中の選ぶ分かれ道にも、得るもの・失うものを付ける", () =>
+    Effect.gen(function* () {
+      const { result, branch } = yield* choose;
+      assert.deepStrictEqual(result, { ok: true, value: null });
+      const inner = branch?.type === "branch" && branch.plan !== null ? itemsOf(branch.plan).find((item) => item.definition.how.type === "decision") : undefined;
+      const how = inner?.definition.how;
+      assert.deepStrictEqual(how?.type === "decision" ? how.options.map((option) => option.gains?.map((point) => point.aspect)) : null, [["期日"], ["手間"]]);
+    }).pipe(Effect.provide(laterWith(() => answered(laterChoice)))));
+
+  it.effect("先の計画の中の分かれ道に比べる材料を作れなければ、選んだことを保存せずに断る", () =>
+    Effect.gen(function* () {
+      const { result, decision, branch } = yield* choose;
+      assert.isFalse(result.ok);
+      assert.deepStrictEqual({ status: decision.status, branch }, { status: "まだ", branch: undefined });
+    }).pipe(
+      Effect.provide(
+        laterWith(() => answered(laterChoice), {
+          decisions: { [optionAspectsQuestion.purpose]: (input) => ((input as { question: string }).question === "どう調べるか" ? {} : tradeoffs(input)) },
+        }),
+      ),
+    ));
 });
 
 describe("選ぶ分かれ道の、得るもの・失うものとおすすめ（action-definition.value.ts の Option・Decision）", () => {
@@ -306,6 +416,48 @@ describe("選ぶ分かれ道の、得るもの・失うものとおすすめ（a
         ),
       ),
     ));
+  const withDecision = (change: (how: Extract<(typeof draft.plan.items)[number]["how"], { type: "decision" }>) => unknown) =>
+    answered({ plan: { ...draft.plan, items: draft.plan.items.map((item) => (item.how.type === "decision" ? { ...item, how: change(item.how) } : item)) } });
+
+  for (const howToCheck of [null, "  "]) {
+    it.effect(`確かめ方のない確かめる分かれ道は、計画を立てられなかったことにする（howToCheck: ${JSON.stringify(howToCheck)}）`, () =>
+      Effect.gen(function* () {
+        const result = yield* (yield* Planner).revise(yield* seed);
+        assert.isFalse(result.ok);
+        assert.strictEqual((yield* reload).plan, null);
+      }).pipe(Effect.provide(layerWith(() => withDecision((how) => ({ ...how, kind: "確かめる", howToCheck }))))));
+  }
+
+  it.effect("選ぶ分かれ道に書かれた確かめ方は、持たせない", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.isNull(decisionOf(yield* reload).howToCheck);
+    }).pipe(Effect.provide(layerWith(() => withDecision((how) => ({ ...how, howToCheck: "CI を見る" }))))));
+
+  it.effect("得るもの・失うものの中身が空なら、計画を立てられなかったことにする", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Planner).revise(yield* seed);
+      assert.isFalse(result.ok);
+      assert.strictEqual((yield* reload).plan, null);
+    }).pipe(
+      Effect.provide(
+        layerWith(() => answered(draft), undefined, {
+          generation: {
+            [pointDetailsWriting.purpose]: (input) => {
+              const echoed = echoDetails(input) as { _tag: "Answered"; value: { options: Array<{ label: string; gains: Array<{ aspect: string; detail: string }>; costs: Array<{ aspect: string; detail: string }> }> } };
+              return answered({ options: echoed.value.options.map((option, i) => (i === 0 ? { ...option, gains: option.gains.map((point) => ({ ...point, detail: " " })) } : option)) });
+            },
+          },
+        }),
+      ),
+    ));
+
+  it.effect("名前が同じ選択肢のある分かれ道は、計画を立てられなかったことにする（どれを勧めたか分からなくなる）", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Planner).revise(yield* seed);
+      assert.isFalse(result.ok);
+      assert.strictEqual((yield* reload).plan, null);
+    }).pipe(Effect.provide(layerWith(() => withDecision((how) => ({ ...how, options: how.options.map((option) => ({ ...option, label: "merge する" })) }))))));
 });
 
 describe("計画に書かせてよい操作と待つ条件", () => {

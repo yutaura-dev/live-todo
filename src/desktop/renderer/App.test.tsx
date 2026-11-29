@@ -66,6 +66,7 @@ const planRows: NonNullable<TaskView["plan"]> = [
     decision: {
       kind: "選ぶ",
       howToCheck: null,
+      compared: true,
       recommendation: { label: "調べる", reason: "型エラーが本番に出ると取り返しがつかないため" },
       options: [
         { label: "merge する", gains: [{ aspect: "期日", detail: "今日中にリリースできる" }], costs: [{ aspect: "確実さ", detail: "型エラーが本番で問題になるかもしれない" }], unclear: ["お金"], then: "このあと: merge する" },
@@ -360,11 +361,31 @@ describe("計画", () => {
 
   it("確かめる分かれ道は、おすすめの代わりに確かめ方を見せる", async () => {
     const checkRows = planRows.map((row) =>
-      row.kind === "decision" ? { ...row, decision: { kind: "確かめる" as const, howToCheck: "PR の CI の結果を見る", recommendation: null, options: row.decision!.options.map((o) => ({ ...o, gains: [], costs: [], unclear: [] })) } } : row,
+      row.kind === "decision" ? { ...row, decision: { kind: "確かめる" as const, howToCheck: "PR の CI の結果を見る", compared: true, recommendation: null, options: row.decision!.options.map((o) => ({ ...o, gains: [], costs: [], unclear: [] })) } } : row,
     );
     const plan = await openFirst(fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: checkRows } } : undefined)).api);
     assert.isNotNull(within(plan).getByText("PR の CI の結果を見る"));
     assert.isNull(within(plan).queryByText("AI のおすすめ"));
+  });
+
+  const withDecision = (change: (decision: NonNullable<NonNullable<TaskView["plan"]>[number]["decision"]>) => NonNullable<TaskView["plan"]>[number]["decision"]) =>
+    fakeApi(cards, (command) =>
+      command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: planRows.map((row) => (row.kind === "decision" ? { ...row, decision: change(row.decision!) } : row)) } } : undefined,
+    ).api;
+
+  it("名前が同じ選択肢があっても、おすすめの印は 1 つにだけ付ける", async () => {
+    const plan = await openFirst(withDecision((decision) => ({ ...decision, options: decision.options.map((option) => ({ ...option, label: "調べる" })) })));
+    assert.strictEqual(within(plan).getAllByText("おすすめ").length, 1);
+  });
+
+  it("比べる材料を作る前に保存した分かれ道には、おすすめを決めきれなかったとは出さない", async () => {
+    const plan = await openFirst(withDecision((decision) => ({ ...decision, compared: false, recommendation: null })));
+    assert.isNull(within(plan).queryByText("AI はおすすめを決めきれませんでした"));
+  });
+
+  it("比べたうえで勧めなかった分かれ道には、おすすめを決めきれなかったと出す", async () => {
+    const plan = await openFirst(withDecision((decision) => ({ ...decision, recommendation: null })));
+    assert.isNotNull(within(plan).queryByText("AI はおすすめを決めきれませんでした"));
   });
 
   it("待つ条件の Action Item は、何を待っているかと、確かめた結果を見せる（押して済ませるボタンは出さない）", async () => {

@@ -21,7 +21,7 @@ import { SourceItemStore } from "../../store/source-item-store.js";
 import { TaskStore } from "../../store/task-store.js";
 import { AiServices } from "./ai/ai-services.js";
 import { Planner } from "./plan/planner.js";
-import { sequentialIds, TaskService } from "./task-service.js";
+import { planRowsOf, sequentialIds, TaskService } from "./task-service.js";
 
 const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
 const undecided = { status: "未判定", level: null, reason: null } as const;
@@ -151,5 +151,46 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       yield* Fiber.join(refreshing);
       assert.strictEqual(Option.getOrThrow(yield* store.find("t2")).status, "終わった");
     }).pipe(Effect.provide(blocking));
+  });
+});
+
+describe("計画の行（planRowsOf）", () => {
+  const decisionPlan = (extra: Record<string, unknown>) => ({
+    arrangement: "serial" as const,
+    nodes: [
+      {
+        type: "item" as const,
+        item: {
+          id: "a1",
+          status: "まだ" as const,
+          addedFrom: null,
+          definition: {
+            title: "merge するか決める",
+            effort: "easy" as const,
+            due: null,
+            completes: false,
+            how: {
+              type: "decision" as const,
+              kind: "選ぶ" as const,
+              question: "merge するか",
+              howToCheck: null,
+              options: [
+                { label: "merge する", then: { type: "planLater" as const, direction: "merge する" } },
+                { label: "調べる", then: { type: "planLater" as const, direction: "調べる" } },
+              ],
+              ...extra,
+            },
+          },
+        },
+      },
+    ],
+  });
+
+  it("比べる材料を作る前に保存した選ぶ分かれ道は、比べていないものとして見せる（勧めなかったとは見せない）", () => {
+    assert.deepStrictEqual(planRowsOf(decisionPlan({})).map((row) => row.decision?.compared), [false]);
+  });
+
+  it("比べたうえで勧めなかった選ぶ分かれ道は、比べたものとして見せる", () => {
+    assert.deepStrictEqual(planRowsOf(decisionPlan({ recommendation: null })).map((row) => row.decision?.compared), [true]);
   });
 });

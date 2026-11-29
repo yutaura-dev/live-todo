@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import {
   factBelongsToTaskQuestion,
@@ -14,7 +14,8 @@ import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { capture } from "../../../domain/source-item/source-item.js";
-import { create, defineCompletionByHand, type Task } from "../../../domain/task/task.js";
+import { create, defineCompletionByHand, receive, revisePlan, type Task } from "../../../domain/task/task.js";
+import { fromDrafts, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -256,4 +257,49 @@ describe("Router（届いた事実を振り分ける）", () => {
         }).layer,
       ),
     ));
+
+  it.effect("AI に聞いているあいだに同じ Task へ入った変更と出来事は、事実を紐づけて作業を足したあとも残る", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer } = layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(reached, undefined);
+            yield* Deferred.await(gate);
+            return { belongs: probability(0.9) };
+          }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+        [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }),
+        [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
+      },
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }) },
+    });
+    return Effect.gen(function* () {
+      const store = yield* TaskStore;
+      const task = yield* existingTask;
+      let n = 0;
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "直す", effort: "easy", due: null, completes: true, how: { type: "human" } }] }, () => `p${++n}`);
+      yield* store.save(yield* revisePlan(task, { kind: "agent" }, plan));
+      const item = yield* arrive;
+      const routing = yield* Effect.forkChild((yield* Router).route(item));
+      yield* Deferred.await(reached);
+      const latest = Option.getOrThrow(yield* store.find("t1"));
+      const fact = yield* receive(latest, { kind: "agent" }, "事実", { brief: "CI が通った" }, "fact:s0");
+      yield* store.save({ ...fact, sourceItemIds: ["s0"] });
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(routing);
+      const saved = Option.getOrThrow(yield* store.find("t1"));
+      assert.deepStrictEqual(
+        {
+          brief: saved.brief,
+          sourceItemIds: saved.sourceItemIds,
+          items: itemsOf(saved.plan!).map((entry) => [entry.definition.title, entry.addedFrom]),
+          factNoted: saved.history.some((activity) => activity.cause === "fact:s0"),
+          addedNoted: saved.history.some((activity) => activity.changes.some((change) => change.field === "Action Item の進み" && change.target === "s1")),
+        },
+        { brief: "CI が通った", sourceItemIds: ["s0", "s1"], items: [["直す", null], ["PR #42 をレビューする", "s1"]], factNoted: true, addedNoted: true },
+      );
+    }).pipe(Effect.provide(layer));
+  });
 });

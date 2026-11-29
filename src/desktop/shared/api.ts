@@ -26,6 +26,8 @@ const PointView = Schema.Struct({ aspect: Aspect, detail: Schema.String });
 export const DecisionView = Schema.Struct({
   kind: Schema.Literals(["確かめる", "選ぶ"]),
   howToCheck: Schema.NullOr(Schema.String),
+  /** 比べる材料を作ったか（作る前の形で保存した計画では false。recommendation が null でも、勧めなかったのではなく、聞いていない） */
+  compared: Schema.Boolean,
   recommendation: Schema.NullOr(Schema.Struct({ label: Schema.String, reason: Schema.String })),
   options: Schema.Array(Schema.Struct({ label: Schema.String, gains: Schema.Array(PointView), costs: Schema.Array(PointView), unclear: Schema.Array(Aspect), then: Schema.String })),
 });

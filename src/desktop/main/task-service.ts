@@ -81,6 +81,7 @@ export function planRowsOf(plan: PlanGroup): PlanRow[] {
               ? {
                   kind: how.kind,
                   howToCheck: how.howToCheck,
+                  compared: how.recommendation !== undefined,
                   recommendation: how.recommendation ?? null,
                   options: how.options.map((option) => ({ label: option.label, gains: option.gains ?? [], costs: option.costs ?? [], unclear: option.unclear ?? [], then: thenOf(option) })),
                 }
