@@ -47,8 +47,12 @@ export class AccountService extends Context.Service<
         Effect.gen(function* () {
           if (!KEY.test(input.key)) return { ok: false, reason: "名前は英小文字・数字・ハイフンで書いてください" } as const;
           const secret = githubSecretOf(input.key);
-          const viewer = yield* gateway.githubViewer(secret).pipe(Effect.orElseSucceed(() => Option.none()));
-          if (Option.isNone(viewer)) return { ok: false, reason: `トークンが通りません。.env.local の ${secret} を確かめてください` } as const;
+          const checked = yield* gateway.githubViewer(secret).pipe(Effect.result);
+          const tokenRejected = { ok: false, reason: `トークンが通りません。.env.local の ${secret} を確かめてください` } as const;
+          if (checked._tag === "Failure")
+            return checked.failure.reason === "トークンが通らない" ? tokenRejected : ({ ok: false, reason: `GitHub に届きませんでした（${checked.failure.reason}）。少しあとでもう一度足してください` } as const);
+          const viewer = checked.success;
+          if (Option.isNone(viewer)) return tokenRejected;
           const origin = `github://${viewer.value.login}@github.com`;
           const scope = { kind: "github", secret, login: viewer.value.login, teams: viewer.value.teams };
           const same = (yield* accounts.all()).find((account) => account.origin === origin);

@@ -20,7 +20,7 @@ import type { StoreCorrupted } from "../../../store/task-store.js";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { factContentOf, factMaterialOf, taskMaterialOf } from "../materials.js";
-import { Prioritizer } from "../prioritizer.js";
+import { Calendar, Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 
 export const routings = documentsOf("routing", Schema.Struct({ ...Routing.fields, id: Schema.String }));
@@ -61,6 +61,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const tasks = yield* TaskStore;
       const ai = yield* AiServices;
       const prioritizer = yield* Prioritizer;
+      const calendar = yield* Calendar;
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
 
@@ -97,7 +98,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           noted(asks as never);
           if (routingBand(factRequestsWorkQuestion, asks.answers.requestsWork) === "低い") return plan;
 
-          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: plan.links.map((task) => taskMaterialOf(task)) });
+          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: plan.links.map((task) => taskMaterialOf(task)), today: yield* calendar.today });
           plan.records.push(extracted.record);
           if (extracted.answer._tag === "Unanswered") return { ...plan, undecided: true };
 
@@ -109,14 +110,19 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               noted(outlives as never);
               const placement = placeWork({
                 事実が求める作業: "ある",
-                寄せ先の完了条件: task.completion === "未定" ? "未定" : "決まっている",
+                // 手で完了条件を決めただけの Task は計画を持たず、足す先がない。完了条件が未定のときと同じく、自動では足さずに提案にする
+                寄せ先の完了条件: task.completion === "未定" || task.plan === null ? "未定" : "決まっている",
                 完了したあとも残るかの確率: routingBand(workOutlivesTaskQuestion, outlives.answers.outlives),
               });
               if (placement === "計画に足す") {
                 plan.add.push({ taskId: task.id, work });
                 placed = true;
               }
-              if (placement === "判断できなかった") plan.undecided = true;
+              // 決められなかった作業を判定 3 に進めると、この Task で受けるはずの作業が別の Task として自動で増えうるので、ここで止める
+              if (placement === "判断できなかった") {
+                plan.undecided = true;
+                placed = true;
+              }
               if (placement === "足す提案にする") {
                 const reason = yield* generation.write(proposalReasonWriting, { kind: "計画に足す", work, facts: [fact], target: taskMaterialOf(task) });
                 plan.records.push(reason.record);
@@ -152,16 +158,33 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           const changed: string[] = [];
           const created: string[] = [];
           const judgment = summaryOf(plan.records);
+          // AI を待つあいだに Task が終わる・閉じることがある。紐づけや作業を黙って落とさず、ユーザー待ちにする（fail closed）
+          let blocked = false;
           for (const task of plan.links) {
-            let next = yield* Effect.orDie(attachFact(task, agent, item.id));
-            // 事実が求める作業を、その Task の計画の最後に足す（どの事実から足したかを持つ。足したことは出来事に残り、更新マークになる）
-            for (const { work } of plan.add.filter((entry) => entry.taskId === task.id)) {
-              if (next.plan === null) continue;
-              const added = appendItem(next.plan, { id: yield* ids.next, status: "まだ", definition: { title: work.title, effort: "normal", due: work.due, completes: false, how: { type: "human" } }, addedFrom: item.id, chosen: null });
-              next = yield* Effect.orDie(noteProgress(next, agent, added, item.id));
-            }
-            yield* tasks.save(next);
-            changed.push(task.id);
+            // 読んだときの Task ではなく、保存の直前に読み直した Task に当てる（AI を待つあいだに入った変更と出来事を消さないため）
+            const updated = yield* tasks.update(task.id, (latest) =>
+              Effect.gen(function* () {
+                const attached = yield* attachFact(latest, agent, item.id).pipe(Effect.option);
+                if (Option.isNone(attached)) {
+                  blocked = true;
+                  return latest;
+                }
+                let next = attached.value;
+                // 事実が求める作業を、その Task の計画の最後に足す（どの事実から足したかを持つ。足したことは出来事に残り、更新マークになる）
+                for (const { work } of plan.add.filter((entry) => entry.taskId === task.id)) {
+                  if (next.plan === null) continue;
+                  const added = appendItem(next.plan, { id: yield* ids.next, status: "まだ", definition: { title: work.title, effort: "normal", due: work.due, completes: false, how: { type: "human" } }, addedFrom: item.id, chosen: null });
+                  const noted = yield* noteProgress(next, agent, added, item.id).pipe(Effect.option);
+                  if (Option.isNone(noted)) {
+                    blocked = true;
+                    continue;
+                  }
+                  next = noted.value;
+                }
+                return next;
+              }),
+            );
+            if (Option.isSome(updated)) changed.push(task.id);
           }
           for (const draft of plan.create) {
             const task = yield* Effect.orDie(create({ id: yield* ids.next, title: draft.title, brief: draft.brief, due: draft.due, actor: agent, origin: "事実から自動で作った", sourceItemIds: [item.id] }));
@@ -174,14 +197,14 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           for (const proposal of plan.propose) {
             yield* proposals.save(yield* Effect.orDie(propose({ id: yield* ids.next, ...proposal, sourceItemId: item.id, judgment }, agent)));
           }
-          const outcome =
-            plan.create.length > 0
+          // 決められなかったことを、ほかの作業から Task・提案ができたことで覆い隠さない（ユーザーが見るまで待つ。fail closed）
+          const outcome = plan.undecided || blocked
+            ? "判断できなかった"
+            : plan.create.length > 0
               ? "新しい Task を作る"
               : plan.propose.length > 0
                 ? "提案にする"
-                : plan.undecided
-                  ? "判断できなかった"
-                  : plan.links.length > 0
+                : plan.links.length > 0
                     ? "既存の Task の事実にする"
                     : "対象外";
           const next = yield* Effect.orDie(route(routing, agent, outcome, judgment));

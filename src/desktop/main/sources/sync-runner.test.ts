@@ -1,6 +1,16 @@
 import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Duration, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
+import * as RoutingSpec from "../../../../specs/routing.spec.ts";
+import { route, startRouting } from "../../../domain/routing/routing.js";
+import { complete, create } from "../../../domain/task/task.js";
+import { arrivalImpactQuestion, factRequestsWorkQuestion, priorityLevelQuestion, workNeedsNewActionQuestion } from "../../../llm/decision/questions/index.js";
+import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
+import { extractWorkWriting, proposalReasonWriting, rewriteTaskWriting, taskDraftWriting } from "../../../llm/generation/writings/index.js";
+import { generationTest } from "../../../llm/generation/test-double.js";
+import { answered, unanswered } from "../../../llm/shared/answer.js";
+import { AiUnreachableError } from "../../../llm/shared/errors.js";
+import { specOf } from "@yutaura/live-spec/testing";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -9,7 +19,7 @@ import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Delivery } from "../ingest/delivery.js";
 import { Ingestor, type ObservedChange } from "../ingest/ingestor.js";
-import { Router, routings } from "../ingest/router.js";
+import { proposals, Router, routings } from "../ingest/router.js";
 import { Receiver } from "../ingest/receiver.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
@@ -29,15 +39,19 @@ const pr: ObservedChange = {
   },
 };
 
+type AiScripts = { decisions: Parameters<typeof decisionsTest>[0]; generation: Parameters<typeof generationTest>[0] };
+type Viewer = Effect.Effect<Option.Option<{ login: string; teams: string[] }>, SourceFetchError>;
+
 function layerWith(
   fetch: () => Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>,
-  viewer: Option.Option<{ login: string; teams: string[] }> = Option.some({ login: "me", teams: [] }),
+  viewer: Option.Option<{ login: string; teams: string[] }> | Viewer = Option.some({ login: "me", teams: [] }),
+  scripts?: AiScripts,
   gmailEmail: Option.Option<string> = Option.some("me@example.com"),
 ) {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => Effect.succeed(viewer), gmailEmail: () => Effect.succeed(gmailEmail), fetch: () => fetch() }));
-  const ai = AiServices.fromContext;
-  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
+  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.succeed(gmailEmail), fetch: () => fetch() }));
+  const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest(scripts.decisions).layer, generationTest(scripts.generation).layer)));
+  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway).pipe(Layer.provideMerge(stores));
   const deps = Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)));
   const router = Router.layer.pipe(Layer.provideMerge(deps));
@@ -63,7 +77,7 @@ describe("アカウントを足してつなぐ", () => {
   it.effect("gws で Gmail を読めなければ、何を確かめればよいかを返す", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* (yield* AccountService).addGmail({ key: "private", label: "x" }), { ok: false, reason: "Gmail を読めません。gws が入っていて、gws auth login でログインしているか確かめてください" });
-    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, Option.none()))));
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, Option.none()))));
 
   it.effect("トークンの持ち主で origin を決め、つないでいるにする", () =>
     Effect.gen(function* () {
@@ -80,6 +94,11 @@ describe("アカウントを足してつなぐ", () => {
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* start, { ok: false, reason: `トークンが通りません。.env.local の ${githubSecretOf("work")} を確かめてください` });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), Option.none()))));
+
+  it.effect("GitHub に届かなかったときは、トークンを疑わせずに、届かなかったことを返す", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* start, { ok: false, reason: "GitHub に届きませんでした（ネットワーク）。少しあとでもう一度足してください" });
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
 
   it.effect("同じ GitHub のアカウントは、二度足せない", () =>
     Effect.gen(function* () {
@@ -139,4 +158,136 @@ describe("SyncRunner（時刻が来たアカウントを取り込み、届いた
       const account = Option.getOrThrow(yield* accounts.find("github-work"));
       assert.deepStrictEqual({ status: account.status, problem: account.problem }, { status: "つなぎ直しが要る", problem: "トークンが切れた" });
     }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))))));
+});
+
+const merged: ObservedChange = { kind: "upserted", item: { ...pr.item, snapshot: { ...pr.item.snapshot, fact: { trusted: [{ key: "状態", value: "マージ済み" }], body: "" } } } } as ObservedChange;
+const gone: ObservedChange = { kind: "removed", externalId: "pr42" };
+const unreachable = () => Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: "x", reason: "Network" }));
+const noPriority = { [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }) };
+
+const rounds = (...list: ReadonlyArray<ReadonlyArray<ObservedChange>>) => {
+  let index = 0;
+  return () => Effect.succeed({ changes: list[Math.min(index++, list.length - 1)] ?? [], nextCursor: { round: index } });
+};
+const failingOnce = <A>(answer: () => A) => {
+  let calls = 0;
+  return () => (++calls === 1 ? unreachable() : Effect.succeed(answer()));
+};
+/** 取り込む前に、事実 x1 を持つ Task と、振り分けたことを置いておく（x1 は最初に取り込む事実の ID） */
+const owned = (open: boolean) =>
+  Effect.gen(function* () {
+    yield* start;
+    const task = yield* create({ id: "t1", title: "PR #42 をレビューする", actor: { kind: "agent" }, origin: "事実から自動で作った", sourceItemIds: ["x1"] });
+    yield* (yield* TaskStore).save(open ? task : yield* complete(task, { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
+    yield* routings.save({ ...(yield* route(yield* startRouting("x1", { kind: "sync" }), { kind: "agent" }, "既存の Task の事実にする", "j")), id: "x1" });
+  });
+/** アプリの取り込み 1 回（ipc の syncOnce と同じく、やり直しを先にしてから取り込む） */
+const round = Effect.gen(function* () {
+  const runner = yield* SyncRunner;
+  yield* runner.retryPending();
+  return yield* runner.runOnce();
+});
+const nextRound = Effect.gen(function* () {
+  yield* TestClock.adjust(Duration.minutes(1));
+  return yield* round;
+});
+const taskT1 = Effect.gen(function* () {
+  return Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
+});
+const statusOf = (id: string) =>
+  Effect.gen(function* () {
+    return Option.map(yield* routings.find(id), (r) => r.status);
+  });
+const rewriteTo = (brief: string) => ({ [rewriteTaskWriting.purpose]: () => answered({ title: null, brief, plan: null }) });
+
+describe("取り込みの繰り返しから、届いた事実を Task と振り分けに回す", () => {
+  it.effect("AI に届かずに未振り分けで置いた事実は、中身が変わらなくても、次の同期で振り分ける", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* round;
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("未振り分け"));
+      yield* nextRound;
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("振り分けた"));
+      assert.strictEqual((yield* proposals.all()).length, 1);
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr]), undefined, {
+          decisions: { [factRequestsWorkQuestion.purpose]: failingOnce(() => ({ requestsWork: probability(0.9) })), [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.6) }) },
+          generation: {
+            [extractWorkWriting.purpose]: () => answered({ works: [{ title: "PR #42 をレビューする", detail: "x", due: null }] }),
+            [taskDraftWriting.purpose]: () => answered({ title: "PR #42 をレビューする", brief: "x", due: null }),
+            [proposalReasonWriting.purpose]: () => answered({ brief: "頼まれた" }),
+          },
+        }),
+      ),
+    ));
+
+  it.effect("変わった事実は、持ち主の Task が受け取って今の状況を書き直す", () =>
+    Effect.gen(function* () {
+      yield* owned(true);
+      yield* round;
+      yield* nextRound;
+      assert.strictEqual((yield* taskT1).brief, "merge された");
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr], [merged]), undefined, {
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
+          generation: rewriteTo("merge された"),
+        }),
+      ),
+    ));
+
+  it.effect("AI に届かずに受け取れなかった変化は、中身が変わらなくても、次の同期で受け取り直す", () =>
+    Effect.gen(function* () {
+      yield* owned(true);
+      yield* round;
+      yield* nextRound;
+      assert.strictEqual((yield* taskT1).brief, null);
+      yield* nextRound;
+      assert.strictEqual((yield* taskT1).brief, "merge された");
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr], [merged]), undefined, {
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: failingOnce(() => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) })) },
+          generation: rewriteTo("merge された"),
+        }),
+      ),
+    ));
+
+  it.effect("また現れた事実は、持ち主の Task が受け取る", () =>
+    Effect.gen(function* () {
+      yield* owned(true);
+      yield* round;
+      yield* nextRound;
+      yield* nextRound;
+      assert.isTrue((yield* taskT1).history.some((activity) => activity.cause === "activity:x1:2"));
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr], [gone], [pr]), undefined, {
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
+          generation: (() => {
+            let calls = 0;
+            return { [rewriteTaskWriting.purpose]: () => answered({ title: null, brief: `受け取った ${++calls} 回目`, plan: null }) };
+          })(),
+        }),
+      ),
+    ));
+});
+
+describe(specOf(RoutingSpec.factChanged) + "（取り込みの繰り返しから）", () => {
+  it.effect("持ち主の Task がすべて終わった事実が変わったら、振り分け直す", () =>
+    Effect.gen(function* () {
+      yield* owned(false);
+      yield* round;
+      yield* nextRound;
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("対象外"));
+    }).pipe(Effect.provide(layerWith(rounds([pr], [merged]), undefined, { decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }) }, generation: {} }))));
+
+  it.effect("消えた事実は、持ち主の Task がすべて終わっていても、振り分けない（決めていない問いを聞くと落ちる）", () =>
+    Effect.gen(function* () {
+      yield* owned(false);
+      yield* round;
+      yield* nextRound;
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("未振り分け"));
+    }).pipe(Effect.provide(layerWith(rounds([pr], [gone]), undefined, { decisions: {}, generation: {} }))));
 });

@@ -33,6 +33,7 @@ import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { RecurringPreview, RecurringView, Reply } from "../../shared/api.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
+import { makeKeyedLock } from "../../../store/keyed-lock.js";
 
 export const recurringTasks = documentsOf("recurring-task", RecurringTask);
 
@@ -92,6 +93,9 @@ export class RecurringService extends Context.Service<
       const ai = yield* AiServices;
       const withDocs = <A, E>(effect: Effect.Effect<A, E, DocumentStore>) => Effect.provideService(effect, DocumentStore, documents);
       const save = (rule: RecurringTask) => withDocs(recurringTasks.save(rule));
+      // 決まりを読んでから保存するまでに Task を作る（優先度の判定を待つ）あいだ、ほかの操作が同じ決まりを変えると古い写しで上書きするため、
+      // 「読み直して当てて保存する」までを決まりごとに 1 本ずつ通す（Task を作るのは鍵の外）
+      const lock = yield* makeKeyedLock;
 
       const stateOf = (rule: RecurringTask, today: string) => {
         const latest = latestOccurrence(rule.schedule.rule, rule.schedule.advanceDays, today);
@@ -123,33 +127,48 @@ export class RecurringService extends Context.Service<
             }),
           );
           yield* tasks.save(task);
-          yield* tasks.save(yield* prioritizer.refresh(task));
+          yield* tasks.update(id, prioritizer.refresh);
           return id;
         });
 
-      const createDue = (rule: RecurringTask) =>
-        Effect.gen(function* () {
-          const { latest, due } = stateOf(rule, yield* calendar.today);
-          const created = yield* createOccurrence(rule, app, due, latest).pipe(Effect.option);
-          if (Option.isNone(created)) return [];
-          // 決まりを先に保存する（Task を作ったあとに落ちても、同じ回を二度作らないほうに倒す）
-          yield* save(created.value);
-          return [yield* makeTask(created.value, latest)];
-        });
-
       const find = (id: string) => withDocs(recurringTasks.find(id));
+
+      const createDue = (id: string) =>
+        Effect.gen(function* () {
+          const today = yield* calendar.today;
+          const created = yield* lock(id)(
+            Effect.gen(function* () {
+              const found = yield* find(id);
+              if (Option.isNone(found)) return Option.none<{ rule: RecurringTask; latest: string }>();
+              const { latest, due } = stateOf(found.value, today);
+              const made = yield* createOccurrence(found.value, app, due, latest).pipe(Effect.option);
+              // 決まりを先に保存する（Task を作ったあとに落ちても、同じ回を二度作らないほうに倒す）
+              if (Option.isSome(made)) yield* save(made.value);
+              return Option.map(made, (rule) => ({ rule, latest }));
+            }),
+          );
+          if (Option.isNone(created)) return [];
+          return [yield* makeTask(created.value.rule, created.value.latest)];
+        });
       const reply = (rule: RecurringTask, created: ReadonlyArray<string>): Reply<{ id: string; created: ReadonlyArray<string> }> => ({ ok: true, value: { id: rule.id, created } });
       const denied = (error: Denied): Reply<never> => ({ ok: false, reason: error.reason });
 
       /** 決まりを当てて保存し、作る日を過ぎた直近の回があれば作る */
       const applyTo = (id: string, change: (rule: RecurringTask, today: string) => Effect.Effect<RecurringTask, Denied>) =>
         Effect.gen(function* () {
-          const found = yield* find(id);
-          if (Option.isNone(found)) return { ok: false, reason: NOT_FOUND } as const;
-          const changed = yield* change(found.value, yield* calendar.today).pipe(Effect.result);
-          if (changed._tag === "Failure") return denied(changed.failure);
-          yield* save(changed.success);
-          return reply(changed.success, yield* createDue(changed.success));
+          const today = yield* calendar.today;
+          const changed = yield* lock(id)(
+            Effect.gen(function* () {
+              const found = yield* find(id);
+              if (Option.isNone(found)) return Option.none();
+              const result = yield* change(found.value, today).pipe(Effect.result);
+              if (result._tag === "Success") yield* save(result.success);
+              return Option.some(result);
+            }),
+          );
+          if (Option.isNone(changed)) return { ok: false, reason: NOT_FOUND } as const;
+          if (changed.value._tag === "Failure") return denied(changed.value.failure);
+          return reply(changed.value.success, yield* createDue(id));
         });
 
       const pending = (id: string | null, schedule: RecurringSchedule) =>
@@ -167,26 +186,35 @@ export class RecurringService extends Context.Service<
           const made = yield* defineRecurring(user, { id, ...contentOf(input) }, latest, latestOccurrence(input.schedule.rule, input.schedule.advanceDays, today)).pipe(Effect.result);
           if (made._tag === "Failure") return denied(made.failure);
           yield* save(made.success);
-          return reply(made.success, yield* createDue(made.success));
+          return reply(made.success, yield* createDue(id));
         });
 
       const latestOf = (schedule: RecurringSchedule, today: string) => latestOccurrence(schedule.rule, schedule.advanceDays, today);
 
       const createNow = (id: string) =>
         Effect.gen(function* () {
-          const found = yield* find(id);
-          if (Option.isNone(found)) return { ok: false, reason: NOT_FOUND } as const;
-          const { next, due, preview } = stateOf(found.value, yield* calendar.today);
-          const changed = yield* createNowRule(found.value, user, due, preview, next.occurrence).pipe(Effect.result);
-          if (changed._tag === "Failure") return denied(changed.failure);
-          yield* save(changed.success);
-          return reply(changed.success, [yield* makeTask(changed.success, next.occurrence)]);
+          const today = yield* calendar.today;
+          const changed = yield* lock(id)(
+            Effect.gen(function* () {
+              const found = yield* find(id);
+              if (Option.isNone(found)) return Option.none();
+              const { next, due, preview } = stateOf(found.value, today);
+              const result = yield* createNowRule(found.value, user, due, preview, next.occurrence).pipe(Effect.result);
+              if (result._tag === "Success") yield* save(result.success);
+              return Option.some({ result, occurrence: next.occurrence });
+            }),
+          );
+          if (Option.isNone(changed)) return { ok: false, reason: NOT_FOUND } as const;
+          const { result, occurrence } = changed.value;
+          if (result._tag === "Failure") return denied(result.failure);
+          return reply(result.success, [yield* makeTask(result.success, occurrence)]);
         });
 
       const check = () =>
         Effect.gen(function* () {
           const rules = yield* withDocs(recurringTasks.all());
-          return (yield* Effect.forEach(rules, createDue)).flat();
+          // 読んだ決まりの写しは使わず、1 件ずつ読み直して作る（途中でユーザーが消した・止めた・直した決まりを、古い写しで書き戻さないため）
+          return (yield* Effect.forEach(rules, (rule) => createDue(rule.id))).flat();
         });
 
       const list = () =>
@@ -235,10 +263,9 @@ export class RecurringService extends Context.Service<
           if (Option.isNone(written) || written.value.answer._tag !== "Answered") return { ok: false, reason: DRAFT_FAILED } as const;
           const draft = written.value.answer.value;
           if (!validSchedule(draft.rule, draft.advanceDays, draft.dueAfterDays)) return { ok: false, reason: DRAFT_FAILED } as const;
-          const proposed = yield* Effect.orDie(
-            proposeRecurring(task, { kind: "agent" }, { title, schedule: { rule: draft.rule, advanceDays: draft.advanceDays, dueAfterDays: draft.dueAfterDays }, steps: draft.template.map((item) => item.title) }),
-          );
-          yield* tasks.save(proposed);
+          const recurringDraft = { title, schedule: { rule: draft.rule, advanceDays: draft.advanceDays, dueAfterDays: draft.dueAfterDays }, steps: draft.template.map((item) => item.title) };
+          const proposed = yield* tasks.update(taskId, (latest) => Effect.orDie(proposeRecurring(latest, { kind: "agent" }, recurringDraft)));
+          if (Option.isNone(proposed)) return { ok: false, reason: TASK_NOT_FOUND } as const;
           return { ok: true, value: { taskId } } as const;
         });
 
@@ -251,7 +278,7 @@ export class RecurringService extends Context.Service<
           // 決まりを作れたときだけ下書きを消す（作れない中身なら、直して承認し直せるように残す）
           const defined = yield* define(input, latest);
           if (!defined.ok) return defined;
-          yield* tasks.save(approved.success);
+          yield* tasks.update(taskId, (task) => approveRecurring(task, user).pipe(Effect.orElseSucceed(() => task)));
           return { ok: true, value: { ...defined.value, taskId } } as const;
         });
 

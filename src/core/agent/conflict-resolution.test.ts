@@ -12,6 +12,8 @@ import {
   isSafeRef,
   trustedGitArgs,
   unexpectedChanges,
+  changedEntriesOf,
+  workspaceDirOf,
 } from "./conflict-resolution.js";
 
 describe("conflictWorkspaceCommands", () => {
@@ -152,5 +154,34 @@ describe("conflictResolutionPrompt", () => {
 
   it("どう直したかの説明と、気になる点を回答させる", () => {
     assert.deepStrictEqual(CONFLICT_RESOLUTION_JSON_SCHEMA.required, ["summary", "files", "concerns"]);
+  });
+});
+
+describe("changedEntriesOf（AI に直させた commit で変わった項目）", () => {
+  it("消したファイル・blob の変更・blob ではない項目（入れ子のリポジトリの gitlink）を見分ける", () => {
+    const raw =
+      ":100644 100644 587be6b4c3f93f93c489c0111bba5596147a26cb 206b37888d9b7affbbead76084a0419c3c868078 M\x00a.txt\x00" +
+      ":100644 000000 975fbec8256d3e8a3797e7a3611380f27c49f4ac 0000000000000000000000000000000000000000 D\x00d.txt\x00" +
+      ":000000 160000 0000000000000000000000000000000000000000 78dc55dbb48a81e9117e73d3c3aa8fb44bf50af0 A\x00nested\x00";
+    assert.deepStrictEqual(changedEntriesOf(raw), [
+      { path: "a.txt", kind: "blob" },
+      { path: "d.txt", kind: "deleted" },
+      { path: "nested", kind: "not-blob" },
+    ]);
+  });
+
+  it("読み方の分からない出力は、確かめられない項目として返す（fail closed）", () => {
+    assert.deepStrictEqual(changedEntriesOf("garbage\x00x\x00"), [{ path: "x", kind: "not-blob" }]);
+  });
+});
+
+describe("workspaceDirOf（作業場所の置き場所）", () => {
+  it("直す作業の場所は作業ごとに分ける（前の作業の、まだ push していない commit を消さないように）", () => {
+    assert.notStrictEqual(workspaceDirOf("/w", "t1", "fix", "r1"), workspaceDirOf("/w", "t1", "fix", "r2"));
+    assert.strictEqual(workspaceDirOf("/w", "t1", "fix", "r1"), "/w/task-t1/fix-r1");
+  });
+
+  it("作業を名指ししなければ、Task ごとに 1 つ（コンフリクトを直す作業はこれまでどおり）", () => {
+    assert.strictEqual(workspaceDirOf("/w", 7, "conflict"), "/w/task-7/conflict");
   });
 });

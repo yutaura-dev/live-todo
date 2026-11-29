@@ -66,6 +66,7 @@ const planRows: NonNullable<TaskView["plan"]> = [
     decision: {
       kind: "選ぶ",
       howToCheck: null,
+      compared: true,
       recommendation: { label: "調べる", reason: "型エラーが本番に出ると取り返しがつかないため" },
       options: [
         { label: "merge する", gains: [{ aspect: "期日", detail: "今日中にリリースできる" }], costs: [{ aspect: "確実さ", detail: "型エラーが本番で問題になるかもしれない" }], unclear: ["お金"], then: "このあと: merge する" },
@@ -275,6 +276,18 @@ describe("AI 設定", () => {
     assert.isNotNull(await screen.findByText("Decisions の認証が通りません（API キーが切れた）"));
     assert.isTrue((screen.getByRole("button", { name: "カンバン" }) as HTMLButtonElement).disabled);
   });
+
+  it("使っているあいだに認証が通らなくなったと知らされたら、再起動しなくても設定の画面だけにする", async () => {
+    const fake = fakeApi(cards);
+    let notify = () => {};
+    let settings = settingsWith("使える");
+    render(<App api={{ ...fake.api, onChanged: (listener) => ((notify = listener), () => {}), aiSettings: async () => ({ ok: true, value: settings }) }} />);
+    assert.isFalse(((await screen.findByRole("button", { name: "カンバン" })) as HTMLButtonElement).disabled);
+    settings = settingsWith("使えない", { use: "Decisions", reason: "API キーが切れた" });
+    notify();
+    assert.isNotNull(await screen.findByText("Decisions の認証が通りません（API キーが切れた）"));
+    assert.isTrue((screen.getByRole("button", { name: "カンバン" }) as HTMLButtonElement).disabled);
+  });
 });
 const fact = { id: "s1", source: "github", title: "Fix login", url: "https://github.com/acme/app/pull/42", lines: ["状態: 開いている"], present: true };
 const inboxWith: InboxView = {
@@ -372,11 +385,31 @@ describe("計画", () => {
 
   it("確かめる分かれ道は、おすすめの代わりに確かめ方を見せる", async () => {
     const checkRows = planRows.map((row) =>
-      row.kind === "decision" ? { ...row, decision: { kind: "確かめる" as const, howToCheck: "PR の CI の結果を見る", recommendation: null, options: row.decision!.options.map((o) => ({ ...o, gains: [], costs: [], unclear: [] })) } } : row,
+      row.kind === "decision" ? { ...row, decision: { kind: "確かめる" as const, howToCheck: "PR の CI の結果を見る", compared: true, recommendation: null, options: row.decision!.options.map((o) => ({ ...o, gains: [], costs: [], unclear: [] })) } } : row,
     );
     const plan = await openFirst(fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: checkRows } } : undefined)).api);
     assert.isNotNull(within(plan).getByText("PR の CI の結果を見る"));
     assert.isNull(within(plan).queryByText("AI のおすすめ"));
+  });
+
+  const withDecision = (change: (decision: NonNullable<NonNullable<TaskView["plan"]>[number]["decision"]>) => NonNullable<TaskView["plan"]>[number]["decision"]) =>
+    fakeApi(cards, (command) =>
+      command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: planRows.map((row) => (row.kind === "decision" ? { ...row, decision: change(row.decision!) } : row)) } } : undefined,
+    ).api;
+
+  it("名前が同じ選択肢があっても、おすすめの印は 1 つにだけ付ける", async () => {
+    const plan = await openFirst(withDecision((decision) => ({ ...decision, options: decision.options.map((option) => ({ ...option, label: "調べる" })) })));
+    assert.strictEqual(within(plan).getAllByText("おすすめ").length, 1);
+  });
+
+  it("比べる材料を作る前に保存した分かれ道には、おすすめを決めきれなかったとは出さない", async () => {
+    const plan = await openFirst(withDecision((decision) => ({ ...decision, compared: false, recommendation: null })));
+    assert.isNull(within(plan).queryByText("AI はおすすめを決めきれませんでした"));
+  });
+
+  it("比べたうえで勧めなかった分かれ道には、おすすめを決めきれなかったと出す", async () => {
+    const plan = await openFirst(withDecision((decision) => ({ ...decision, recommendation: null })));
+    assert.isNotNull(within(plan).queryByText("AI はおすすめを決めきれませんでした"));
   });
 
   it("待つ条件の Action Item は、何を待っているかと、確かめた結果を見せる（押して済ませるボタンは出さない）", async () => {
@@ -407,8 +440,8 @@ describe("承認", () => {
   const writesInbox: InboxView = {
     ...emptyInbox,
     writes: [
-      { id: "w1", taskId: "t1", taskTitle: "請求書を送る", summary: "「axios を上げる」（acme/app#42）を squash で merge する", stage: "承認待ち", failure: null },
-      { id: "w2", taskId: "t1", taskTitle: "請求書を送る", summary: "「README」（acme/app#7）を squash で merge する", stage: "失敗", failure: "merge する権限がありません" },
+      { id: "w1", taskId: "t1", taskTitle: "請求書を送る", summary: "「axios を上げる」（acme/app#42）を squash で merge する", detail: null, stage: "承認待ち", failure: null, nextStep: null },
+      { id: "w2", taskId: "t1", taskTitle: "請求書を送る", summary: "「README」（acme/app#7）を squash で merge する", detail: null, stage: "失敗", failure: "merge する権限がありません", nextStep: "直したら、Task の計画からもう一度頼んでください" },
     ],
   };
 
@@ -430,6 +463,14 @@ describe("承認", () => {
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ApproveWrite", id: "w1" }]));
     fireEvent.click(within(request as HTMLElement).getByRole("button", { name: "やめる" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent.at(-1), { _tag: "CancelWrite", id: "w1" }));
+  });
+
+  it("push のように説明だけでは中身が分からない書き込みは、承認する前に差分を読める", async () => {
+    const pushInbox: InboxView = { ...emptyInbox, writes: [{ id: "w3", taskId: "t1", taskTitle: "請求書を送る", summary: "直した commit c0ffee1 を push する", detail: "diff --git a/src/a.ts b/src/a.ts\n+fixed", stage: "承認待ち", failure: null, nextStep: null }] };
+    render(<App api={fakeApi(cards, undefined, {}, pushInbox).api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /承認/ }));
+    const request = (await screen.findByText("直した commit c0ffee1 を push する")).closest("article")!;
+    assert.include(request.textContent, "diff --git a/src/a.ts b/src/a.ts");
   });
 
   it("書き込めなかったものは、理由を見せる", async () => {
@@ -620,6 +661,17 @@ describe("定期の Task", () => {
     await waitFor(() => assert.deepStrictEqual(recurringSent.at(-1), { _tag: "RemoveRecurring", id: "rt1" }));
   });
 
+  it("止めている決まりを直すときは、直近の回を今すぐ作るかを聞かない（止めている間は作らないため）", async () => {
+    const { api, recurringSent } = fakeApi(cards, undefined, {}, emptyInbox, { ...emptyRecurring, rules: [{ ...invoiceRule, status: "止めている" }] });
+    render(<App api={api} />);
+    await openRecurring();
+    fireEvent.click(await screen.findByRole("button", { name: "直す" }));
+    const form = await screen.findByRole("form", { name: "決まりを直す" });
+    await waitFor(() => assert.isTrue(recurringSent.some((command) => command._tag === "PendingRecurring")));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.isNull(within(form).queryByLabelText(/も今すぐ作る/));
+  });
+
   it("カンバンの Todo に予告を出し、今すぐ作るで次の回を作る（予告は開けない）", async () => {
     const preview = { recurringTaskId: "rt1", title: "請求書を送る（12 月分）", createOn: "2026-12-01" };
     const { api, recurringSent } = fakeApi(cards, undefined, {}, emptyInbox, { ...emptyRecurring, rules: [invoiceRule], previews: [preview] });
@@ -666,6 +718,44 @@ describe("Task から定期の Task にする", () => {
     );
   });
 
+  it("下書きを待っているあいだは「定期の Task にする」を押せず、何度押しても 1 回だけ頼む", async () => {
+    const fake = fakeApi(cards);
+    let answer: () => void = () => {};
+    const api: LiveTodoApi = {
+      ...fake.api,
+      recurring: (command) =>
+        command?._tag === "DraftRecurringFromTask" ? new Promise((resolve) => (answer = () => resolve({ ok: true, value: emptyRecurring }))).then((reply) => (fake.recurringSent.push(command), reply as Reply<RecurringScreen>)) : fake.api.recurring(command),
+    };
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    const section = await screen.findByRole("region", { name: "定期の Task" });
+    const button = within(section).getByRole("button", { name: "定期の Task にする" }) as HTMLButtonElement;
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => assert.isTrue(button.disabled));
+    answer();
+    await waitFor(() => assert.strictEqual(fake.recurringSent.filter((command) => command._tag === "DraftRecurringFromTask").length, 1));
+  });
+
+  it("下書きを待っているあいだに別の Task を開いたら、答えが返っても元の Task に戻さず、見たことも送らない", async () => {
+    const fake = fakeApi(cards);
+    let answer: () => void = () => {};
+    const api: LiveTodoApi = {
+      ...fake.api,
+      recurring: (command) =>
+        command?._tag === "DraftRecurringFromTask" ? new Promise((resolve) => (answer = () => resolve({ ok: true, value: emptyRecurring }))) : fake.api.recurring(command),
+    };
+    render(<App api={api} />);
+    await openKanban();
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    fireEvent.click(within(await screen.findByRole("region", { name: "定期の Task" })).getByRole("button", { name: "定期の Task にする" }));
+    fireEvent.click(await screen.findByRole("button", { name: /週報を書く/ }));
+    await waitFor(() => assert.deepStrictEqual(fake.sent.at(-1), { _tag: "ViewTask", id: "t2" }));
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepStrictEqual(fake.sent.filter((command) => command._tag === "ViewTask").map((command) => ("id" in command ? command.id : null)), ["t1", "t2"]);
+  });
+
   it("下書きを見送ると、決まりは作らない", async () => {
     const { recurringSent, section } = await openTask(true);
     fireEvent.click(within(section).getByRole("button", { name: "見送る" }));
@@ -690,6 +780,31 @@ describe("Task を切り出す・まとめる", () => {
     fireEvent.change(within(section).getByRole("textbox", { name: "切り出す Task の題" }), { target: { value: "PR のレビューを頼む" } });
     fireEvent.click(split);
     await waitFor(() => assert.deepInclude(sent, { _tag: "SplitOut", id: "t1", itemIds: ["a1"], title: "PR のレビューを頼む" }));
+  });
+
+  it("別の Task を開き直すと、前の Task で選んだ項目と題は消え、「切り出す」は押せない", async () => {
+    const fake = fakeApi(withOther, (command) => (command._tag === "ViewTask" && command.id === "t3" ? { ok: true, value: { ...view(withOther[2]!), plan: planRows } } : undefined));
+    render(<App api={fake.api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    const first = await screen.findByRole("region", { name: "分ける・まとめる" });
+    fireEvent.click(within(first).getByRole("checkbox", { name: "PR を読む" }));
+    fireEvent.change(within(first).getByRole("textbox", { name: "切り出す Task の題" }), { target: { value: "PR のレビューを頼む" } });
+    fireEvent.click(screen.getByRole("button", { name: /経理をまとめる/ }));
+    const panel = await screen.findByRole("complementary", { name: "Task の詳細" });
+    await within(panel).findByRole("heading", { name: "経理をまとめる" });
+    const section = within(panel).getByRole("region", { name: "分ける・まとめる" });
+    assert.isFalse((within(section).getByRole("checkbox", { name: "PR を読む" }) as HTMLInputElement).checked);
+    assert.isTrue((within(section).getByRole("button", { name: "切り出す" }) as HTMLButtonElement).disabled);
+  });
+
+  it("まとめ先の履歴から、まとめた Task を開ける", async () => {
+    const mergedNote = { kind: "変わった", by: "ユーザー", occurredAt: "2026-11-28T10:00:00.000Z", changes: [{ field: "計画", before: null, after: "「古い請求書」をまとめた", target: "t9" }], cause: null } as unknown as TaskView["history"][number];
+    const fake = fakeApi(withOther, (command) => (command._tag === "ViewTask" && command.id === "t1" ? { ok: true, value: { ...view(withOther[0]!), history: [...view(withOther[0]!).history, mergedNote] } } : undefined));
+    render(<App api={fake.api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    const panel = await screen.findByRole("complementary", { name: "Task の詳細" });
+    fireEvent.click(await within(panel).findByRole("button", { name: "まとめた Task を開く" }));
+    await waitFor(() => assert.deepStrictEqual(fake.sent.at(-1), { _tag: "ViewTask", id: "t9" }));
   });
 
   it("ほかのやることの Task を選んで、まとめられる", async () => {

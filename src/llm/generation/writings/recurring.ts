@@ -4,13 +4,16 @@ import { defineWriting } from "../writing.js";
 import { ItemDraft } from "./plan.js";
 
 const Weekday = Schema.Literals(["月", "火", "水", "木", "金", "土", "日"]);
+const DayOfMonth = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 31 }));
+const Month = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 12 }));
+const Days = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** recurring-task.spec の Schedule */
 export const ScheduleDraft = Schema.Union([
   Schema.Struct({ type: Schema.Literal("毎日") }),
   Schema.Struct({ type: Schema.Literal("毎週"), weekday: Weekday }),
-  Schema.Struct({ type: Schema.Literal("毎月"), day: Schema.Number }),
-  Schema.Struct({ type: Schema.Literal("毎年"), month: Schema.Number, day: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("毎月"), day: DayOfMonth }),
+  Schema.Struct({ type: Schema.Literal("毎年"), month: Month, day: DayOfMonth }),
 ]);
 
 /**
@@ -19,13 +22,13 @@ export const ScheduleDraft = Schema.Union([
  */
 export const recurringDraftWriting = defineWriting({
   purpose: "recurring.draft",
-  version: 1,
+  version: 2,
   objectName: "recurring_draft",
   input: Schema.Struct({ task: TaskMaterial, similar: Schema.Array(Schema.Struct({ title: Schema.String, closedAt: Schema.String })) }),
   output: Schema.Struct({
     rule: ScheduleDraft,
-    advanceDays: Schema.Number,
-    dueAfterDays: Schema.NullOr(Schema.Number),
+    advanceDays: Days,
+    dueAfterDays: Schema.NullOr(Days),
     template: Schema.Array(ItemDraft),
   }),
   instructions: () =>
