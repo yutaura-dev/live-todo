@@ -1,17 +1,39 @@
 import { Context, DateTime, Effect, Layer, Option, Schema } from "effect";
-import { resume as resumeSync } from "../../../domain/sync/sync.js";
 import { Account, addAccount, connect, removeAccount, restoreAccount } from "../../../domain/account/account.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { GitHubScope, GmailScope, SlackScope, SourceGateway } from "./gateway.js";
-import { syncs } from "./syncs.js";
+import { end, restart, resume } from "../../../domain/sync/sync.js";
+import { lockSync, syncs } from "./syncs.js";
 
 export const accounts = documentsOf("account", Account);
 
-export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secret: string | null; syncStatus?: string };
+export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secrets: ReadonlyArray<string>; syncStatus?: string };
 
 const user = { kind: "user" } as const;
+const app = { kind: "app" } as const;
+
+const resumeSync = (accountId: string) =>
+  lockSync(accountId)(
+    Effect.gen(function* () {
+      const record = Option.getOrUndefined(yield* syncs.find(accountId));
+      if (record === undefined) return;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      if (record.status === "外した") yield* syncs.save(yield* Effect.orDie(restart(record, app, now)));
+      else if (record.status === "止めている") yield* syncs.save(yield* Effect.orDie(resume(record, app, now)));
+    }),
+  );
+
+// 次の回を待って止めると、その間に足し直したときに前の段階（止めている など）が残る
+const endSync = (accountId: string) =>
+  lockSync(accountId)(
+    Effect.gen(function* () {
+      const record = Option.getOrUndefined(yield* syncs.find(accountId));
+      if (record !== undefined && record.status !== "外した") yield* syncs.save(yield* Effect.orDie(end(record, app)));
+    }),
+  );
+const nameTaken = { ok: false, reason: "その名前は、ほかのアカウントが使っています" } as const;
 const KEY = /^[a-z0-9-]+$/;
 
 /** Slack のセッションの、.env.local に書く名前（トークンと Cookie） */
@@ -25,13 +47,18 @@ const SLACK_WORKSPACE = /^[a-z0-9-]+(\.enterprise)?\.slack\.com$/;
 /** .env.local に書くトークンの名前（キーの "-" は "_" に、英字は大文字に。.env.example の決まり） */
 export const githubSecretOf = (key: string) => `LIVE_TODO_SECRET_GITHUB_${key.replaceAll("-", "_").toUpperCase()}_TOKEN`;
 
+const secretsOf = (scope: unknown): ReadonlyArray<string> => {
+  if (typeof scope !== "object" || scope === null) return [];
+  return [(scope as { secret?: unknown }).secret, (scope as { cookieSecret?: unknown }).cookieSecret].filter((name): name is string => typeof name === "string");
+};
+
 const viewOf = (account: Account): AccountView => ({
   id: account.id,
   label: account.label,
   origin: account.origin,
   status: account.status,
   problem: account.problem,
-  secret: typeof account.scope === "object" && account.scope !== null && "secret" in account.scope ? String((account.scope as { secret: unknown }).secret) : null,
+  secrets: secretsOf(account.scope),
 });
 
 /** アカウントを足してつなぐ・外す（今は GitHub だけ）。トークンは .env.local に置き、ここでは名前だけを持つ */
@@ -61,16 +88,23 @@ export class AccountService extends Context.Service<
         Effect.gen(function* () {
           if (!KEY.test(input.key)) return { ok: false, reason: "名前は英小文字・数字・ハイフンで書いてください" } as const;
           const secret = githubSecretOf(input.key);
-          const viewer = yield* gateway.githubViewer(secret).pipe(Effect.orElseSucceed(() => Option.none()));
-          if (Option.isNone(viewer)) return { ok: false, reason: `トークンが通りません。.env.local の ${secret} を確かめてください` } as const;
+          const checked = yield* gateway.githubViewer(secret).pipe(Effect.result);
+          const tokenRejected = { ok: false, reason: `トークンが通りません。.env.local の ${secret} を確かめてください` } as const;
+          if (checked._tag === "Failure")
+            return checked.failure.reason === "トークンが通らない" ? tokenRejected : ({ ok: false, reason: `GitHub に届きませんでした（${checked.failure.reason}）。少しあとでもう一度足してください` } as const);
+          const viewer = checked.success;
+          if (Option.isNone(viewer)) return tokenRejected;
           const origin = `github://${viewer.value.login}@github.com`;
           const scope = { kind: "github", secret, login: viewer.value.login, teams: viewer.value.teams };
           const same = (yield* accounts.all()).find((account) => account.origin === origin);
           if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ GitHub のアカウントを、もう足しています" } as const;
+          // accounts.save は ID で上書きするので、origin の違う同じ ID のアカウントを消してしまう
+          if (same === undefined && Option.isSome(yield* accounts.find(`github-${input.key}`))) return nameTaken;
           // 外したアカウントと同じ origin なら、前の ID のまま戻す（前の事実・Task・取り込みの続きを引き継ぐ。account.spec）
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `github-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
           const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
           yield* accounts.save(account);
+          yield* resumeSync(account.id);
           return { ok: true, value: viewOf(account) } as const;
         });
 
@@ -83,9 +117,11 @@ export class AccountService extends Context.Service<
           const scope = { kind: "gmail", email: email.value };
           const same = (yield* accounts.all()).find((account) => account.origin === origin);
           if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ Gmail のアカウントを、もう足しています" } as const;
+          if (same === undefined && Option.isSome(yield* accounts.find(`gmail-${input.key}`))) return nameTaken;
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `gmail-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
           const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
           yield* accounts.save(account);
+          yield* resumeSync(account.id);
           return { ok: true, value: viewOf(account) } as const;
         });
 
@@ -94,16 +130,20 @@ export class AccountService extends Context.Service<
           if (!KEY.test(input.key)) return { ok: false, reason: "名前は英小文字・数字・ハイフンで書いてください" } as const;
           const workspace = input.workspace.trim().toLowerCase();
           if (!SLACK_WORKSPACE.test(workspace)) return { ok: false, reason: "ワークスペースのドメインは <名前>.slack.com の形で書いてください" } as const;
+          const userAgent = input.userAgent.trim();
+          if (userAgent === "") return { ok: false, reason: "セッションを取ったブラウザの User-Agent を書いてください" } as const;
           const secrets = slackSecretsOf(input.key);
-          const scope = { kind: "slack" as const, workspace, userAgent: input.userAgent.trim(), secret: secrets.token, cookieSecret: secrets.cookie };
+          const scope = { kind: "slack" as const, workspace, userAgent, secret: secrets.token, cookieSecret: secrets.cookie };
           const me = yield* gateway.slackUser(scope).pipe(Effect.orElseSucceed(() => Option.none()));
           if (Option.isNone(me)) return { ok: false, reason: `Slack のセッションが通りません。.env.local の ${secrets.token} と ${secrets.cookie}、ワークスペースのドメイン、User-Agent を確かめてください` } as const;
           const origin = `slack://${workspace}`;
           const same = (yield* accounts.all()).find((account) => account.origin === origin);
           if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ Slack のワークスペースを、もう足しています" } as const;
+          if (same === undefined && Option.isSome(yield* accounts.find(`slack-${input.key}`))) return nameTaken;
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `slack-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
           const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
           yield* accounts.save(account);
+          yield* resumeSync(account.id);
           return { ok: true, value: viewOf(account) } as const;
         });
 
@@ -138,8 +178,7 @@ export class AccountService extends Context.Service<
           const connected = yield* connect(found.value, user, "通った").pipe(Effect.result);
           if (connected._tag === "Failure") return { ok: false, reason: connected.failure.reason } as const;
           yield* accounts.save(connected.success);
-          const record = yield* syncs.find(id);
-          if (Option.isSome(record) && record.value.status === "止めている") yield* syncs.save(yield* Effect.orDie(resumeSync(record.value, { kind: "app" }, DateTime.formatIso(yield* DateTime.now))));
+          yield* resumeSync(id);
           return { ok: true, value: viewOf(connected.success) } as const;
         });
 
@@ -150,6 +189,7 @@ export class AccountService extends Context.Service<
           const removed = yield* removeAccount(found.value, user).pipe(Effect.map((a) => ({ ok: true, value: a }) as const), Effect.catch((e) => Effect.succeed({ ok: false, reason: e.reason } as const)));
           if (!removed.ok) return removed;
           yield* accounts.save(removed.value);
+          yield* endSync(removed.value.id);
           return { ok: true, value: viewOf(removed.value) } as const;
         });
 

@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect } from "effect";
 import * as Spec from "../../../specs/action-item.spec.ts";
-import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, autoRequestWrite, itemsOf, completeByWrite, completeItem, completionOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
+import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
 
 const user = { kind: "user" } as const;
 const ai = { kind: "agent" } as const;
@@ -177,6 +177,18 @@ describe("完了条件の状態（計画から導く）", () => {
 
   it("完了条件の Action Item が 1 つもなければ未定（計画の書き損じ）", () => {
     assert.strictEqual(completionOf(fromDrafts({ type: "serial", items: [human("読む")] }, nextId).plan), "未定");
+  });
+});
+
+describe("下書きから完了したときにすることを置く", () => {
+  it("中身（paramsJson）が JSON として読めなければ、空の中身にすり替えない（書き込み先が既定の方法で書き込まないように）", () => {
+    const plan = fromDrafts({ type: "serial", items: [{ kind: "completionEffect", title: "merge する", subjectUri: "x", operation: "github.merge", paramsJson: '{"method":"rebase"' }] }, () => "e1").plan;
+    assert.deepStrictEqual(effectsOf(plan).map((effect) => effect.params), [null]);
+  });
+
+  it("中身が JSON として読めれば、そのまま持つ", () => {
+    const plan = fromDrafts({ type: "serial", items: [{ kind: "completionEffect", title: "merge する", subjectUri: "x", operation: "github.merge", paramsJson: '{"method":"rebase"}' }] }, () => "e1").plan;
+    assert.deepStrictEqual(effectsOf(plan).map((effect) => effect.params), [{ method: "rebase" }]);
   });
 });
 
@@ -598,5 +610,26 @@ describe(specOf(Spec.rechoose), () => {
     Effect.gen(function* () {
       const plan = decisionPlan();
       assert.strictEqual(yield* reasonOf(rechooseOption(plan, ids(plan)[0]!, 1, user, nextId)), "選んだあとだけ");
+    }));
+
+  it.effect("先の計画がまだない枝から、別の選んでから考える選択肢へ選び直して先の計画を入れても、取りやめた枝には入れない", () =>
+    Effect.gen(function* () {
+      const later = (label: string) => ({ label, then: { type: "planLater" as const, direction: label } });
+      const plan = fromDrafts({ type: "serial", items: [{ title: "どう進めるか決める", effort: "easy", due: null, completes: false, how: { type: "decision", kind: "選ぶ", question: "どう進めるか", howToCheck: null, options: [later("調べる"), later("聞く")] } }] }, nextId).plan;
+      const id = ids(plan)[0]!;
+      const rechosen = yield* rechooseOption(yield* chooseOption(plan, id, 0, user, nextId), id, 1, user, nextId);
+      const filled = fillBranch(rechosen, id, fromDrafts({ type: "serial", items: [human("人に聞く", true)] }, nextId).plan);
+      const branches = filled.nodes.flatMap((node) => (node.type === "branch" ? [[node.option, node.state, node.plan === null ? 0 : node.plan.nodes.length]] : []));
+      assert.deepStrictEqual(branches, [["調べる", "取りやめた", 0], ["聞く", "進めている", 1]]);
+      assert.strictEqual(new Set(itemsOf(filled).map((item) => item.id)).size, itemsOf(filled).length);
+    }));
+
+  it.effect("選び直すと、前の枝に置いていた完了したときにすることを取りやめる", () =>
+    Effect.gen(function* () {
+      const effect = { kind: "completionEffect" as const, title: "merge する", subjectUri: "github://me@github.com/acme/app/pull/1", operation: "github.merge", paramsJson: "{}" };
+      const plan = fromDrafts({ type: "serial", items: [{ title: "merge するか決める", effort: "easy", due: null, completes: false, how: { type: "decision", kind: "選ぶ", question: "merge するか", howToCheck: null, options: [{ label: "merge する", then: { type: "planned", plan: { type: "serial", items: [human("確かめる", true), effect] } } }, { label: "閉じる", then: { type: "planned", plan: { type: "serial", items: [human("閉じる", true)] } } }] } }] }, nextId).plan;
+      const id = ids(plan)[0]!;
+      const rechosen = yield* rechooseOption(yield* chooseOption(plan, id, 0, user, nextId), id, 1, user, nextId);
+      assert.deepStrictEqual(effectsOf(rechosen, { activeOnly: false }).map((e) => e.delivery), ["取りやめた"]);
     }));
 });

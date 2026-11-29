@@ -43,6 +43,7 @@
     "mail:eval": "tsx src/app/mail-eval.ts",
     "plan:eval": "tsx src/app/plan-eval.ts",
     "llm:check": "tsx src/app/llm-check-cli.ts",
+    "bench": "tsx src/bench/cli.ts",
     "app:dev": "electron-vite dev",
     "app:build": "electron-vite build",
     "app:start": "electron-vite preview",

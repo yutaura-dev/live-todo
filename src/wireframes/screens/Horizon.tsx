@@ -1,13 +1,13 @@
 import { useRef, useState, type RefObject } from "react";
-import { awaitingDetail, decisionDetail, mergeDetail, undecidedDetail, waitingDetail, workingDetail, type TaskDetailData } from "../detail-fixtures.js";
+import { atRiskDetail, awaitingDetail, decisionDetail, mergeDetail, overdueDetail, undecidedDetail, waitingDetail, workingDetail, type TaskDetailData } from "../detail-fixtures.js";
 import { tasks as sampleTasks, TODAY, writeRequests, writeTroubles } from "../fixtures.js";
-import { attentionOf, densityOf, groupByHorizon, HORIZONS, type HorizonGroup } from "../horizon.js";
+import { attentionOf, densityOf, groupByHorizon, HORIZONS, lateHeadingOf, type HorizonGroup } from "../horizon.js";
 import type { Level, WireTask } from "../model.js";
 import { AttentionMark, Button, Mark, Toast, WorkingMark } from "../parts.js";
 import { AppFrame, ScreenHead, type SyncView, type View } from "./AppFrame.js";
 import { TaskDetail } from "./TaskDetail.js";
 
-const DETAILS: TaskDetailData[] = [mergeDetail, decisionDetail, workingDetail, waitingDetail, undecidedDetail, awaitingDetail];
+const DETAILS: TaskDetailData[] = [mergeDetail, decisionDetail, workingDetail, waitingDetail, undecidedDetail, overdueDetail, atRiskDetail, awaitingDetail];
 
 const detailOf = (task: WireTask): TaskDetailData =>
   DETAILS.find((detail) => detail.task.id === task.id) ?? {
@@ -35,6 +35,7 @@ export type HorizonProps = {
 };
 
 const GROUP_TITLES: Partial<Record<HorizonGroup["level"], string>> = {
+  期日の確認待ち: "期日を確かめてください",
   ラベル未定: "優先度を決めてください",
   未判定: "優先度を決めています",
 };
@@ -60,6 +61,13 @@ export function Horizon(props: HorizonProps) {
   // ラベル未定の Task は、一覧の中で段を押せばその場で決まる（詳細を開かずに済む）
   const setPriority = (task: WireTask, level: Level) => {
     setList((current) => current.map((candidate) => (candidate.id === task.id ? { ...candidate, priority: { status: "ユーザーが決めた", level, reason: "あなたが決めた" } } : candidate)));
+    setToast({ message: `「${task.title}」を${level}にしました`, undo: task });
+  };
+
+  // 期日に間に合わない Task は、一覧の中で「今すぐ着手」「今日中に着手」を押せばその場で決まる。期日を直すときは、詳細の期日の入力で直す
+  const hurry = (task: WireTask, level: "今すぐ" | "今日中") => {
+    const reason = level === "今すぐ" ? "期日に間に合わないが、今すぐ着手する" : "期日に間に合わないが、今日中に着手する";
+    setList((current) => current.map((candidate) => (candidate.id === task.id ? { ...candidate, priority: { status: "ユーザーが決めた", level, reason } } : candidate)));
     setToast({ message: `「${task.title}」を${level}にしました`, undo: task });
   };
 
@@ -119,6 +127,7 @@ export function Horizon(props: HorizonProps) {
           onWrite={(id) => (props.onOpenWrite ? props.onOpenWrite(id) : setOpenId(id))}
           onDismiss={dismiss}
           onSetPriority={setPriority}
+          onHurry={hurry}
         />
       ))}
 
@@ -194,6 +203,7 @@ function HorizonSection(props: {
   onWrite: (id: number) => void;
   onDismiss: (task: WireTask) => void;
   onSetPriority: (task: WireTask, level: Level) => void;
+  onHurry: (task: WireTask, level: "今すぐ" | "今日中") => void;
 }) {
   const { group } = props;
   const density = densityOf(group.level);
@@ -205,12 +215,14 @@ function HorizonSection(props: {
         task={task}
         density={density}
         undecided={group.level === "ラベル未定"}
+        overdue={group.level === "期日の確認待ち"}
         firstFull={density === "full" && index === 0}
         current={props.openId === task.id}
         onOpen={(toPlan) => props.onOpen(task.id, toPlan)}
         onWrite={() => props.onWrite(task.id)}
         onDismiss={() => props.onDismiss(task)}
         onSetPriority={(level) => props.onSetPriority(task, level)}
+        onHurry={(level) => props.onHurry(task, level)}
       />
     </li>
   ));
@@ -233,11 +245,12 @@ function HorizonSection(props: {
   }
 
   return (
-    <section className={`wf-horizon wf-horizon--${density}${group.level === "ラベル未定" ? " wf-horizon--undecided" : ""}`} aria-labelledby={headingId}>
+    <section className={`wf-horizon wf-horizon--${density}${group.level === "ラベル未定" || group.level === "期日の確認待ち" ? " wf-horizon--undecided" : ""}`} aria-labelledby={headingId}>
       <div className="wf-horizon-head">
         <h2 id={headingId} className="wf-horizon-name">
           {title}
         </h2>
+        {group.level === "期日の確認待ち" && <Mark n={9} />}
         {group.level === "ラベル未定" && <Mark n={2} />}
         {group.level === "今すぐ" && <Mark n={3} />}
       </div>
@@ -267,12 +280,14 @@ function TaskItem(props: {
   task: WireTask;
   density: "full" | "row" | "line";
   undecided: boolean;
+  overdue: boolean;
   firstFull: boolean;
   current: boolean;
   onOpen: (toPlan?: boolean) => void;
   onWrite: () => void;
   onDismiss: () => void;
   onSetPriority: (level: Level) => void;
+  onHurry: (level: "今すぐ" | "今日中") => void;
 }) {
   const { task, density } = props;
   const working = task.work === "作業中";
@@ -293,6 +308,29 @@ function TaskItem(props: {
     return (
       <div className={className} aria-current={props.current ? "true" : undefined}>
         {title}
+      </div>
+    );
+  }
+
+  if (props.overdue) {
+    return (
+      <div className={className} aria-current={props.current ? "true" : undefined} style={{ gridTemplateColumns: "minmax(0, 1fr)" }}>
+        <div className="wf-stack" style={{ gap: 0 }}>
+          <div className="wf-task-top">
+            {marks}
+            {title}
+          </div>
+          {(task.priority?.status === "期日の確認待ち（過ぎた）" || task.priority?.status === "期日の確認待ち（過ぎそう）") && (
+            <p className="wf-sub">
+              <strong>{lateHeadingOf(task.priority.status)}</strong>　{task.priority.reason}
+            </p>
+          )}
+        </div>
+        <div className="wf-button-row" role="group" aria-label={`「${task.title}」をどうするか`}>
+          <Button onClick={() => props.onHurry("今すぐ")}>今すぐ着手</Button>
+          <Button onClick={() => props.onHurry("今日中")}>今日中に着手</Button>
+          <Button onClick={() => props.onOpen()}>期日を直す</Button>
+        </div>
       </div>
     );
   }
@@ -463,6 +501,7 @@ export const HORIZON_NOTES = [
   { n: 5, text: "10 日以内より先は題だけにして閉じておく。並びはアプリが決め、ドラッグでは動かさない（変えたいときは詳細で優先度を決めるか、期日を直す）" },
   { n: 6, text: "手で足した Task は Todo に入り、AI が計画と優先度を考える" },
   { n: 7, text: "やらないことにした Task は、お知らせを閉じたあとでも戻せるように、一覧の下に閉じて残す" },
+  { n: 9, text: "期日を過ぎた・手間を引くと間に合わない Task。アプリは勝手に今すぐにせず、期日を直すか急いで着手するかを自分で決めてもらう（延ばせるか・どれだけ急ぐかは、相手とのやりとりを知る自分にしか分からない）。急ぐといっても本当に今すぐとは限らないので、今すぐ・今日中から選ぶ。過ぎたものは「期日を過ぎています」、過ぎそうなものは「このままだと期日に間に合いません」と書き分け、過ぎたものを先に並べる。ラベル未定より上に出すのは、放っておくほど選べることが減るため。「期日を直す」は詳細を開いて期日を直す（直すとアプリが決め直す）" },
   { n: 8, text: "事実から計画に足した項目の期日で優先度が上がったら、その項目を出す（Task の題は前のままなので、なぜ上がったかが分かるように。specs/prioritization.spec.ts の drivenByItemId）" },
 ];
 

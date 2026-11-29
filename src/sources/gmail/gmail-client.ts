@@ -48,6 +48,8 @@ export type GmailHistory = {
 
 /** Gmail（gws CLI 経由。認証は gws に任せる） */
 export class GmailClient extends Context.Service<GmailClient, {
+  /** gws でログインしているメールアドレス */
+  readonly emailAddress: Effect.Effect<string, GmailClientError>;
   /** 今の履歴の位置 */
   readonly historyId: Effect.Effect<string, GmailClientError>;
   /** 検索に当たるメールの id（新しい順）。pageToken で続きを取る */

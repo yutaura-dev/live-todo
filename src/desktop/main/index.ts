@@ -16,6 +16,7 @@ import { ConditionChecker } from "./watch/condition-checker.js";
 import { InvolvedProvider } from "./watch/involved.js";
 import { WriteService } from "./writes/write-service.js";
 import { AgentService } from "./agent/agent-service.js";
+import { AiSettingsService } from "./ai/ai-settings-service.js";
 import { ClaudeCodeRunner } from "./agent/claude-code-runner.js";
 import { FixWorkspace } from "./agent/fix-workspace.js";
 import { desktopLayer } from "./layer.js";
@@ -102,6 +103,8 @@ app.whenReady().then(async () => {
       yield* service.onChanged(broadcast);
       // Claude Code の答え・途中経過はあとから届くので、届いたら画面に知らせる
       yield* (yield* AgentService).onChanged(broadcast);
+      // 認証が通らなくて AI 設定を使えないにしたら、画面を設定だけにするよう知らせる
+      yield* (yield* AiSettingsService).onChanged(broadcast);
     }),
   );
   // 書き込み中のまま止まっていた書き込みを、やり直さずに確かめる（二重に書き込まないため。write.spec）
@@ -110,14 +113,18 @@ app.whenReady().then(async () => {
       yield* (yield* WriteService).recover();
       // やっているまま止まっていた Claude Code の作業は、アプリを閉じたので止まったにする（agent-run.spec）
       yield* (yield* AgentService).recover();
-      // 取り込んでいるまま止まっていた取り込みは、カーソルを進めずにすぐやり直す（sync.spec）
-      yield* (yield* SyncRunner).recover();
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("書き込みの後始末ができなかった", cause))),
+  );
+  // 取り込んでいるまま止まっていた取り込みは、カーソルを進めずにすぐやり直す（sync.spec）。ほかの後始末が失敗しても、取り込みが止まったままにならないよう分けて呼ぶ
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* SyncRunner).recover();
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("取り込みの後始末ができなかった", cause))),
   );
   runtime.runFork(
     Effect.gen(function* () {
       yield* (yield* TaskService).refreshAll();
-    }).pipe(Effect.repeat(Schedule.spaced(REFRESH_EVERY))),
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("優先度を決め直せなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))),
   );
   // 定期の Task は、起動したときと 1 時間おきに、直近の回をまだ作っていなければ作る（recurring-task.spec）
   runtime.runFork(recurringOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("定期の Task を作れなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))));

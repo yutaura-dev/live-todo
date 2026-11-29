@@ -26,7 +26,8 @@ export const inspectPush = (fix: FixRecord & { readonly diff: string }, apiUrl: 
 /** push してよいか。直し始めたときの head から PR のブランチが動いていたら、上書きしないよう書き込めないにする（force はしない） */
 export const pushInspection = (fix: FixRecord & { readonly diff: string }, pull: { title: string; number: number; head: string; open: boolean }): Inspection => {
   const summary = `「${pull.title}」（${fix.repository}#${pull.number}）の ${fix.headRef} に、直した commit ${fix.commitSha.slice(0, 7)} を push する（${fix.files.join(", ")}）`;
-  if (!pull.open) return { ready: "書き込めない", version: pull.head, summary, reason: "PR がもう開いていません" };
-  if (pull.head !== fix.headSha) return { ready: "書き込めない", version: pull.head, summary, reason: "直し始めたあとに PR のブランチが進みました。もう一度直してください" };
-  return { ready: "書き込める", version: pull.head, summary, reason: null };
+  const detail = fix.diff;
+  if (!pull.open) return { ready: "書き込めない", version: pull.head, summary, reason: "PR がもう開いていません", detail };
+  if (pull.head !== fix.headSha) return { ready: "書き込めない", version: pull.head, summary, reason: "直し始めたあとに PR のブランチが進みました。もう一度直してください", detail };
+  return { ready: "書き込める", version: pull.head, summary, reason: null, detail };
 };
