@@ -76,6 +76,21 @@ describe("Generation のベンチマークを走らせる", () => {
     });
   });
 
+  it.effect("書き方（write）を渡したベンチマークは、書き物を 1 回頼む代わりにその書き方で書かせる", () => {
+    const gen = generationTest({ "test.summary": () => answered({ summary: "使われない" }), "test.other": () => answered({ summary: "配送が遅れました。" }) });
+    const other = defineWriting({ ...writing, purpose: "test.other" });
+    const judge = decisionsTest({ "judge.test.summary": () => ({ a0: probability(0.9), a1: probability(0.9) }) });
+    const staged = defineGenBenchmark({ ...benchmark, write: (input) => Effect.gen(function* () {
+      return yield* (yield* Generation).write(other, input);
+    }) });
+    return Effect.gen(function* () {
+      const results = yield* runGenBenchmark(staged, { config: "baseline", trials: 1, generationFor: () => gen.layer, decisionsFor: () => judge.layer });
+
+      assert.deepStrictEqual(gen.calls.map((c) => c.purpose), ["test.other"]);
+      assert.deepStrictEqual(results[0]?.output, { summary: "配送が遅れました。" });
+    });
+  });
+
   it.effect("どれかの条件が 0.5 に届かなければ落ちたとする（満たさない方がありそうなら落とす）", () => {
     const gen = generationTest({ "test.summary": () => answered({ summary: "お詫びします。" }) });
     const judge = decisionsTest({ "judge.test.summary": () => ({ a0: probability(0.9), a1: probability(0.49) }) });

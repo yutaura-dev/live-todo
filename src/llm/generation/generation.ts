@@ -82,7 +82,7 @@ export const generationFromModel = Layer.effect(
 
 const sum = (a: number | null, b: number | null): number | null => (a === null && b === null ? null : (a ?? 0) + (b ?? 0));
 
-/** 書き直した呼び出しの費用も数えるため、両方の使用量を足す */
-function addUsage(a: Usage, b: Usage): Usage {
+/** 2 回呼んだ費用をまとめて数えるため、両方の使用量を足す */
+export function addUsage(a: Usage, b: Usage): Usage {
   return { inputTokens: sum(a.inputTokens, b.inputTokens), outputTokens: sum(a.outputTokens, b.outputTokens), cacheReadTokens: sum(a.cacheReadTokens, b.cacheReadTokens), cacheWriteTokens: sum(a.cacheWriteTokens, b.cacheWriteTokens) };
 }

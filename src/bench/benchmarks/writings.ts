@@ -1,7 +1,7 @@
 import type { Effect } from "effect";
 import type { WritingInput, WritingOutput } from "../../llm/generation/writing.js";
 import { extractWorkWriting, taskDraftWriting, proposalReasonWriting } from "../../llm/generation/writings/routing.js";
-import { planWriting } from "../../llm/generation/writings/plan.js";
+import { draftPlanInSteps, planWriting } from "../../llm/generation/writings/plan.js";
 import { rewriteTaskWriting } from "../../llm/generation/writings/task.js";
 import { pointDetailsWriting, recommendationReasonWriting } from "../../llm/generation/writings/decision-point.js";
 import { recurringDraftWriting } from "../../llm/generation/writings/recurring.js";
@@ -39,7 +39,8 @@ const erase = <I extends WritingInput, O extends WritingOutput>(benchmark: GenBe
   estimateUsd: (trials, prices, filter) =>
     selectCases(benchmark.cases, filter).reduce((sum, c) => {
       const inputChars = benchmark.writing.instructions(c.input).length + JSON.stringify(c.input).length;
-      const write = inputChars * Math.max(prices.generation.inputUsdPerMTok, prices.generation.cacheWrite12hUsdPerMTok) + OUTPUT_TOKENS * prices.generation.outputUsdPerMTok;
+      // 何段かに分けて書く案は呼ぶ回数がわからないので、多めに 3 回と見なす
+      const write = (benchmark.write === undefined ? 1 : 3) * inputChars * Math.max(prices.generation.inputUsdPerMTok, prices.generation.cacheWrite12hUsdPerMTok) + OUTPUT_TOKENS * prices.generation.outputUsdPerMTok * (benchmark.write === undefined ? 1 : 3);
       const judge = c.assertions.length * (inputChars + OUTPUT_TOKENS + 300) * Math.max(prices.decisions.inputUsdPerMTok, prices.decisions.cacheWrite12hUsdPerMTok);
       return sum + ((write + judge) * trials) / PER_TOKENS;
     }, 0),
@@ -51,6 +52,8 @@ export function writingBenchmarks(): ReadonlyArray<AnyGenBenchmark> {
     erase(defineGenBenchmark({ name: taskDraftWriting.purpose, writing: taskDraftWriting, cases: taskDraftCases })),
     erase(defineGenBenchmark({ name: proposalReasonWriting.purpose, writing: proposalReasonWriting, cases: proposalReasonCases })),
     erase(defineGenBenchmark({ name: planWriting.purpose, writing: planWriting, cases: planDraftCases })),
+    // 計画を 2 段（手順の一覧 → 木）で書く案。同じケース・同じ採点で plan.draft と比べる
+    erase(defineGenBenchmark({ name: "plan.draft.steps", writing: planWriting, write: draftPlanInSteps, cases: planDraftCases })),
     erase(defineGenBenchmark({ name: rewriteTaskWriting.purpose, writing: rewriteTaskWriting, cases: taskRewriteCases })),
     erase(defineGenBenchmark({ name: pointDetailsWriting.purpose, writing: pointDetailsWriting, cases: decisionPointPointDetailsCases })),
     erase(defineGenBenchmark({ name: recommendationReasonWriting.purpose, writing: recommendationReasonWriting, cases: decisionPointRecommendationReasonCases })),

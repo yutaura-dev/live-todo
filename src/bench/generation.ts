@@ -3,7 +3,9 @@ import { Decision } from "effect/ai";
 import { Decisions } from "../llm/decision/decisions.js";
 import { defineQuestion } from "../llm/decision/question.js";
 import { Generation } from "../llm/generation/generation.js";
+import type { GenerationResult } from "../llm/generation/generation.js";
 import type { Writing, WritingInput, WritingOutput } from "../llm/generation/writing.js";
+import type { AiUnreachableError } from "../llm/shared/errors.js";
 import type { CaseKind, Difficulty, Split } from "./dataset.js";
 import { identifiersIn } from "./dataset.js";
 import { codeCheck } from "./code-checks.js";
@@ -34,6 +36,8 @@ export interface GenBenchmark<I extends WritingInput, O extends WritingOutput> {
   readonly name: string;
   readonly writing: Writing<I, O>;
   readonly cases: ReadonlyArray<GenCase<I["Type"]>>;
+  /** 書き物を 1 回頼む代わりに使う書き方（何段かに分けて書く案を、同じケースと採点で比べるため）。出力は writing.output の形にする */
+  readonly write?: (input: I["Type"]) => Effect.Effect<GenerationResult<O["Type"]>, AiUnreachableError, Generation>;
 }
 
 export const defineGenBenchmark = <I extends WritingInput, O extends WritingOutput>(benchmark: GenBenchmark<I, O>): GenBenchmark<I, O> => benchmark;
@@ -118,7 +122,7 @@ const runGenCase = Effect.fnUntraced(function* <I extends WritingInput, O extend
     const written = options.judgeBadOutputs
       ? { _tag: "Success" as const, success: { answer: { _tag: "Answered" as const, value: c.badOutput } } }
       : yield* Effect.gen(function* () {
-          return yield* (yield* Generation).write(benchmark.writing, c.input);
+          return benchmark.write === undefined ? yield* (yield* Generation).write(benchmark.writing, c.input) : yield* benchmark.write(c.input);
         }).pipe(Effect.provide(options.generationFor(trial)), Effect.result);
     if (written._tag === "Failure") {
       results.push({ ...base, trial, passed: null, status: "harness_fail", outcome: null, probabilities: null, output: null });
