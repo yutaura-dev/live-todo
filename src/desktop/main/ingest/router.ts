@@ -21,6 +21,7 @@ import type { CallRecord } from "../../../llm/shared/record.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
+import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { factContentOf, factMaterialOf, taskMaterialOf } from "../materials.js";
@@ -29,6 +30,10 @@ import { TaskIds } from "../task-service.js";
 
 export const routings = documentsOf("routing", Schema.Struct({ ...Routing.fields, id: Schema.String }));
 export const proposals = documentsOf("proposal", TaskProposal);
+
+/** 事実ごとに、AI の応答が続けて読めない形で返った回数（routing.spec: 3 回続いたらユーザー待ち） */
+const brokenResponses = documentsOf("broken-response", Schema.Struct({ id: Schema.String, count: Schema.Number }));
+const BROKEN_RESPONSE_LIMIT = 3;
 
 const agent = { kind: "agent" } as const;
 const sync = { kind: "sync" } as const;
@@ -257,8 +262,21 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           if (Option.isNone(found)) yield* routings.save({ ...routing, id: item.id });
           if (routing.status !== "未振り分け") return { status: routing.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
           const open = (yield* tasks.listForBoard()).filter((task) => task.status === "やること");
-          const plan = yield* decide(item, open).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(null)));
+          const plan = yield* decide(item, open).pipe(Effect.catchTag("AiUnreachableError", (error) => Effect.succeed(error)));
+          const broken = Option.match(yield* brokenResponses.find(item.id), { onNone: () => 0, onSome: (record) => record.count });
+          if (plan instanceof AiUnreachableError) {
+            if (plan.reason !== "InvalidResponse") return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+            if (broken + 1 < BROKEN_RESPONSE_LIMIT) {
+              yield* brokenResponses.save({ id: item.id, count: broken + 1 });
+              return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+            }
+            yield* brokenResponses.save({ id: item.id, count: 0 });
+            const next = yield* Effect.orDie(route(routing, agent, "判断できなかった", `AI の応答が ${BROKEN_RESPONSE_LIMIT} 回続けて読めない形だった`));
+            yield* routings.save({ ...next, id: item.id });
+            return { status: next.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+          }
           if (plan === null) return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+          if (broken > 0) yield* brokenResponses.save({ id: item.id, count: 0 });
           return yield* apply(item, routing, plan);
         });
 
