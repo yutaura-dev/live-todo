@@ -17,6 +17,7 @@ import { WriteService } from "./writes/write-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { AiSettingsService } from "./ai/ai-settings-service.js";
 import { ClaudeCodeRunner } from "./agent/claude-code-runner.js";
+import { FixWorkspace } from "./agent/fix-workspace.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { TaskIds, TaskService } from "./task-service.js";
@@ -47,10 +48,13 @@ const runtime = ManagedRuntime.make(
     writer: (stores) => WriteProvider.live(process.env).pipe(Layer.provide(stores)),
     checker: (stores) => ConditionChecker.live(process.env).pipe(Layer.provide(stores)),
     involved: (stores) => InvolvedProvider.live(process.env).pipe(Layer.provide(stores)),
+    workspace: FixWorkspace.live(join(app.getPath("userData"), "agent-work")),
     agent: ClaudeCodeRunner.live({
       env: process.env,
       // Claude Code の会話は作業場所に結び付くので、Task ごとに決まった場所で動かす
       workRoot: join(app.getPath("userData"), "agent-work"),
+      // アプリのソースと .env.local（dev ではリポジトリの直下）を、直す作業の Bash から読ませない
+      denyRead: [join(import.meta.dirname, "../..")],
       newSessionId: randomUUID,
       ensureDir: (path) => void mkdirSync(path, { recursive: true }),
       spawn: (command, args, options) => spawn(command, [...args], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "ignore"] }),

@@ -22,7 +22,7 @@ const view = (card: BoardCard): TaskView => ({
   due: null,
   mark: card.mark,
   priority: card.priority,
-  facts: [],
+  facts: card.id === "t1" ? [{ id: "s1", source: "github", title: "Fix login", url: "https://github.com/acme/app/pull/42", lines: ["状態: 開いている"], present: true }] : [],
   plan: card.id === "t1" ? planRows : null,
   effects: card.status === "完了待ち" ? [
         { id: "ce1", title: "PR を merge する", target: "github://me@github.com/acme/app/pull/42", operation: "github.merge", checked: true, delivery: "まだ" },
@@ -533,6 +533,15 @@ describe("Claude Code に頼む", () => {
     fireEvent.change(within(section).getByRole("textbox", { name: "Claude Code に聞くこと" }), { target: { value: "なぜ CI が落ちている？" } });
     fireEvent.click(ask);
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AskAgent", taskId: "t1", request: "なぜ CI が落ちている？" }]));
+  });
+
+  it("Task の事実の PR を直すよう頼める（直してほしいことが空のままでは頼めない）", async () => {
+    const { inboxSent, section } = await openTask();
+    const fix = within(section).getByRole("button", { name: "直してもらう" }) as HTMLButtonElement;
+    assert.isTrue(fix.disabled);
+    fireEvent.change(within(section).getByRole("textbox", { name: "「Fix login」で直してほしいこと" }), { target: { value: "型エラーを直す" } });
+    fireEvent.click(fix);
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "FixPullRequest", taskId: "t1", factId: "s1", request: "型エラーを直す" }]));
   });
 
   it("頼んだ作業の答えと途中経過を見せ、やっている作業は止められる", async () => {

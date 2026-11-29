@@ -135,6 +135,8 @@ export const handleInbox = (raw: unknown) =>
                             ? yield* writes.effectAction(command.taskId, command.effectId, command.action).pipe(Effect.map((reply) => (reply.ok ? { ok: true as const, value: { taskId: command.taskId } } : reply)))
                             : command._tag === "AskAgent"
                               ? yield* agents.ask(command.taskId, command.request).pipe(Effect.map(forTask(command.taskId)), Effect.tap(() => agents.pump()))
+                              : command._tag === "FixPullRequest"
+                                ? yield* agents.fixPullRequest(command.taskId, command.factId, command.request).pipe(Effect.map(forTask(command.taskId)), Effect.tap(() => agents.pump()))
                               : command._tag === "RequestAgent"
                                 ? yield* agents.requestFromItem(command.taskId, command.itemId).pipe(Effect.map(forTask(command.taskId)), Effect.tap(() => agents.pump()))
                                 : command._tag === "StopAgent"

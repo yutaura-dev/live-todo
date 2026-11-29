@@ -22,6 +22,7 @@ import type { WriteProvider } from "./writes/write-provider.js";
 import { WriteService } from "./writes/write-service.js";
 import { TaskService, type TaskIds } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
+import { FixWorkspace } from "./agent/fix-workspace.js";
 import { RecurringService } from "./recurring/recurring-service.js";
 import type { AgentRunner } from "../../llm/agent/agent.js";
 import { ConditionChecker } from "./watch/condition-checker.js";
@@ -41,6 +42,8 @@ export const desktopLayer = (options: {
   checker?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<ConditionChecker>;
   /** 自分が関わっている対象の一覧と確かめ方。渡さなければ、一覧は取れず、確かめても分からないにする（外に問い合わせない） */
   involved?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<InvolvedProvider>;
+  /** 直す作業の作業場所。渡さなければ用意できない（直す作業は始まらずに止まる） */
+  workspace?: Layer.Layer<FixWorkspace>;
 }) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, AiSettingsStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provide(options.database));
   const ai = AiServices.live;
@@ -60,7 +63,7 @@ export const desktopLayer = (options: {
     AccountService.layer.pipe(Layer.provide(base)),
     sync,
     WriteService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.writer(stores)))),
-    AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent))),
+    AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent, options.workspace ?? FixWorkspace.none))),
     RecurringService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.calendar))),
     WatchService.layer.pipe(
       Layer.provide(
