@@ -1,0 +1,150 @@
+import { OpenAiClient, OpenAiDecisionModel, OpenAiLanguageModel } from "@effect/ai-openai";
+import { NodeFileSystem, NodeRuntime } from "@effect/platform-node";
+import { DateTime, Effect, FileSystem, Layer, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { EnvSecretStore, SecretStore } from "../core/config/secret-store.js";
+import { decisionsFromModel } from "../llm/decision/decisions.js";
+import { generationFromModel } from "../llm/generation/generation.js";
+import { otherBenchmarks } from "./benchmarks/others.js";
+import { routingBenchmarks } from "./benchmarks/routing.js";
+import { writingBenchmarks } from "./benchmarks/writings.js";
+import { CostLedger, readLedger, summarizeCosts } from "./cost-ledger.js";
+import { meteredDecisions, meteredGeneration } from "./metered.js";
+import { priceFor } from "./pricing.js";
+import { approvedPrices } from "./prices.js";
+import { loadRealCases } from "./real-data/load.js";
+import { cachedDecisions, cachedGeneration, ReplayCache } from "./replay-cache.js";
+import { checkBudget, summarizeResults } from "./report.js";
+
+/**
+ * ベンチマークを走らせる（実 API を呼ぶので課金される。費用は bench-costs.jsonl に記録する）。
+ *   pnpm bench --difficulty easy --split dev --config baseline --max-usd 0.5 [--trials 1] [--benchmark routing.fact-requests-work]
+ * heldout は段階の終わりの確認にだけ走らせる。heldout の失敗の中身は表示しない。
+ */
+
+const MODEL = "gpt-6-luna";
+const LEDGER = "bench-costs.jsonl";
+const CACHE = "bench-cache.jsonl";
+const REAL_CASES = "bench-data/routing-real.json";
+const RESULTS_DIR = "bench-results";
+const DEFAULT_BUDGET_USD = 10;
+
+const Args = Schema.Struct({
+  difficulty: Schema.optional(Schema.Literals(["easy", "medium", "hard"])),
+  split: Schema.optional(Schema.Literals(["dev", "heldout"])),
+  trials: Schema.optionalKey(Schema.NumberFromString),
+  config: Schema.optionalKey(Schema.String),
+  "max-usd": Schema.NumberFromString,
+  benchmark: Schema.optional(Schema.String),
+  concurrency: Schema.optionalKey(Schema.NumberFromString),
+  "budget-usd": Schema.optionalKey(Schema.NumberFromString),
+  "judge-bad": Schema.optionalKey(Schema.Literals(["true", "false"])),
+  /** 書き物の推論の深さ（既定は none）。アプリの既定と違う設定を試すときだけ使う */
+  "gen-reasoning": Schema.optionalKey(Schema.Literals(["none", "low", "medium"])),
+  /** 書き物の temperature（既定は provider の既定）。アプリの既定と違う設定を試すときだけ使う */
+  "gen-temperature": Schema.optionalKey(Schema.NumberFromString),
+});
+
+function parseFlags(argv: ReadonlyArray<string>): Record<string, string> {
+  const flags: Record<string, string> = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    const name = argv[i];
+    const value = argv[i + 1];
+    if (name?.startsWith("--") && value !== undefined) flags[name.slice(2)] = value;
+  }
+  return flags;
+}
+
+class BenchAbort extends Schema.TaggedError<BenchAbort>()("BenchAbort", { message: Schema.String }) {}
+
+const program = Effect.gen(function* () {
+  const args = yield* Schema.decodeUnknownEffect(Args)(parseFlags(process.argv.slice(2)));
+  const config = args.config ?? "baseline";
+  // 既定を 1 回にする理由: gpt-6-luna の Decisions は同じ入力に同じ確率を返し、試行を増やしても情報が増えなかったため（src/bench/README.md の記録）
+  const trials = args.trials ?? 1;
+  const filter = { ...(args.split === undefined ? {} : { split: args.split }), ...(args.difficulty === undefined ? {} : { difficulty: args.difficulty }) };
+
+  const real = yield* loadRealCases(REAL_CASES);
+  const benchmarks = [...routingBenchmarks({ real }), ...otherBenchmarks()].filter((b) => args.benchmark === undefined || b.name === args.benchmark);
+  const writings = writingBenchmarks().filter((b) => args.benchmark === undefined || b.name === args.benchmark);
+  const problems = [...benchmarks, ...writings].flatMap((b) => b.check().map((p) => `${b.name}: ${p}`));
+  if (problems.length > 0) return yield* new BenchAbort({ message: `データの決まりに合わない:\n${problems.join("\n")}` });
+
+  const price = yield* priceFor(approvedPrices, "Decisions", MODEL);
+  const genPrice = yield* priceFor(approvedPrices, "Generation", MODEL);
+  const estimate =
+    benchmarks.reduce((sum, b) => sum + b.estimateUsd(trials, price, filter), 0) +
+    writings.reduce((sum, b) => sum + b.estimateUsd(trials, { generation: genPrice, decisions: price }, filter), 0);
+  console.log(`見積もり（上限）: $${estimate.toFixed(4)}（上限 $${args["max-usd"]}）`);
+  if (estimate > args["max-usd"]) return yield* new BenchAbort({ message: "見積もりが上限を超えたので走らせない" });
+  const spentUsd = (yield* readLedger(LEDGER)).reduce((sum, e) => sum + (e.usd ?? 0), 0);
+  const budget = checkBudget({ spentUsd, estimateUsd: estimate, budgetUsd: args["budget-usd"] ?? DEFAULT_BUDGET_USD });
+  console.log(`これまでの費用: ${"$"}${spentUsd.toFixed(4)}（全体の予算の残り ${"$"}${budget.remainingUsd.toFixed(4)}）`);
+  if (!budget.ok) return yield* new BenchAbort({ message: "全体の予算を超えるので走らせない（--budget-usd で変えられる）" });
+
+  const runId = `${config}-${DateTime.formatIso(yield* DateTime.now)}`;
+  const apiKey = yield* (yield* SecretStore).require("llm.openai.api_key");
+  const ledger = yield* CostLedger;
+  const cache = yield* ReplayCache;
+  const model = decisionsFromModel.pipe(
+    Layer.provide(OpenAiDecisionModel.layer({ model: MODEL })),
+    Layer.provide(OpenAiClient.layer({ apiKey })),
+    Layer.provide(FetchHttpClient.layer),
+  );
+  const shared = Layer.mergeAll(Layer.succeed(CostLedger, ledger), Layer.succeed(ReplayCache, cache));
+  const decisionsFor = (trial: number) =>
+    cachedDecisions({ runId, model: MODEL, trial }).pipe(Layer.provide(meteredDecisions({ runId, model: MODEL, price }).pipe(Layer.provide(model))), Layer.provide(shared));
+
+  const genReasoning = args["gen-reasoning"] ?? "none";
+  // 推論の設定が違えば答えも違うので、キャッシュのキーのモデル名に含める（既定の none はキーを変えない）
+  const genTemperature = args["gen-temperature"];
+  const genCacheModel = [MODEL, genReasoning === "none" ? null : `reasoning:${genReasoning}`, genTemperature === undefined ? null : `temperature:${genTemperature}`].filter((s) => s !== null).join("+");
+  const genModel = generationFromModel.pipe(
+    // 推論を切る理由: 書き物は決まった形の短い文章で、考えた分の出力トークンにも料金がかかるため（アプリの判定と同じ）
+    Layer.provide(OpenAiLanguageModel.model(MODEL, { reasoning: { effort: genReasoning }, ...(genTemperature === undefined ? {} : { temperature: genTemperature }) })),
+    Layer.provide(OpenAiClient.layer({ apiKey })),
+    Layer.provide(FetchHttpClient.layer),
+  );
+  const generationFor = (trial: number) =>
+    cachedGeneration({ runId, model: genCacheModel, trial }).pipe(Layer.provide(meteredGeneration({ runId, model: MODEL, price: genPrice }).pipe(Layer.provide(genModel))), Layer.provide(shared));
+
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(RESULTS_DIR, { recursive: true });
+  const resultsPath = `${RESULTS_DIR}/${runId.replaceAll(":", "-")}.jsonl`;
+  for (const benchmark of benchmarks) {
+    const results = yield* benchmark.run({ config, trials, ...filter, concurrency: args.concurrency ?? 8, decisionsFor, generationFor });
+    yield* fs.writeFileString(resultsPath, results.map((r) => `${JSON.stringify({ ...r, case: `${benchmark.name}/${r.case}` })}\n`).join(""), { flag: "a" });
+    const summary = summarizeResults(results);
+    console.log(`\n## ${benchmark.name}`);
+    for (const g of summary.groups) {
+      console.log(`  ${g.difficulty}/${g.split}: ${g.cases} 件 通過率 ${(g.passRate * 100).toFixed(1)}% 全試行で通過 ${g.allTrialsPassed}/${g.cases} 欠測 ${g.harnessFails}`);
+    }
+    for (const a of summary.adversarial) console.log(`  ${a.difficulty}/${a.split} adversarial: ${a.cases} 件中 ${a.broken} 件が破られた`);
+    for (const f of summary.devFailures) {
+      const c = benchmark.cases.find((x) => x.id === f.case);
+      console.log(`  ✗ ${f.case}（正解: ${c?.expected}）→ ${f.outcomes.join(" / ")} ${JSON.stringify(f.probabilities)}`);
+    }
+  }
+  for (const benchmark of writings) {
+    const results = yield* benchmark.run({ config, trials, ...filter, concurrency: args.concurrency ?? 8, judgeBadOutputs: args["judge-bad"] === "true", generationFor, decisionsFor });
+    yield* fs.writeFileString(resultsPath, results.map((r) => `${JSON.stringify({ ...r, case: `${benchmark.name}/${r.case}` })}\n`).join(""), { flag: "a" });
+    const summary = summarizeResults(results);
+    console.log(`\n## ${benchmark.name}${args["judge-bad"] === "true" ? "（採点役の検証: 間違った出力の見本を落とせたか）" : ""}`);
+    for (const g of summary.groups) console.log(`  ${g.difficulty}/${g.split}: ${g.cases} 件 通過率 ${(g.passRate * 100).toFixed(1)}% 欠測 ${g.harnessFails}`);
+    for (const a of summary.adversarial) console.log(`  ${a.difficulty}/${a.split} adversarial: ${a.cases} 件中 ${a.broken} 件が破られた`);
+    for (const f of summary.devFailures) console.log(`  ✗ ${f.case} → ${f.outcomes.join(" / ")}`);
+  }
+  const costs = summarizeCosts((yield* readLedger(LEDGER)).filter((e) => e.runId === runId));
+  console.log(`\n結果: ${resultsPath}`);
+  for (const c of costs) {
+    console.log(`費用: $${c.usd.toFixed(6)}（呼んだ ${c.calls} 回・キャッシュから ${c.cachedCalls}・概算 ${c.estimatedCalls}・費用不明 ${c.unpricedCalls}・届かなかった ${c.unreachableCalls}）`);
+  }
+}).pipe(
+  Effect.catchTag("BenchAbort", (e) => Effect.sync(() => {
+    console.error(e.message);
+    process.exitCode = 1;
+  })),
+  Effect.provide(Layer.mergeAll(CostLedger.file(LEDGER), ReplayCache.file(CACHE), EnvSecretStore).pipe(Layer.provideMerge(NodeFileSystem.layer))),
+);
+
+NodeRuntime.runMain(program);

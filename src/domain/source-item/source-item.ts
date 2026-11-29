@@ -106,7 +106,7 @@ export const remove = Effect.fn("SourceItem.remove")(function* (item: SourceItem
   yield* ensure(actor.kind === "sync", "同期だけ");
   yield* ensure(item.presence === "あり", "Source にあるときだけ");
   const now = yield* nowIso;
-  return { ...item, presence: "消えた" as const, history: [...item.history, { kind: "removed" as const, observedAt: now, sourceAt: null, removal, changes: [] }] };
+  return { ...item, presence: "消えた" as const, streams: [], history: [...item.history, { kind: "removed" as const, observedAt: now, sourceAt: null, removal, changes: [] }] };
 });
 
 export const restore = Effect.fn("SourceItem.restore")(function* (item: SourceItem, actor: SourceItemActor, snapshot: Snapshot) {

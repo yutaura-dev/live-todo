@@ -38,7 +38,9 @@ export function App({ api }: { api: LiveTodoApi }) {
   };
 
   const reload = useCallback(async () => {
-    const [board, current, rules] = await Promise.all([api.board(), api.inbox(), api.recurring(null)]);
+    const [board, current, rules, settings] = await Promise.all([api.board(), api.inbox(), api.recurring(null), api.aiSettings()]);
+    // AI 設定は main が変えることもある（認証が通らなくて使えないにした）ので、知らせを受けるたびに読み直す
+    if (settings.ok) setAi(settings.value);
     if (board.ok) setCards(board.value);
     else setProblem(board.reason);
     if (current.ok) setInbox(current.value);
@@ -146,11 +148,13 @@ export function App({ api }: { api: LiveTodoApi }) {
               )
             }
             onRecurring={async (command) => {
+              const sentFrom = selected.id;
               const result = await sendRecurring(command);
-              // 下書きを置いた・消したら Task の今の姿が変わるので開き直す（作るか見送るかを聞く読み出しでは開き直さない）
-              if (command._tag !== "PendingRecurring") {
+              // 下書きを置いた・消したら Task の今の姿が変わるので開き直す（作るか見送るかを聞く読み出しでは開き直さない）。
+              // 待つあいだに別の Task を開いた・閉じたなら、そちらを引き戻さず、見ていない Task に見たことも送らない
+              if (command._tag !== "PendingRecurring" && selectedId.current === sentFrom) {
                 if (typeof result === "string") setProblem(result);
-                await open(selected.id);
+                await open(sentFrom);
               }
               return result;
             }}

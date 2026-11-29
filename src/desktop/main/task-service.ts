@@ -81,6 +81,7 @@ export function planRowsOf(plan: PlanGroup): PlanRow[] {
               ? {
                   kind: how.kind,
                   howToCheck: how.howToCheck,
+                  compared: how.recommendation !== undefined,
                   recommendation: how.recommendation ?? null,
                   options: how.options.map((option) => ({ label: option.label, gains: option.gains ?? [], costs: option.costs ?? [], unclear: option.unclear ?? [], then: thenOf(option) })),
                 }
@@ -161,42 +162,25 @@ export class TaskService extends Context.Service<
           const runs = yield* agentRuns.all().pipe(Effect.provideService(DocumentStore, docs));
           return toView(task, Option.getOrUndefined(p), facts, runsOfTask(runs, task.id));
         });
-      // 優先度を決め直して出来事を足し、Task と一緒に保存する（spec の links: Task の操作 → 優先度）
-      const settle = (task: Task) =>
-        Effect.gen(function* () {
-          const prioritized = yield* prioritizer.refresh(task);
-          yield* store.save(prioritized);
-          yield* notify(prioritized.id);
-          return { ok: true, value: yield* viewOf(prioritized) } as Reply<TaskView>;
-        });
       const listeners: Array<(taskId: string) => void> = [];
-
-      const apply = (id: string, change: (task: Task) => Effect.Effect<Task, { readonly reason: string }>) =>
+      const saved = (updated: Option.Option<Task>) =>
         Effect.gen(function* () {
-          const found = yield* store.find(id);
-          if (Option.isNone(found)) return failed(NOT_FOUND);
-          return yield* change(found.value).pipe(
-            Effect.matchEffect({ onFailure: (error) => Effect.succeed(failed(error.reason)), onSuccess: settle }),
-          );
+          if (Option.isNone(updated)) return failed(NOT_FOUND);
+          yield* notify(updated.value.id);
+          return { ok: true, value: yield* viewOf(updated.value) } as Reply<TaskView>;
         });
+
+      // 優先度を決め直して出来事を足し、Task と一緒に保存する（spec の links: Task の操作 → 優先度）
+      const apply = (id: string, change: (task: Task) => Effect.Effect<Task, { readonly reason: string }>) =>
+        store.update(id, (task) => Effect.flatMap(change(task), prioritizer.refresh)).pipe(
+          Effect.matchEffect({ onFailure: (error) => ("reason" in error ? Effect.succeed(failed(error.reason)) : Effect.fail(error)), onSuccess: saved }),
+        );
 
       // 優先度の操作は Prioritizer が優先度を保存し、出来事を足した Task を返す
       const applyPriority = (id: string, change: (task: Task) => Effect.Effect<Task, { readonly reason: string } | { readonly _tag: "StoreCorrupted" }>) =>
-        Effect.gen(function* () {
-          const found = yield* store.find(id);
-          if (Option.isNone(found)) return failed(NOT_FOUND);
-          return yield* change(found.value).pipe(
-            Effect.matchEffect({
-              onFailure: (error) => Effect.succeed(failed("reason" in error ? error.reason : "保存した Task を読めませんでした")),
-              onSuccess: (task) =>
-                Effect.gen(function* () {
-                  yield* store.save(task);
-                  yield* notify(task.id);
-                  return { ok: true, value: yield* viewOf(task) } as Reply<TaskView>;
-                }),
-            }),
-          );
-        });
+        store.update(id, change).pipe(
+          Effect.matchEffect({ onFailure: (error) => Effect.succeed(failed("reason" in error ? error.reason : "保存した Task を読めませんでした")), onSuccess: saved }),
+        );
 
       // 計画は Planner が保存するので、ここでは読み直して知らせるだけ
       const afterPlan = (id: string) =>
@@ -216,7 +200,7 @@ export class TaskService extends Context.Service<
               const id = yield* ids.next;
               return yield* create({ id, title: input.title, brief: input.brief, actor: user, origin: "手で足した" }).pipe(
                 Effect.tap((task) => store.save(task)),
-                Effect.matchEffect({ onFailure: (error) => Effect.succeed(failed(error.reason)), onSuccess: settle }),
+                Effect.matchEffect({ onFailure: (error) => Effect.succeed(failed(error.reason)), onSuccess: (task) => apply(task.id, Effect.succeed) }),
               );
             }
             case "CompleteTask":
@@ -273,14 +257,26 @@ export class TaskService extends Context.Service<
 
       const onChanged = (listener: (taskId: string) => void) => Effect.sync(() => void listeners.push(listener));
 
+      // 1 件読めなくても、それより後の Task は決め直す（ループ全体で受けると、壊れた 1 件で毎回そこから先が止まるため）
+      const refreshOne = (id: string) =>
+        Effect.gen(function* () {
+          let changed = false;
+          // 一覧を読んだあとに別の口で完了にした Task を、読んだときの写しで「やること」に戻さないよう、1 件ずつ読み直して決め直す
+          yield* store.update(id, (task) =>
+            task.status !== "やること"
+              ? Effect.succeed(task)
+              : Effect.map(prioritizer.refresh(task), (prioritized) => {
+                  changed = prioritized !== task;
+                  return prioritized;
+                }),
+          );
+          if (changed) yield* notify(id);
+        }).pipe(Effect.catchTag("StoreCorrupted", (error) => Effect.logWarning("優先度を決め直せない Task がある").pipe(Effect.annotateLogs({ taskId: error.taskId }))));
+
       const refreshAll = () =>
         Effect.gen(function* () {
-          for (const open of (yield* store.listForBoard()).filter((t) => t.status === "やること")) {
-            const prioritized = yield* prioritizer.refresh(open);
-            if (prioritized !== open) {
-              yield* store.save(prioritized);
-              yield* notify(prioritized.id);
-            }
+          for (const listed of (yield* store.listForBoard()).filter((t) => t.status === "やること")) {
+            yield* refreshOne(listed.id);
           }
         }).pipe(Effect.catchTag("StoreCorrupted", (error) => Effect.logWarning("優先度を決め直せない Task がある").pipe(Effect.annotateLogs({ taskId: error.taskId }))));
 
