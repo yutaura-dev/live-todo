@@ -13,6 +13,10 @@ import { unanswered } from "../../llm/shared/answer.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { sequentialIds, TaskService } from "./task-service.js";
+import { TaskStore } from "../../store/task-store.js";
+import { fromDrafts, itemsOf } from "../../domain/plan/plan.js";
+import { create, revisePlan } from "../../domain/task/task.js";
+import { Option } from "effect";
 
 const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
 const undecided = { status: "未判定", level: null, reason: null } as const;
@@ -93,5 +97,51 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       const service = yield* TaskService;
       yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       assert.deepStrictEqual(yield* service.command({ _tag: "ClearPriority", id: "t1" }), { ok: false, reason: "ユーザーが決めたときだけ" });
+    }).pipe(Effect.provide(layer)));
+});
+
+const seedPlanned = (id: string, title: string, items: ReadonlyArray<string>, facts: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    yield* at("2026-11-28T09:00:00Z");
+    let n = 0;
+    const { plan } = fromDrafts({ type: "serial", items: items.map((t) => ({ title: t, effort: "easy" as const, due: null, completes: true, how: { type: "human" as const } })) }, () => `${id}-a${++n}`);
+    const task = yield* revisePlan(yield* create({ id, title, actor: { kind: "user" }, origin: "手で足した", sourceItemIds: facts }), { kind: "agent" }, plan);
+    yield* (yield* TaskStore).save(task);
+  });
+const stored = (id: string) =>
+  Effect.gen(function* () {
+    return Option.getOrThrow(yield* (yield* TaskStore).find(id));
+  });
+
+describe("Task を切り出す・まとめる", () => {
+  it.effect(specOf(Spec.splitOut) + "：選んだまだの項目と、もとの事実で、新しい Task を作る", () =>
+    Effect.gen(function* () {
+      yield* seedPlanned("x1", "請求書を送る", ["請求書を作る", "来月の予算を立てる"], ["s1"]);
+      const reply = yield* (yield* TaskService).command({ _tag: "SplitOut", id: "x1", itemIds: ["x1-a2"], title: "来月の予算を立てる" });
+      assert.isTrue(reply.ok);
+      const created = reply.ok ? yield* stored(reply.value.id) : assert.fail();
+      assert.deepStrictEqual([created.title, created.sourceItemIds, itemsOf(created.plan!).map((i) => i.definition.title), created.history[0]?.cause], ["来月の予算を立てる", ["s1"], ["来月の予算を立てる"], "切り出した"]);
+      assert.deepStrictEqual(itemsOf((yield* stored("x1")).plan!).map((i) => i.id), ["x1-a1"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.mergeInto) + "：事実とまだの項目をまとめ先に移して、この Task はまとめたとして終える", () =>
+    Effect.gen(function* () {
+      yield* seedPlanned("x1", "請求書を送る", ["請求書を作る"], ["s1"]);
+      yield* seedPlanned("x2", "経理をまとめる", ["帳簿をつける"], ["s2"]);
+      const reply = yield* (yield* TaskService).command({ _tag: "MergeInto", id: "x1", into: "x2" });
+      assert.isTrue(reply.ok);
+      const [from, into] = [yield* stored("x1"), yield* stored("x2")];
+      assert.deepStrictEqual(from.closure, { outcome: "merged", into: "x2" });
+      assert.deepStrictEqual([into.sourceItemIds, itemsOf(into.plan!).map((i) => i.definition.title)], [["s2", "s1"], ["帳簿をつける", "請求書を作る"]]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("終わった Task にはまとめない（まとめ先がやること のときだけ）", () =>
+    Effect.gen(function* () {
+      yield* seedPlanned("x1", "請求書を送る", ["請求書を作る"], []);
+      yield* seedPlanned("x2", "経理をまとめる", ["帳簿をつける"], []);
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CompleteTask", id: "x2" });
+      assert.deepStrictEqual(yield* service.command({ _tag: "MergeInto", id: "x1", into: "x2" }), { ok: false, reason: "まとめ先がやること のときだけ" });
+      assert.strictEqual((yield* stored("x1")).status, "やること");
     }).pipe(Effect.provide(layer)));
 });

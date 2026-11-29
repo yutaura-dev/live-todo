@@ -1,9 +1,10 @@
 import { Button, Icon, Pill, SourceMarks } from "../../design/components.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { DueDate } from "../../domain/values.js";
-import type { Command, RecurringCommand, RecurringScreen, TaskView } from "../shared/api.js";
+import type { BoardCard, Command, RecurringCommand, RecurringScreen, TaskView } from "../shared/api.js";
 import { RecurringDraftSection } from "./RecurringDraftSection.js";
 import { AgentSection } from "./AgentSection.js";
+import { SplitMergeSection } from "./SplitMergeSection.js";
 import { CompletionChecklist } from "./CompletionChecklist.js";
 import { PlanView } from "./PlanView.js";
 import { LEVELS } from "./horizon-groups.js";
@@ -15,7 +16,9 @@ export type PanelCommand =
   | { _tag: "CompleteTask" | "DismissTask" | "ReopenTask" | "DefineCompletion" | "ClearPriority" | "RevisePlan" }
   | { _tag: "PlanAction"; action: Extract<Command, { _tag: "PlanAction" }>["action"] }
   | { _tag: "SetPriority"; level: PriorityLevel }
-  | { _tag: "SetDue"; due: DueDate | null };
+  | { _tag: "SetDue"; due: DueDate | null }
+  | { _tag: "SplitOut"; itemIds: ReadonlyArray<string>; title: string }
+  | { _tag: "MergeInto"; into: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const localDateOf = (iso: string) => {
@@ -47,6 +50,8 @@ export function TaskPanel(props: {
   ) => void;
   onRecurring?: (command: RecurringCommand) => Promise<RecurringScreen | string>;
   onClose: () => void;
+  /** まとめ先に選べる、ほかのやることの Task */
+  others?: ReadonlyArray<BoardCard>;
 }) {
   const { task } = props;
   const open = task.status === "やること";
@@ -147,6 +152,15 @@ export function TaskPanel(props: {
         onStop={(id) => props.onAgent?.({ _tag: "StopAgent", id })}
         onCancel={(id) => props.onAgent?.({ _tag: "CancelAgent", id })}
       />
+
+      {open && (
+        <SplitMergeSection
+          plan={task.plan}
+          others={props.others ?? []}
+          onSplit={(itemIds, title) => props.onCommand({ _tag: "SplitOut", itemIds, title })}
+          onMerge={(into) => props.onCommand({ _tag: "MergeInto", into })}
+        />
+      )}
 
       {props.onRecurring && <RecurringDraftSection task={task} send={props.onRecurring} />}
 

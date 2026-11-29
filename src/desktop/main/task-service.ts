@@ -1,7 +1,8 @@
 import { withdraw as withdrawEffect } from "../../domain/completion-effect/completion-effect.js";
 import { randomUUID } from "node:crypto";
 import { Context, Effect, Layer, Option } from "effect";
-import { complete, defineCompletionByHand, dismiss, markOf, reopen, setDue, type Task, create, view, noteEffects } from "../../domain/task/task.js";
+import { absorbMerged, complete, defineCompletionByHand, dismiss, markOf, mergeInto, reopen, setDue, splitOut, type Task, create, view, noteEffects } from "../../domain/task/task.js";
+import { isActiveRun } from "../../domain/agent/agent-run.js";
 import type { Prioritization } from "../../domain/priority/prioritization.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
@@ -13,7 +14,7 @@ import { factViewOf, sourceOf } from "./materials.js";
 import type { BoardCard, Command, PriorityView, Reply, TaskView } from "../shared/api.js";
 import { Prioritizer } from "./prioritizer.js";
 import { Planner } from "./plan/planner.js";
-import { type PlanGroup, thenOf, turnsOf, effectsOf, replaceEffect } from "../../domain/plan/plan.js";
+import { appendItem, fromDrafts, type PlanGroup, thenOf, turnsOf, effectsOf, replaceEffect } from "../../domain/plan/plan.js";
 import type { PlanRow } from "../shared/api.js";
 
 export class TaskIds extends Context.Service<TaskIds, { readonly next: Effect.Effect<string> }>()("live-todo/desktop/TaskIds") {
@@ -221,6 +222,32 @@ export class TaskService extends Context.Service<
             }
             case "CompleteTask":
               return yield* apply(input.id, (task) => complete(task, user, "自分で完了にした", completionFacts(task)));
+            case "SplitOut": {
+              const found = yield* store.find(input.id);
+              if (Option.isNone(found)) return failed(NOT_FOUND);
+              const split = yield* splitOut(found.value, user, input.itemIds).pipe(Effect.result);
+              if (split._tag === "Failure") return failed(split.failure.reason);
+              const plan = split.success.items.reduce((acc, item) => appendItem(acc, item), fromDrafts({ type: "serial", items: [] }, () => "").plan);
+              // 切り出した項目のもとの事実は、どれか分からないので、この Task の事実をすべて持たせる（関係のないものは、あとで外す）
+              const created = yield* create({ id: yield* ids.next, title: input.title, actor: user, origin: "切り出した", sourceItemIds: found.value.sourceItemIds, plan }).pipe(Effect.result);
+              if (created._tag === "Failure") return failed(created.failure.reason);
+              yield* settle(split.success.task);
+              // 優先度は Task を指すので、先に Task を保存する
+              yield* store.save(created.success);
+              return yield* settle(created.success);
+            }
+            case "MergeInto": {
+              const [from, into] = [yield* store.find(input.id), yield* store.find(input.into)];
+              if (Option.isNone(from) || Option.isNone(into)) return failed(NOT_FOUND);
+              const working = (yield* agentRuns.all().pipe(Effect.provideService(DocumentStore, docs))).some((run) => run.taskId === input.id && isActiveRun(run));
+              const merged = yield* mergeInto(from.value, user, working ? "作業中" : "作業していない", input.into).pipe(Effect.result);
+              if (merged._tag === "Failure") return failed(merged.failure.reason);
+              // まとめ先が受け取れないなら、どちらも変えない（この Task だけが終わって、項目が宙に浮かないように）
+              const absorbed = yield* absorbMerged(into.value, user, from.value).pipe(Effect.result);
+              if (absorbed._tag === "Failure") return failed(absorbed.failure.reason);
+              yield* settle(merged.success);
+              return yield* settle(absorbed.success);
+            }
             case "DismissTask":
               return yield* apply(input.id, (task) => Effect.flatMap(dismiss(task, user, "自分で片付けた", inFlightOf(task)), withdrawEffects));
             case "ReopenTask": {

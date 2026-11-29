@@ -1,6 +1,6 @@
 import { DateTime, Effect, Schema } from "effect";
 import { DueDate } from "../values.js";
-import { completionOf, type PlanGroup, PlanGroupSchema } from "../plan/plan.js";
+import { type ActionItem, appendItem, completionOf, fromDrafts, itemsOf, type PlanGroup, PlanGroupSchema, removeItems } from "../plan/plan.js";
 import { RecurringSchedule } from "../recurring/recurring-task.js";
 import { type ActivityBy, PLAN_FIELDS, TaskActivity, type TaskFieldChange } from "./activity.js";
 
@@ -293,6 +293,56 @@ export const noteWork = Effect.fn("Task.noteWork")(function* (task: Task, actor:
 export const attachFact = Effect.fn("Task.attachFact")(function* (task: Task, _actor: Actor, sourceItemId: string) {
   yield* guard("attachFact")(task.status !== "終わった", "終わっていないときだけ");
   return task.sourceItemIds.includes(sourceItemId) ? task : { ...task, sourceItemIds: [...task.sourceItemIds, sourceItemId] };
+});
+
+/** 計画のまだの Action Item を、別の Task に切り出す（切り出した Action Item を返す。新しい Task は、呼ぶ側がそのもとの事実で作る） */
+export const splitOut = Effect.fn("Task.splitOut")(function* (task: Task, actor: Actor, itemIds: ReadonlyArray<string>) {
+  const ensure = guard("splitOut");
+  yield* ensure(actor.kind === "user", "ユーザーだけ");
+  yield* ensure(isOpen(task), "やること のときだけ");
+  const pending = task.plan === null ? [] : itemsOf(task.plan, { activeOnly: true }).filter((item) => item.status === "まだ");
+  const items = pending.filter((item) => itemIds.includes(item.id));
+  // spec にはない、実装の入力の検証（済んだ Action Item は、この Task でやったことなので残す）
+  yield* ensure(itemIds.length > 0 && items.length === itemIds.length, "まだの Action Item だけ切り出せる");
+  const plan = removeItems(task.plan!, new Set(itemIds));
+  const changed = yield* noted(task, actor, [...itemIds.map((id) => ({ field: "計画" as const, before: null, after: "項目を切り出した", target: id })), { field: "完了条件", before: task.completion, after: completionOf(plan), target: null }], {
+    plan,
+    completion: completionOf(plan),
+  });
+  return { task: changed, items: items as ReadonlyArray<ActionItem> };
+});
+
+/** 別の Task にまとめて、この Task は終える（事実とまだの Action Item は、まとめ先が absorbMerged で受け取る） */
+export const mergeInto = Effect.fn("Task.mergeInto")(function* (task: Task, actor: Actor, aiWork: "作業していない" | "作業中", into: string) {
+  const ensure = guard("mergeInto");
+  yield* ensure(actor.kind === "user", "ユーザーだけ");
+  yield* ensure(isOpen(task), "やること のときだけ");
+  yield* ensure(aiWork === "作業していない", "AI が作業中でないときだけ");
+  // spec にはない、実装の入力の検証
+  yield* ensure(into !== task.id, "ほかの Task にだけまとめられる");
+  return yield* noted(
+    task,
+    actor,
+    [
+      { field: "列", before: task.status, after: "終わった", target: null },
+      { field: "どう終わったか", before: null, after: "別の Task にまとめた", target: null },
+    ],
+    { status: "終わった", pendingReason: null, closure: { outcome: "merged", into } },
+  );
+});
+
+/** まとめた Task の事実と、まだの Action Item を受け取る（mergeInto のまとめ先） */
+export const absorbMerged = Effect.fn("Task.absorbMerged")(function* (task: Task, actor: Actor, from: Task) {
+  yield* guard("absorbMerged")(isOpen(task), "まとめ先がやること のときだけ");
+  const moved = from.plan === null ? [] : itemsOf(from.plan, { activeOnly: true }).filter((item) => item.status === "まだ");
+  const base = task.plan ?? fromDrafts({ type: "serial", items: [] }, () => "").plan;
+  const plan = moved.length === 0 ? task.plan : moved.reduce((acc, item) => appendItem(acc, item), base);
+  const sourceItemIds = [...new Set([...task.sourceItemIds, ...from.sourceItemIds])];
+  return yield* noted(task, actor, [{ field: "計画", before: null, after: `「${from.title}」をまとめた`, target: null }, { field: "完了条件", before: task.completion, after: completionOf(plan), target: null }], {
+    plan,
+    sourceItemIds,
+    completion: completionOf(plan),
+  });
 });
 
 /** 事実を外す（ユーザーが外した・別の Task に移した・対象外にした） */

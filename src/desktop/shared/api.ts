@@ -132,6 +132,9 @@ export const Command = Schema.Union([
   Schema.TaggedStruct("CompleteTask", { id: Id }),
   Schema.TaggedStruct("DismissTask", { id: Id }),
   Schema.TaggedStruct("ReopenTask", { id: Id }),
+  /** まだの Action Item を、新しい Task に切り出す（題はユーザーが付ける） */
+  Schema.TaggedStruct("SplitOut", { id: Id, itemIds: Schema.Array(Id).check(Schema.isMinLength(1)), title: Id }),
+  Schema.TaggedStruct("MergeInto", { id: Id, into: Id }),
   Schema.TaggedStruct("SetDue", { id: Id, due: Schema.NullOr(DueDate) }),
   Schema.TaggedStruct("DefineCompletion", { id: Id }),
   Schema.TaggedStruct("ViewTask", { id: Id }),
