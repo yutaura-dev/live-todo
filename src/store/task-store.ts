@@ -34,6 +34,7 @@ export class TaskStore extends Context.Service<
           plan: parse(row.plan),
           previousPlans: JSON.parse(row.previousPlans),
           recurrence: parse(row.recurrence),
+          recurringDraft: parse(row.recurringDraft),
           history: activities.map((activity) => ({
             kind: activity.kind,
             by: activity.by,
@@ -74,6 +75,7 @@ export class TaskStore extends Context.Service<
                 plan: json(task.plan),
                 previousPlans: JSON.stringify(task.previousPlans),
                 recurrence: json(task.recurrence),
+                recurringDraft: json(task.recurringDraft),
                 lastSeenAt: task.lastSeenAt,
                 createdAt: task.createdAt,
                 updatedAt: task.updatedAt,

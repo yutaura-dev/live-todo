@@ -1,6 +1,7 @@
 import { DateTime, Effect, Schema } from "effect";
 import { DueDate } from "../values.js";
 import { completionOf, type PlanGroup, PlanGroupSchema } from "../plan/plan.js";
+import { RecurringSchedule } from "../recurring/recurring-task.js";
 import { type ActivityBy, PLAN_FIELDS, TaskActivity, type TaskFieldChange } from "./activity.js";
 
 // specs/task.spec.ts の Task。計画・事実・定期の Task・優先度は、それぞれの縦の一本で足す
@@ -21,6 +22,9 @@ export const Closure = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal("merged"), into: Schema.String }),
 ]);
 
+export const RecurringDraft = Schema.Struct({ title: Schema.String, schedule: RecurringSchedule, steps: Schema.Array(Schema.String) });
+export type RecurringDraft = typeof RecurringDraft.Type;
+
 export const Task = Schema.Struct({
   id: Schema.String,
   status: TaskStatus,
@@ -40,6 +44,8 @@ export const Task = Schema.Struct({
   history: Schema.Array(TaskActivity),
   /** 定期の Task から作ったなら、どの決まりのどの回か（回は予定日）。同じ決まりの同じ回は、Task が 1 つまで */
   recurrence: Schema.NullOr(Schema.Struct({ recurringTaskId: Schema.String, occurrence: Schema.String })),
+  /** AI が「定期の Task にしませんか」と置いた下書き。決まりを作るのは、ユーザーが承認してから */
+  recurringDraft: Schema.NullOr(RecurringDraft),
   lastSeenAt: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
@@ -106,6 +112,7 @@ export const create = Effect.fn("Task.create")(function* (input: {
     plan: input.plan ?? null,
     previousPlans: [],
     recurrence: input.recurrence ?? null,
+    recurringDraft: null,
     history: [{ kind: "できた", by: BY[input.actor.kind], occurredAt: now, changes: [], cause: input.origin }],
     lastSeenAt: null,
     createdAt: now,
@@ -317,3 +324,23 @@ export function markOf(task: Task): "新着" | "更新マーク" | "なし" {
   }
   return [...lastBy.values()].some((by) => by !== "ユーザー") ? "更新マーク" : "なし";
 }
+
+export const proposeRecurring = Effect.fn("Task.proposeRecurring")(function* (task: Task, actor: Actor, draft: RecurringDraft) {
+  yield* guard("proposeRecurring")(actor.kind === "agent", "AI だけ");
+  return { ...task, recurringDraft: draft };
+});
+
+/** 決まりは RecurringService が作る。ここでは下書きを消すだけ */
+export const approveRecurring = Effect.fn("Task.approveRecurring")(function* (task: Task, actor: Actor) {
+  const ensure = guard("approveRecurring");
+  yield* ensure(actor.kind === "user", "ユーザーだけ");
+  yield* ensure(task.recurringDraft !== null, "下書きがあるときだけ");
+  return { ...task, recurringDraft: null };
+});
+
+export const dismissRecurring = Effect.fn("Task.dismissRecurring")(function* (task: Task, actor: Actor) {
+  const ensure = guard("dismissRecurring");
+  yield* ensure(actor.kind === "user", "ユーザーだけ");
+  yield* ensure(task.recurringDraft !== null, "下書きがあるときだけ");
+  return { ...task, recurringDraft: null };
+});

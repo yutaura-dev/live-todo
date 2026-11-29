@@ -22,6 +22,8 @@ export const tasks = sqliteTable("tasks", {
   previousPlans: text("previous_plans").notNull().default("[]"),
   /** 定期の Task から作ったなら、どの決まりのどの回か（JSON） */
   recurrence: text("recurrence"),
+  /** 定期の Task にする下書き（JSON） */
+  recurringDraft: text("recurring_draft"),
   lastSeenAt: text("last_seen_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),

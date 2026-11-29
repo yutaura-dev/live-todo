@@ -1,7 +1,8 @@
 import { Button, Icon, Pill, SourceMarks } from "../../design/components.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { DueDate } from "../../domain/values.js";
-import type { Command, TaskView } from "../shared/api.js";
+import type { Command, RecurringCommand, RecurringScreen, TaskView } from "../shared/api.js";
+import { RecurringDraftSection } from "./RecurringDraftSection.js";
 import { AgentSection } from "./AgentSection.js";
 import { CompletionChecklist } from "./CompletionChecklist.js";
 import { PlanView } from "./PlanView.js";
@@ -39,6 +40,7 @@ export function TaskPanel(props: {
   onEffect?: (effectId: string, action: "check" | "uncheck" | "retry") => void;
   onConfirmCompletion?: () => void;
   onAgent?: (command: { _tag: "AskAgent"; request: string } | { _tag: "RequestAgent"; itemId: string } | { _tag: "StopAgent" | "CancelAgent"; id: string }) => void;
+  onRecurring?: (command: RecurringCommand) => Promise<RecurringScreen | string>;
   onClose: () => void;
 }) {
   const { task } = props;
@@ -138,6 +140,8 @@ export function TaskPanel(props: {
         onStop={(id) => props.onAgent?.({ _tag: "StopAgent", id })}
         onCancel={(id) => props.onAgent?.({ _tag: "CancelAgent", id })}
       />
+
+      {props.onRecurring && <RecurringDraftSection task={task} send={props.onRecurring} />}
 
       {task.plan === null && (
       <section className="ui-section" aria-labelledby="completion-title">

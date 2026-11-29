@@ -145,6 +145,15 @@ export function App({ api }: { api: LiveTodoApi }) {
                 command._tag === "AskAgent" || command._tag === "RequestAgent" ? { ...command, taskId: selected.id } : command,
               )
             }
+            onRecurring={async (command) => {
+              const result = await sendRecurring(command);
+              // 下書きを置いた・消したら Task の今の姿が変わるので開き直す（作るか見送るかを聞く読み出しでは開き直さない）
+              if (command._tag !== "PendingRecurring") {
+                if (typeof result === "string") setProblem(result);
+                await open(selected.id);
+              }
+              return result;
+            }}
             onClose={() => setSelected(null)} />}
     >
       {ai === null ? null : locked || view === "設定" ? (

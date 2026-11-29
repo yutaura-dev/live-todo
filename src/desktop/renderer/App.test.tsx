@@ -29,6 +29,7 @@ const view = (card: BoardCard): TaskView => ({
         { id: "ce2", title: "README を直す PR を merge する", target: "github://me@github.com/acme/app/pull/7", operation: "github.merge", checked: true, delivery: "書き込めなかった" },
       ] : [],
   agentRuns: card.id === "t1" ? agentRunsOfT1 : [],
+  recurringDraft: null,
   history: [{ kind: "できた", by: "ユーザー", occurredAt: "2026-11-28T09:00:00.000Z", changes: [], cause: "手で足した" }],
   createdAt: "2026-11-28T09:00:00.000Z",
 });
@@ -558,5 +559,44 @@ describe("定期の Task", () => {
     assert.isNull(within(ghost).queryByRole("button", { name: "請求書を送る（12 月分）" }));
     fireEvent.click(within(ghost).getByRole("button", { name: "今すぐ作る" }));
     await waitFor(() => assert.deepStrictEqual(recurringSent.at(-1), { _tag: "CreateRecurringNow", id: "rt1" }));
+  });
+});
+
+describe("Task から定期の Task にする", () => {
+  const draft = { title: "請求書を送る", schedule: { rule: { type: "毎月", day: 1 } as const, advanceDays: 0, dueAfterDays: 5 }, steps: ["請求書を作って送る"] };
+  const openTask = async (withDraft: boolean) => {
+    const fake = fakeApi(cards, (command) => (command._tag === "ViewTask" && withDraft ? { ok: true, value: { ...view(cards[0]!), recurringDraft: draft } } : undefined));
+    render(<App api={fake.api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    return { ...fake, section: await screen.findByRole("region", { name: "定期の Task" }) };
+  };
+
+  it("「定期の Task にする」で、AI に決まりの下書きを頼む", async () => {
+    const { recurringSent, section } = await openTask(false);
+    fireEvent.click(within(section).getByRole("button", { name: "定期の Task にする" }));
+    await waitFor(() => assert.deepStrictEqual(recurringSent.at(-1), { _tag: "DraftRecurringFromTask", taskId: "t1" }));
+  });
+
+  it("下書きがあれば、AI が書いた中身をフォームに入れて見せ、直して承認できる", async () => {
+    const { recurringSent, section } = await openTask(true);
+    assert.include(section.textContent ?? "", "AI が書いた下書きです");
+    assert.strictEqual((within(section).getByLabelText("タイトル") as HTMLInputElement).value, "請求書を送る");
+    assert.strictEqual((within(section).getByLabelText("手順（1 行に 1 つ）") as HTMLTextAreaElement).value, "請求書を作って送る");
+    fireEvent.change(within(section).getByLabelText("メモ（作った Task の状況に載せる）"), { target: { value: "先方の経理へ" } });
+    fireEvent.click(within(section).getByRole("button", { name: "この決まりで作る" }));
+    await waitFor(() =>
+      assert.deepStrictEqual(recurringSent.at(-1), {
+        _tag: "ApproveRecurringDraft",
+        taskId: "t1",
+        input: { title: "請求書を送る", note: "先方の経理へ", steps: ["請求書を作って送る"], schedule: draft.schedule },
+        latest: "見送る",
+      }),
+    );
+  });
+
+  it("下書きを見送ると、決まりは作らない", async () => {
+    const { recurringSent, section } = await openTask(true);
+    fireEvent.click(within(section).getByRole("button", { name: "見送る" }));
+    await waitFor(() => assert.deepStrictEqual(recurringSent.at(-1), { _tag: "DismissRecurringDraft", taskId: "t1" }));
   });
 });

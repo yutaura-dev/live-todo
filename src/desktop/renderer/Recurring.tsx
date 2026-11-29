@@ -15,7 +15,11 @@ const shortDate = (date: string) => {
 
 type Draft = { title: string; note: string; steps: string; type: RuleType; weekday: (typeof WEEKDAYS)[number]; month: string; day: string; advanceDays: string; dueAfterDays: string };
 const emptyDraft: Draft = { title: "", note: "", steps: "", type: "毎月", weekday: "月", month: "1", day: "1", advanceDays: "0", dueAfterDays: "" };
-const draftOf = (rule: RecurringView): Draft => ({
+export type RuleContent = Pick<RecurringView, "title" | "note" | "steps" | "schedule">;
+type Input = Extract<RecurringCommand, { _tag: "DefineRecurring" }>["input"];
+type Latest = Extract<RecurringCommand, { _tag: "DefineRecurring" }>["latest"];
+
+const draftOf = (rule: RuleContent): Draft => ({
   title: rule.title,
   note: rule.note,
   steps: rule.steps.join("\n"),
@@ -39,16 +43,25 @@ const scheduleOf = (draft: Draft): Schedule => ({
   dueAfterDays: draft.dueAfterDays.trim() === "" ? null : Number(draft.dueAfterDays),
 });
 
-/** 決まりを足す・直すフォーム。直近の回の作る日をもう過ぎていれば、その回を作るか聞く（選ばなければ見送る） */
-function RuleForm(props: { editing: RecurringView | null; send: (command: RecurringCommand) => Promise<RecurringScreen | string>; onDone: () => void }) {
-  const [draft, setDraft] = useState<Draft>(props.editing === null ? emptyDraft : draftOf(props.editing));
+/** 決まりのフォーム（足す・直す・AI の下書きを承認する）。直近の回の作る日をもう過ぎていれば、その回を作るか聞く（選ばなければ見送る） */
+export function RuleForm(props: {
+  label: string;
+  initial: RuleContent | null;
+  editingId: string | null;
+  send: (command: RecurringCommand) => Promise<RecurringScreen | string>;
+  submitLabel: string;
+  cancelLabel: string;
+  onSubmit: (input: Input, latest: Latest) => Promise<string | null>;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState<Draft>(props.initial === null ? emptyDraft : draftOf(props.initial));
   const [pending, setPending] = useState<RecurringScreen["pending"]>(null);
   const [createLatest, setCreateLatest] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const schedule = scheduleOf(draft);
   const scheduleKey = JSON.stringify(schedule);
   const { send } = props;
-  const editingId = props.editing?.id ?? null;
+  const { editingId } = props;
 
   useEffect(() => {
     let current = true;
@@ -64,15 +77,13 @@ function RuleForm(props: { editing: RecurringView | null; send: (command: Recurr
   const submit = async () => {
     const input = { title: draft.title.trim(), note: draft.note.trim(), steps: draft.steps.split("\n").map((line) => line.trim()).filter((line) => line !== ""), schedule };
     const latest = pending !== null && createLatest ? "作る" : "見送る";
-    const result = await send(props.editing === null ? { _tag: "DefineRecurring", input, latest } : { _tag: "EditRecurring", id: props.editing.id, input, latest });
-    if (typeof result === "string") setProblem(result);
-    else props.onDone();
+    setProblem(await props.onSubmit(input, latest));
   };
 
   return (
     <form
       className="ui-settings-section ui-stack-4"
-      aria-label={props.editing === null ? "決まりを足す" : "決まりを直す"}
+      aria-label={props.label}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -144,11 +155,11 @@ function RuleForm(props: { editing: RecurringView | null; send: (command: Recurr
         </p>
       )}
       <div className="ui-row ui-row--end">
-        <Button tone="quiet" type="button" onClick={props.onDone}>
-          やめる
+        <Button tone="quiet" type="button" onClick={props.onCancel}>
+          {props.cancelLabel}
         </Button>
         <Button tone="primary" type="submit" disabled={draft.title.trim() === ""}>
-          {props.editing === null ? "登録する" : "直す"}
+          {props.submitLabel}
         </Button>
       </div>
     </form>
@@ -233,7 +244,24 @@ export function Recurring(props: { screen: RecurringScreen; send: (command: Recu
           </Button>
         }
       />
-      {form !== null && <RuleForm key={form.editing?.id ?? "new"} editing={form.editing} send={props.send} onDone={() => setForm(null)} />}
+      {form !== null && (
+        <RuleForm
+          key={form.editing?.id ?? "new"}
+          label={form.editing === null ? "決まりを足す" : "決まりを直す"}
+          initial={form.editing}
+          editingId={form.editing?.id ?? null}
+          send={props.send}
+          submitLabel={form.editing === null ? "登録する" : "直す"}
+          cancelLabel="やめる"
+          onCancel={() => setForm(null)}
+          onSubmit={async (input, latest) => {
+            const result = await props.send(form.editing === null ? { _tag: "DefineRecurring", input, latest } : { _tag: "EditRecurring", id: form.editing.id, input, latest });
+            if (typeof result === "string") return result;
+            setForm(null);
+            return null;
+          }}
+        />
+      )}
       {props.screen.rules.length === 0 && form === null ? (
         <p className="ui-empty">まだ決まりはありません。毎月の請求書のような、決まった時期の仕事を足しておくと、時期が来たら Task になります</p>
       ) : (

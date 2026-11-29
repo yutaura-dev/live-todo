@@ -77,6 +77,17 @@ export const AgentRunView = Schema.Struct({
 });
 export type AgentRunView = typeof AgentRunView.Type;
 
+/** 定期の Task の決まり方（spec の Schedule）。前倒し・期日は日数 */
+export const RecurringScheduleInput = Schema.Struct({
+  rule: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("毎日") }),
+    Schema.Struct({ type: Schema.Literal("毎週"), weekday: Schema.Literals(["月", "火", "水", "木", "金", "土", "日"]) }),
+    Schema.Struct({ type: Schema.Literal("毎月"), day: Schema.Number }),
+    Schema.Struct({ type: Schema.Literal("毎年"), month: Schema.Number, day: Schema.Number }),
+  ]),
+  advanceDays: Schema.Number,
+  dueAfterDays: Schema.NullOr(Schema.Number),
+});
 export const TaskView = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
@@ -91,6 +102,8 @@ export const TaskView = Schema.Struct({
   plan: Schema.NullOr(Schema.Array(PlanRow)),
   effects: Schema.Array(EffectView),
   agentRuns: Schema.Array(AgentRunView),
+  /** AI が置いた「定期の Task にしませんか」の下書き */
+  recurringDraft: Schema.NullOr(Schema.Struct({ title: Schema.String, schedule: RecurringScheduleInput, steps: Schema.Array(Schema.String) })),
   history: Schema.Array(TaskActivity),
   createdAt: Schema.String,
 });
@@ -173,17 +186,6 @@ export const AutonomyView = Schema.Struct({
 export type AutonomyView = typeof AutonomyView.Type;
 
 /** 提案・事実・アカウントの操作（どれもユーザーが行う） */
-/** 定期の Task の決まり方（spec の Schedule）。前倒し・期日は日数 */
-export const RecurringScheduleInput = Schema.Struct({
-  rule: Schema.Union([
-    Schema.Struct({ type: Schema.Literal("毎日") }),
-    Schema.Struct({ type: Schema.Literal("毎週"), weekday: Schema.Literals(["月", "火", "水", "木", "金", "土", "日"]) }),
-    Schema.Struct({ type: Schema.Literal("毎月"), day: Schema.Number }),
-    Schema.Struct({ type: Schema.Literal("毎年"), month: Schema.Number, day: Schema.Number }),
-  ]),
-  advanceDays: Schema.Number,
-  dueAfterDays: Schema.NullOr(Schema.Number),
-});
 const RecurringText = Schema.String.check(Schema.isMaxLength(2000));
 export const RecurringInputSchema = Schema.Struct({ title: RecurringText, note: RecurringText, steps: Schema.Array(RecurringText).check(Schema.isMaxLength(50)), schedule: RecurringScheduleInput });
 const LatestChoice = Schema.Literals(["作る", "見送る"]);
@@ -214,6 +216,9 @@ export const RecurringCommand = Schema.Union([
   Schema.TaggedStruct("CreateRecurringNow", { id: Id }),
   /** 作るか見送るかを聞くために、直近の回が作る対象になるかを読む */
   Schema.TaggedStruct("PendingRecurring", { id: Schema.NullOr(Id), schedule: RecurringScheduleInput }),
+  Schema.TaggedStruct("DraftRecurringFromTask", { taskId: Id }),
+  Schema.TaggedStruct("ApproveRecurringDraft", { taskId: Id, input: RecurringInputSchema, latest: LatestChoice }),
+  Schema.TaggedStruct("DismissRecurringDraft", { taskId: Id }),
 ]);
 export type RecurringCommand = typeof RecurringCommand.Type;
 export const RecurringScreen = Schema.Struct({ rules: Schema.Array(RecurringView), previews: Schema.Array(RecurringPreview), pending: Schema.NullOr(Schema.Struct({ occurrence: Schema.String, label: Schema.String })) });

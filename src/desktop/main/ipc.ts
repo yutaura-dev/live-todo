@@ -154,8 +154,14 @@ export const handleRecurring = (raw: unknown) =>
       const command = decoded.value;
       if (command._tag === "PendingRecurring") pending = yield* recurring.pending(command.id, command.schedule);
       else {
-        const result =
-          command._tag === "DefineRecurring"
+        const result: Reply<{ created?: ReadonlyArray<string>; taskId?: string }> =
+          command._tag === "DraftRecurringFromTask"
+            ? yield* recurring.draftFrom(command.taskId)
+            : command._tag === "ApproveRecurringDraft"
+              ? yield* recurring.approveDraft(command.taskId, command.input, command.latest)
+              : command._tag === "DismissRecurringDraft"
+                ? yield* recurring.dismissDraft(command.taskId)
+                : command._tag === "DefineRecurring"
             ? yield* recurring.define(command.input, command.latest)
             : command._tag === "EditRecurring"
               ? yield* recurring.edit(command.id, command.input, command.latest)
@@ -167,7 +173,7 @@ export const handleRecurring = (raw: unknown) =>
                     ? yield* recurring.remove(command.id)
                     : yield* recurring.createNow(command.id);
         if (!result.ok) return result as Reply<RecurringScreen>;
-        for (const id of result.value.created) yield* tasks.notify(id);
+        for (const id of [...(result.value.created ?? []), ...(result.value.taskId === undefined ? [] : [result.value.taskId])]) yield* tasks.notify(id);
       }
     }
     return { ok: true, value: { rules: yield* recurring.list(), previews: yield* recurring.previews(), pending } } as Reply<RecurringScreen>;

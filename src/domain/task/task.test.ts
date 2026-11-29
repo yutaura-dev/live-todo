@@ -4,6 +4,7 @@ import { DateTime, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import * as Spec from "../../../specs/task.spec.ts";
 import { fromDrafts } from "../plan/plan.js";
+import { approveRecurring, dismissRecurring, proposeRecurring } from "./task.js";
 import { attachFact, complete, confirmCompletion, create, finishCompletion, noteProgress, noteWork, receive, revisePlan, defineCompletionByHand, detachFact, dismiss, markOf, notePriority, reopen, setDue, type Task, view } from "./task.js";
 
 const at = (iso: string) => TestClock.setTime(DateTime.makeUnsafe(iso).epochMilliseconds);
@@ -450,4 +451,54 @@ describe(specOf(Spec.noteWork), () => {
       const noted = yield* noteWork(done, app, "やめた", "agent-run:ar1");
       assert.strictEqual(noted.history.at(-1)?.changes[0]?.after, "やめた");
     }));
+});
+
+describe(specOf(Spec.proposeRecurring), () => {
+  const draft = { title: "請求書を送る", schedule: { rule: { type: "毎月", day: 1 } as const, advanceDays: 0, dueAfterDays: 5 }, steps: ["請求書を作って送る"] };
+
+  it.effect("AI が「定期の Task にしませんか」と下書きを置く", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual((yield* proposeRecurring(yield* byHand(), ai, draft)).recurringDraft, draft);
+    }));
+
+  it.effect(specOf(Spec.proposeRecurring, "AI だけ"), () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* denied(proposeRecurring(yield* byHand(), user, draft)), "AI だけ");
+    }));
+
+  describe(specOf(Spec.approveRecurring), () => {
+    it.effect("承認すると下書きを消す（決まりは RecurringService が作る）", () =>
+      Effect.gen(function* () {
+        const proposed = yield* proposeRecurring(yield* byHand(), ai, draft);
+        assert.strictEqual((yield* approveRecurring(proposed, user)).recurringDraft, null);
+      }));
+
+    it.effect(specOf(Spec.approveRecurring, "ユーザーだけ"), () =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* denied(approveRecurring(yield* proposeRecurring(yield* byHand(), ai, draft), ai)), "ユーザーだけ");
+      }));
+
+    it.effect(specOf(Spec.approveRecurring, "下書きがあるときだけ"), () =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* denied(approveRecurring(yield* byHand(), user)), "下書きがあるときだけ");
+      }));
+  });
+
+  describe(specOf(Spec.dismissRecurring), () => {
+    it.effect("見送ると、決まりは作らず下書きを消す", () =>
+      Effect.gen(function* () {
+        const proposed = yield* proposeRecurring(yield* byHand(), ai, draft);
+        assert.strictEqual((yield* dismissRecurring(proposed, user)).recurringDraft, null);
+      }));
+
+    it.effect(specOf(Spec.dismissRecurring, "ユーザーだけ"), () =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* denied(dismissRecurring(yield* proposeRecurring(yield* byHand(), ai, draft), ai)), "ユーザーだけ");
+      }));
+
+    it.effect(specOf(Spec.dismissRecurring, "下書きがあるときだけ"), () =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* denied(dismissRecurring(yield* byHand(), user)), "下書きがあるときだけ");
+      }));
+  });
 });

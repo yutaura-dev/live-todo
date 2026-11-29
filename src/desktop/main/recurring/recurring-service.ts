@@ -3,6 +3,7 @@ import type { Denied } from "../../../domain/denied.js";
 import { type Definition, fromDrafts } from "../../../domain/plan/plan.js";
 import {
   addDays,
+  validSchedule,
   latestOccurrence,
   nextOccurrence,
   occurrenceLabel,
@@ -22,7 +23,10 @@ import {
   remove as removeRule,
   resume as resumeRule,
 } from "../../../domain/recurring/recurring-task.js";
-import { create, type Task } from "../../../domain/task/task.js";
+import { approveRecurring, create, dismissRecurring, proposeRecurring, type Task } from "../../../domain/task/task.js";
+import { recurringDraftWriting } from "../../../llm/generation/writings/index.js";
+import { AiServices } from "../ai/ai-services.js";
+import { taskMaterialOf } from "../materials.js";
 import type { DueDate } from "../../../domain/values.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
@@ -36,6 +40,10 @@ export const recurringTasks = documentsOf("recurring-task", RecurringTask);
 export type RecurringInput = { readonly title: string; readonly note: string; readonly steps: ReadonlyArray<string>; readonly schedule: RecurringSchedule };
 
 const NOT_FOUND = "定期の Task が見つかりません";
+const TASK_NOT_FOUND = "Task が見つかりません";
+const DRAFT_FAILED = "AI が決まりの下書きを書けませんでした。もう一度頼むか、定期の画面で足してください";
+/** 定期の Task から作った Task の回の印（「（12 月分）」）を外した、決まりのタイトル */
+const baseTitle = (title: string) => title.replace(/（[^（）]*）$/, "").trim();
 const user = { kind: "user" } as const;
 const app = { kind: "app" } as const;
 
@@ -66,6 +74,11 @@ export class RecurringService extends Context.Service<
     /** 直近の回をまだ作っていない決まりから、Task を作る（1 時間おき）。作った Task の ID を返す */
     check(): Effect.Effect<ReadonlyArray<string>, StoreCorrupted>;
     previews(): Effect.Effect<ReadonlyArray<RecurringPreview>, StoreCorrupted>;
+    /** Task から、定期の Task にする下書きを Generation に書かせて Task に置く（task.spec の proposeRecurring） */
+    draftFrom(taskId: string): Effect.Effect<Reply<{ taskId: string }>, StoreCorrupted>;
+    /** 下書きを（直したうえで）承認して決まりを作り、下書きを消す */
+    approveDraft(taskId: string, input: RecurringInput, latest: LatestChoice): Effect.Effect<Reply<{ id: string; created: ReadonlyArray<string>; taskId: string }>, StoreCorrupted>;
+    dismissDraft(taskId: string): Effect.Effect<Reply<{ taskId: string }>, StoreCorrupted>;
   }
 >()("live-todo/desktop/RecurringService") {
   static readonly layer = Layer.effect(
@@ -76,6 +89,7 @@ export class RecurringService extends Context.Service<
       const ids = yield* TaskIds;
       const calendar = yield* Calendar;
       const prioritizer = yield* Prioritizer;
+      const ai = yield* AiServices;
       const withDocs = <A, E>(effect: Effect.Effect<A, E, DocumentStore>) => Effect.provideService(effect, DocumentStore, documents);
       const save = (rule: RecurringTask) => withDocs(recurringTasks.save(rule));
 
@@ -205,7 +219,56 @@ export class RecurringService extends Context.Service<
           });
         });
 
+      const draftFrom = (taskId: string) =>
+        Effect.gen(function* () {
+          const found = yield* tasks.find(taskId);
+          if (Option.isNone(found)) return { ok: false, reason: TASK_NOT_FOUND } as const;
+          const task = found.value;
+          const generation = yield* ai.generation;
+          if (Option.isNone(generation)) return { ok: false, reason: "AI 設定が使えるようになってから頼んでください" } as const;
+          const title = baseTitle(task.title);
+          const similar = (yield* tasks.listForBoard())
+            .filter((other) => other.id !== task.id && other.closure?.outcome === "done" && baseTitle(other.title) === title)
+            .map((other) => ({ title: other.title, closedAt: other.updatedAt }));
+          const written = yield* generation.value.write(recurringDraftWriting, { task: taskMaterialOf(task), similar }).pipe(Effect.option);
+          // 答えない・決まりの形にならない下書きは置かない（fail closed。手で足す入口は定期の画面にある）
+          if (Option.isNone(written) || written.value.answer._tag !== "Answered") return { ok: false, reason: DRAFT_FAILED } as const;
+          const draft = written.value.answer.value;
+          if (!validSchedule(draft.rule, draft.advanceDays, draft.dueAfterDays)) return { ok: false, reason: DRAFT_FAILED } as const;
+          const proposed = yield* Effect.orDie(
+            proposeRecurring(task, { kind: "agent" }, { title, schedule: { rule: draft.rule, advanceDays: draft.advanceDays, dueAfterDays: draft.dueAfterDays }, steps: draft.template.map((item) => item.title) }),
+          );
+          yield* tasks.save(proposed);
+          return { ok: true, value: { taskId } } as const;
+        });
+
+      const approveDraft = (taskId: string, input: RecurringInput, latest: LatestChoice) =>
+        Effect.gen(function* () {
+          const found = yield* tasks.find(taskId);
+          if (Option.isNone(found)) return { ok: false, reason: TASK_NOT_FOUND } as const;
+          const approved = yield* approveRecurring(found.value, user).pipe(Effect.result);
+          if (approved._tag === "Failure") return { ok: false, reason: approved.failure.reason } as const;
+          // 決まりを作れたときだけ下書きを消す（作れない中身なら、直して承認し直せるように残す）
+          const defined = yield* define(input, latest);
+          if (!defined.ok) return defined;
+          yield* tasks.save(approved.success);
+          return { ok: true, value: { ...defined.value, taskId } } as const;
+        });
+
+      const dismissDraft = (taskId: string) =>
+        Effect.gen(function* () {
+          const found = yield* tasks.find(taskId);
+          if (Option.isNone(found)) return { ok: false, reason: TASK_NOT_FOUND } as const;
+          const dismissed = yield* dismissRecurring(found.value, user).pipe(Effect.result);
+          if (dismissed._tag === "Failure") return { ok: false, reason: dismissed.failure.reason } as const;
+          yield* tasks.save(dismissed.success);
+          return { ok: true, value: { taskId } } as const;
+        });
+
       return RecurringService.of({
+        draftFrom,
+        approveDraft,
+        dismissDraft,
         list,
         pending,
         define,
