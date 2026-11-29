@@ -84,6 +84,25 @@ describe("AiSettingsService（AI 設定を確かめて保存し、使える AI �
       assert.isTrue(Option.isNone(yield* (yield* AiServices).decisions));
     }).pipe(Effect.provide(layerWith())));
 
+  it.effect("呼んだときに認証が通らなくて使えないにしたら、画面に知らせる（再起動しなくても設定の画面だけにするため）", () =>
+    Effect.gen(function* () {
+      yield* configureAll;
+      let told = 0;
+      yield* (yield* AiSettingsService).onChanged(() => void (told += 1));
+      yield* (yield* AiServices).reportUnreachable(new AiUnreachableError({ role: "Decisions", purpose: "x", reason: "Authentication" }));
+      assert.strictEqual(told, 1);
+    }).pipe(Effect.provide(layerWith())));
+
+  it.effect("起動したときにつなげなかった使い道があれば、保存してある設定が使えるでも AI を渡さない（fail closed）", () =>
+    Effect.gen(function* () {
+      yield* configureAll.pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector()))));
+      const restarted = yield* Effect.gen(function* () {
+        const ai = yield* AiServices;
+        return { active: yield* ai.active, decisions: Option.isSome(yield* ai.decisions) };
+      }).pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector(new Set(["generation"]))))));
+      assert.deepStrictEqual(restarted, { active: false, decisions: false });
+    }).pipe(Effect.provide(AiSettingsStore.layer.pipe(Layer.provide(StoreDatabase.layer({ filename: ":memory:" }))))));
+
   it.effect("通信できなかっただけなら、使えないにはしない（次にやり直す）", () =>
     Effect.gen(function* () {
       yield* configureAll;

@@ -88,10 +88,11 @@ export const ClaudeCodeRunner = {
         Effect.acquireRelease(
           Effect.sync(() => {
             deps.ensureDir(cwd);
-            if (!resume) Queue.offerUnsafe(queue, { type: "始まった", sessionId });
             const child = deps.spawn("claude", claudeArgs(request, { sessionId, resume }), { cwd, env: agentEnv(deps.env) });
             let buffer = "";
             let finished = false;
+            // 新しい会話は、Claude Code が何か出力してから始まったと知らせる（起動に失敗したのに、ない会話を続けられるものとして残さないため）
+            let started = resume;
             const emit = (event: AgentEvent) => {
               if (finished) return;
               if (event.type === "終わった" || event.type === "やめた") finished = true;
@@ -102,6 +103,10 @@ export const ClaudeCodeRunner = {
               const lines = buffer.split("\n");
               buffer = lines.pop() ?? "";
               for (const line of lines) {
+                if (!started && line.trim() !== "") {
+                  started = true;
+                  emit({ type: "始まった", sessionId });
+                }
                 const event = parseLine(line);
                 if (event !== null) emit(event);
               }

@@ -26,6 +26,8 @@ const PointView = Schema.Struct({ aspect: Aspect, detail: Schema.String });
 export const DecisionView = Schema.Struct({
   kind: Schema.Literals(["確かめる", "選ぶ"]),
   howToCheck: Schema.NullOr(Schema.String),
+  /** 比べる材料を作ったか（作る前の形で保存した計画では false。recommendation が null でも、勧めなかったのではなく、聞いていない） */
+  compared: Schema.Boolean,
   recommendation: Schema.NullOr(Schema.Struct({ label: Schema.String, reason: Schema.String })),
   options: Schema.Array(Schema.Struct({ label: Schema.String, gains: Schema.Array(PointView), costs: Schema.Array(PointView), unclear: Schema.Array(Aspect), then: Schema.String })),
 });
@@ -186,6 +188,8 @@ export const WriteView = Schema.Struct({
   summary: Schema.String,
   stage: Schema.Literals(["承認待ち", "書き込み中", "書けたか分からない", "書き込んだ", "失敗", "取りやめた"]),
   failure: Schema.NullOr(Schema.String),
+  /** 書き込めなかったとき、次に何をすればよいか（書けたか確かめられないなら、やり直さずに書き込み先で確かめる） */
+  nextStep: Schema.NullOr(Schema.String),
 });
 export type WriteView = typeof WriteView.Type;
 

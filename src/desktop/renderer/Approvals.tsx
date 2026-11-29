@@ -42,7 +42,7 @@ export function Approvals(props: { writes: ReadonlyArray<WriteView>; onCommand: 
               <p className="ui-focus-from">Task「{write.taskTitle}」から</p>
               <Problem title={write.summary}>
                 <p>{write.failure}</p>
-                <p className="ui-sub">直したら、Task の計画からもう一度頼んでください</p>
+                {write.nextStep !== null && <p className="ui-sub">{write.nextStep}</p>}
               </Problem>
             </article>
           ))}

@@ -181,8 +181,12 @@ export class AgentService extends Context.Service<
           const task = yield* tasks.find(run.taskId);
           if (Option.isNone(task)) return;
           const change = yield* translate(task.value, outcome);
-          const received = yield* receive(task.value, agent, "AI の作業の成果", change, `agent-result:${run.id}`).pipe(Effect.option);
-          if (Option.isSome(received) && received.value !== task.value) yield* tasks.save(yield* prioritizer.refresh(received.value));
+          yield* tasks.update(run.taskId, (latest) =>
+            Effect.gen(function* () {
+              const received = yield* receive(latest, agent, "AI の作業の成果", change, `agent-result:${run.id}`).pipe(Effect.option);
+              return Option.isSome(received) && received.value !== latest ? yield* prioritizer.refresh(received.value) : latest;
+            }),
+          );
           yield* settleFinished(run.taskId);
           yield* changed(run.taskId);
         });

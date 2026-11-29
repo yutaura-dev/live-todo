@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { GitHubItem } from "../../../sources/github/github-adapter.js";
-import { githubObserved } from "./github.js";
+import { Effect, Option } from "effect";
+import { GitHubClient, type GitHubItem, GitHubRequestError } from "../../../sources/github/github-adapter.js";
+import { githubObserved, viewerOf } from "./github.js";
 
 const item: GitHubItem = {
   externalId: "https://api.github.com/repos/acme/app/pulls/42",
@@ -52,4 +53,24 @@ describe("GitHub の通知を、Source を知らない事実の形にする", ()
   it("マージされた PR は、マージ済みと書く", () => {
     assert.deepStrictEqual(githubObserved({ ...item, state: "merged", requestedReviewers: [] }, "github://me@github.com", viewer).snapshot.fact.trusted.slice(1, 2), [{ key: "状態", value: "マージ済み" }]);
   });
+});
+
+const clientWith = (getViewer: GitHubClient["Service"]["getViewer"]) => GitHubClient.of({ getViewer, listMyTeams: Effect.succeed(["acme/web"]) } as unknown as GitHubClient["Service"]);
+
+describe("トークンの持ち主を確かめる", () => {
+  it.effect("通れば、持ち主と所属するチームを返す", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* viewerOf, Option.some({ login: "me", teams: ["acme/web"] }));
+    }).pipe(Effect.provideService(GitHubClient, clientWith(Effect.succeed({ login: "me" })))));
+
+  it.effect("401 なら、トークンが通らないとして none を返す", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* viewerOf, Option.none());
+    }).pipe(Effect.provideService(GitHubClient, clientWith(Effect.fail(new GitHubRequestError({ message: "x", status: 401 }))))));
+
+  it.effect("GitHub に届かなかったら、トークンのせいにせず失敗を返す", () =>
+    Effect.gen(function* () {
+      const result = yield* Effect.result(viewerOf);
+      assert.deepStrictEqual(result._tag === "Failure" ? result.failure._tag : result._tag, "GitHubRequestError");
+    }).pipe(Effect.provideService(GitHubClient, clientWith(Effect.fail(new GitHubRequestError({ message: "x" }))))));
 });

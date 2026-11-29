@@ -2,13 +2,15 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { DateTime, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
+import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import * as TaskSpec from "../../../../specs/task.spec.ts";
 import { arrivalImpactQuestion, priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
 import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
-import { capture, update } from "../../../domain/source-item/source-item.js";
+import { AiUnreachableError } from "../../../llm/shared/errors.js";
+import { capture, remove, restore, update } from "../../../domain/source-item/source-item.js";
 import { route, startRouting } from "../../../domain/routing/routing.js";
 import { complete, create } from "../../../domain/task/task.js";
 import { StoreDatabase } from "../../../store/database.js";
@@ -24,11 +26,11 @@ import { Receiver } from "./receiver.js";
 import { routings } from "./router.js";
 
 type Impact = { stateChanges: ReturnType<typeof probability> | ReturnType<typeof unanswered>; needsRewrite: ReturnType<typeof probability> | ReturnType<typeof unanswered> };
-type Scripts = { impact?: () => Impact; rewrite?: () => ReturnType<typeof answered> | ReturnType<typeof unanswered> };
+type Scripts = { impact?: (input: unknown) => Impact | Effect.Effect<Impact, AiUnreachableError>; rewrite?: () => ReturnType<typeof answered> | ReturnType<typeof unanswered> };
 const layerWith = (scripts: Scripts) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const d = decisionsTest({
-    ...(scripts.impact ? { [arrivalImpactQuestion.purpose]: () => scripts.impact!() } : {}),
+    ...(scripts.impact ? { [arrivalImpactQuestion.purpose]: (input) => scripts.impact!(input) } : {}),
     [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
   });
   const g = generationTest(scripts.rewrite ? { [rewriteTaskWriting.purpose]: () => scripts.rewrite!() } : {});
@@ -47,6 +49,15 @@ const seed = (taskOpen = true) =>
     const task = yield* create({ id: "t1", title: "PR #42 をレビューする", actor: { kind: "agent" }, origin: "事実から自動で作った", sourceItemIds: ["s1"] });
     yield* (yield* TaskStore).save(taskOpen ? task : yield* complete(task, { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
     yield* routings.save({ ...(yield* route(yield* startRouting("s1", { kind: "sync" }), { kind: "agent" }, "既存の Task の事実にする", "j")), id: "s1" });
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T01:00:00Z").epochMilliseconds);
+    return yield* update(item, { kind: "sync" }, snapshot("マージ済み"));
+  });
+const seedWithoutTask = (outcome: "提案にする" | "対象外") =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    const item = yield* capture({ id: "s1", uri: "github://me@github.com/acme/app/pull/42", url: null, stream: "通知", snapshot: snapshot("開いている") }, { kind: "sync" });
+    yield* (yield* SourceItemStore).save(item, { accountId: "a", externalId: "pr42" });
+    yield* routings.save({ ...(yield* route(yield* startRouting("s1", { kind: "sync" }), { kind: "agent" }, outcome, "j")), id: "s1" });
     yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T01:00:00Z").epochMilliseconds);
     return yield* update(item, { kind: "sync" }, snapshot("マージ済み"));
   });
@@ -114,3 +125,79 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
       ),
     ));
 });
+
+describe(specOf(RoutingSpec.factChanged) + "（持ち主の Task・提案に変化を伝え、要るときだけ振り分け直す）", () => {
+  it.effect("提案だけを持つ事実が変わっても、振り分け直さない（同じ事実から提案を重ねて作らない）", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Receiver).receive(yield* seedWithoutTask("提案にする"));
+      assert.isFalse(result.reroute);
+      assert.deepStrictEqual(Option.map(yield* routings.find("s1"), (r) => r.status), Option.some("振り分けた"));
+    }).pipe(Effect.provide(layerWith({}))));
+
+  it.effect("対象外にした事実が変わったら、振り分けをやり直す", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Receiver).receive(yield* seedWithoutTask("対象外"));
+      assert.isTrue(result.reroute);
+      assert.deepStrictEqual(Option.map(yield* routings.find("s1"), (r) => r.status), Option.some("未振り分け"));
+    }).pipe(Effect.provide(layerWith({}))));
+});
+
+describe(specOf(TaskSpec.receive) + "（受け取れなかった変化・また現れた事実）", () => {
+  it.effect("AI に届かず受け取れなかった変化は、あとで受け取り直す", () =>
+    Effect.gen(function* () {
+      yield* (yield* Receiver).receive(yield* seed());
+      assert.strictEqual((yield* task).brief, null);
+      yield* (yield* Receiver).receivePending();
+      assert.strictEqual((yield* task).brief, "PR が merge された。確かめて閉じる");
+    }).pipe(
+      Effect.provide(
+        (() => {
+          let calls = 0;
+          return layerWith({
+            impact: () => {
+              calls += 1;
+              return calls === 1 ? Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: "x", reason: "Network" })) : { stateChanges: probability(0.05), needsRewrite: probability(0.9) };
+            },
+            rewrite: () => answered({ title: null, brief: "PR が merge された。確かめて閉じる", plan: null }),
+          });
+        })(),
+      ),
+    ));
+
+  it.effect("受け取り直したあとは、もう一度は受け取らない", () =>
+    Effect.gen(function* () {
+      yield* (yield* Receiver).receive(yield* seed());
+      const once = (yield* task).history.length;
+      yield* (yield* Receiver).receivePending();
+      assert.strictEqual((yield* task).history.length, once);
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
+          rewrite: () => answered({ title: null, brief: "merge された", plan: null }),
+        }),
+      ),
+    ));
+
+  it.effect("また現れた事実は、Source にまたあることとして持ち主の Task が受け取る", () =>
+    Effect.gen(function* () {
+      const changed = yield* seed();
+      const removed = yield* remove(changed, { kind: "sync" }, "範囲の外になった");
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T02:00:00Z").epochMilliseconds);
+      const restored = yield* restore(removed, { kind: "sync" }, snapshot("マージ済み"));
+      yield* (yield* Receiver).receive(restored);
+      assert.deepStrictEqual((seen as { changedLines: unknown } | undefined)?.changedLines, [{ before: "Source に: 見えなくなった", after: "Source に: ある" }]);
+      assert.strictEqual((yield* task).brief, "また開いた");
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          impact: (input) => {
+            seen = input;
+            return { stateChanges: probability(0.05), needsRewrite: probability(0.9) };
+          },
+          rewrite: () => answered({ title: null, brief: "また開いた", plan: null }),
+        }),
+      ),
+    ));
+});
+let seen: unknown;

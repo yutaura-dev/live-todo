@@ -88,11 +88,20 @@ describe("Ingestor（Adapter が返した変化を、事実に反映する）", 
       yield* ingest([{ kind: "upserted", item: observed("開いている") }]);
       const ingestor = yield* Ingestor;
       yield* ingestor.watched("github-work", watchedRows([{ key: "conflict", value: "なし" }]));
-      const left = yield* ingestor.leave("github-work", observed("").uri, "関わっている");
+      const left = yield* ingestor.leave(observed("").uri, "関わっている");
       assert.deepStrictEqual(left.map((r) => [r.event, r.item.streams]), [["unchanged", ["通知"]]]);
       const only = yield* ingestor.watched("github-work", { ...watchedRows([{ key: "conflict", value: "なし" }]), uri: "github://me@github.com/acme/app/pull/7", externalId: "github://me@github.com/acme/app/pull/7" });
-      const gone = yield* ingestor.leave("github-work", only.item.uri, "関わっている");
+      const gone = yield* ingestor.leave(only.item.uri, "関わっている");
       assert.deepStrictEqual(gone.map((r) => [r.event, r.item.presence, r.item.history.at(-1)?.removal]), [["removed", "消えた", "範囲の外になった"]]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("見張りだけに見えていた事実を範囲の外として消したら、見えている種類も残さない", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const ingestor = yield* Ingestor;
+      yield* ingestor.watched("github-work", watchedRows([{ key: "conflict", value: "なし" }]));
+      const gone = yield* ingestor.leave(watchedRows([]).uri, "関わっている");
+      assert.deepStrictEqual(gone.map((r) => [r.event, r.item.presence, r.item.streams]), [["removed", "消えた", []]]);
     }).pipe(Effect.provide(layer)));
 
   it.effect("知らない事実が消えたと届いても、何もしない", () =>
