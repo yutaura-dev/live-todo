@@ -29,10 +29,10 @@ const parentOf = (path: string) => path.replace(/\/[^/]+\/?$/, "");
 export const fixPaths = (workspace: string) => ({ isolationDir: `${parentOf(workspace)}/no-credentials`, cacheDir: `${parentOf(workspace)}/package-cache` });
 
 /** 直す作業の引数。--restricted で作業場所の中の設定（.claude の hooks・.mcp.json）を読ませず、Bash は sandbox に閉じ込める */
-export const fixArgs = (
-  session: { sessionId: string; resume: boolean },
-  where: { workspace: string; workRoot: string; home: string | undefined; denyRead?: ReadonlyArray<string> | undefined },
-): string[] => {
+type Where = { workspace: string; workRoot: string; home: string | undefined; denyRead?: ReadonlyArray<string> | undefined };
+
+/** 作業場所で動かすときの設定。作業場所は AI（と PR の中身）が書き換えられるので、そこに置かれた hooks も動かさない */
+const fixSettings = (where: Where) => {
   const { cacheDir } = fixPaths(where.workspace);
   const sandbox = {
     enabled: true,
@@ -48,6 +48,10 @@ export const fixArgs = (
     },
     network: { allowedDomains: PACKAGE_REGISTRIES, strictAllowlist: true },
   };
+  return JSON.stringify({ sandbox, disableAllHooks: true });
+};
+
+export const fixArgs = (session: { sessionId: string; resume: boolean }, where: Where): string[] => {
   return [
     "-p",
     "--output-format",
@@ -63,7 +67,7 @@ export const fixArgs = (
     "--tools",
     FIX_TOOLS,
     "--settings",
-    JSON.stringify({ sandbox }),
+    fixSettings(where),
     "--disallowedTools",
     ...FIX_DISALLOWED,
   ];
@@ -222,8 +226,9 @@ export const ClaudeCodeRunner = {
       const workspace = input.workspace;
       if (workspace === null) return Effect.succeed(unanswered("Missing"));
       return Effect.callback<Answer<"やめる" | "続ける">>((resume) => {
-        // 判断だけを聞くので、道具は 1 つも渡さない
-        const args = ["-p", "--output-format", "stream-json", "--verbose", "--resume", input.sessionId, "--restricted", "--strict-mcp-config", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--tools", ""];
+        // 判断だけを聞くので道具は渡さないが、AI が書き換えた作業場所で再開するので、直す作業と同じ sandbox に閉じ込める
+        const settings = fixSettings({ workspace, workRoot: deps.workRoot, home: deps.env["HOME"], denyRead: deps.denyRead });
+        const args = ["-p", "--output-format", "stream-json", "--verbose", "--resume", input.sessionId, "--restricted", "--strict-mcp-config", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--tools", "", "--settings", settings];
         const child = deps.spawn("claude", args, { cwd: workspace, env: fixEnv(deps.env, workspace) });
         let buffer = "";
         let answer: Answer<"やめる" | "続ける"> = unanswered("Missing");
