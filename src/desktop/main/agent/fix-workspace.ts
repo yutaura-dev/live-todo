@@ -10,7 +10,8 @@ export type CommittedFix = { readonly commitSha: string; readonly diff: string; 
 
 /** push する候補にしない理由（なければ null）。バイナリと .gitattributes の変更は、中身を確かめられない・確かめをすり抜けられるので断る */
 export const refusalOf = (changed: ReadonlyArray<{ path: string; binary: boolean }>): string | null => {
-  if (changed.some((file) => file.path === ".gitattributes" || file.path.endsWith("/.gitattributes"))) return ".gitattributes を変えたので、push する候補にしない";
+  // macOS のファイルの名前は大文字と小文字を区別しないので、最後の名前を小文字にして比べる
+  if (changed.some((file) => (file.path.split("/").at(-1) ?? "").toLowerCase() === ".gitattributes")) return ".gitattributes を変えたので、push する候補にしない";
   const binary = changed.filter((file) => file.binary).map((file) => file.path);
   return binary.length > 0 ? `バイナリのファイル（${binary.join(", ")}）を変えたので、push する候補にしない` : null;
 };
@@ -24,6 +25,8 @@ export class FixWorkspace extends Context.Service<
   {
     prepare(taskId: string, pullUrl: string): Effect.Effect<PreparedFix, FixWorkspaceError>;
     commit(prepared: PreparedFix, message: string): Effect.Effect<CommittedFix, FixWorkspaceError>;
+    /** 承認されたあとだけ呼ぶ。PR のブランチが直し始めたときの head のままなら、承認した commit を名指しで push する（force はしない） */
+    push(fix: PreparedFix & { readonly commitSha: string }, token: string): Effect.Effect<void, FixWorkspaceError>;
   }
 >()("live-todo/desktop/FixWorkspace") {
   /**
@@ -57,6 +60,7 @@ export class FixWorkspace extends Context.Service<
                   return Effect.succeed({ commitSha: c.commitSha, diff: c.diff, files: c.changed.map((file) => file.path) });
                 }),
               ),
+          push: (fix, token) => conflict.push(fix.cwd, fix.repository, fix.headRef, fix.headSha, fix.commitSha, token).pipe(Effect.mapError(failed)),
         });
       }),
     ).pipe(Layer.provide(ConflictWorkspace.layer(root)), Layer.provide(NodeServices.layer));
@@ -67,6 +71,7 @@ export class FixWorkspace extends Context.Service<
     FixWorkspace.of({
       prepare: () => Effect.fail(new FixWorkspaceError({ message: "作業場所を用意できない" })),
       commit: () => Effect.fail(new FixWorkspaceError({ message: "作業場所を用意できない" })),
+      push: () => Effect.fail(new FixWorkspaceError({ message: "作業場所を用意できない" })),
     }),
   );
 }

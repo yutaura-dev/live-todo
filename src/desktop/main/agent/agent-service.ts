@@ -14,8 +14,9 @@ import {
 } from "../../../domain/agent/agent-run.js";
 import { AgentThread, lose, openThread, renew } from "../../../domain/agent/agent-thread.js";
 import { allowed, limitOf } from "../../../domain/autonomy/autonomy-policy.js";
-import { agentRunOf, autoStartAgent, itemsOf, requestAgent, succeedByAgent, turnOf } from "../../../domain/plan/plan.js";
-import { noteWork, receive, type Task } from "../../../domain/task/task.js";
+import { type ActionItem, agentRunOf, appendItem, autoStartAgent, fromDrafts, itemsOf, requestAgent, succeedByAgent, turnOf } from "../../../domain/plan/plan.js";
+import { noteProgress, noteWork, receive, revisePlan, type Task } from "../../../domain/task/task.js";
+import { PUSH_OPERATION } from "../writes/push-fix.js";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
 import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
 import type { AgentOutcome } from "../../../llm/shared/materials.js";
@@ -253,6 +254,7 @@ export class AgentService extends Context.Service<
                 const outcome: AgentOutcome = { type: "差分", summary: textOf(event.outcome), workspace: prepared!.cwd, files: committed.success.files };
                 const done = yield* Effect.orDie(succeedRun({ ...run, fix: { ...prepared!, ...committed.success, files: [...committed.success.files] } }, agent, textOf(outcome)));
                 yield* agentRuns.save(done);
+                yield* addPushItem(done);
                 yield* deliver(done, outcome);
                 return;
               }
@@ -269,6 +271,25 @@ export class AgentService extends Context.Service<
               yield* note(run.taskId, "やめた", stopped);
             }
           }
+        });
+
+      /** 直した内容を push する書き込みの Action Item を計画に足す。push は、ユーザーが頼んで承認したときだけ（Write） */
+      const addPushItem = (run: AgentRun) =>
+        Effect.gen(function* () {
+          const task = yield* tasks.find(run.taskId);
+          if (Option.isNone(task) || run.subjectUri == null) return;
+          const item: ActionItem = {
+            id: yield* ids.next,
+            status: "まだ",
+            definition: { title: "直した内容を PR に push する", effort: "easy", due: null, completes: false, how: { type: "write", subjectUri: run.subjectUri, operation: PUSH_OPERATION.name, paramsJson: JSON.stringify({ runId: run.id }), trigger: "on_request" } },
+            addedFrom: null,
+            chosen: null,
+          };
+          const current = task.value.plan;
+          const next = current === null
+            ? yield* revisePlan(task.value, agent, appendItem(fromDrafts({ type: "serial", items: [] }, () => "").plan, item)).pipe(Effect.option)
+            : yield* noteProgress(task.value, app, appendItem(current, item), item.id).pipe(Effect.option);
+          if (Option.isSome(next)) yield* tasks.save(next.value);
         });
 
       /** うまくいかなかった理由を途中経過に残して止める（なぜ止まったかを画面で分かるように） */

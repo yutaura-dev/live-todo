@@ -274,6 +274,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
         yield* service.setLimit("github.merge", "外への書き込み（下書き）");
         assert.deepStrictEqual((yield* service.autonomy()).map((row) => [row.operation, row.limit]), [
           ["github.merge", "外への書き込み（下書き）"],
+          ["github.push", null],
           ["claude-code.read", null],
           ["claude-code.fix", null],
         ]);

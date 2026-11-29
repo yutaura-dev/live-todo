@@ -1,3 +1,4 @@
+import { FixWorkspace } from "../agent/fix-workspace.js";
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect, Layer } from "effect";
@@ -22,7 +23,7 @@ const layer = Layer.suspend(() =>
     ids: sequentialIds("t"),
     connector: AiConnector.unavailable,
     gateway: SourceGateway.live({}),
-    writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores)),
+    writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)),
     agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer,
   }),
 );

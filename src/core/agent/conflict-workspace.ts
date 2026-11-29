@@ -143,7 +143,8 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
             if (staged.trim() === "") return yield* new ConflictWorkspaceError({ message: "AI が何も変更しなかった" });
             yield* text(commands.commit[0], commands.commit[1], "commit できない", baseEnv);
             const commitSha = (yield* git(cwd, ["rev-parse", "HEAD"], "commit を読めない")).trim();
-            const diff = yield* git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "HEAD^1", "HEAD"], "差分を読めない");
+            // --text: リポジトリの .gitattributes がテキストを -diff にしていても、承認する人に中身を隠させない
+            const diff = yield* git(cwd, ["diff", "--text", "--no-ext-diff", "--no-textconv", "HEAD^1", "HEAD"], "差分を読めない");
             // 見せる差分は切り詰めるので、変えたファイルは切り詰めずに一覧で返す。バイナリかは git の属性（AI が書き換えられる）に頼らず、
             // commit した blob の中身をそのまま見て、NUL バイトがあるかで決める
             const names = (yield* git(cwd, ["diff", "--name-only", "-z", "HEAD^1", "HEAD"], "変えたファイルを読めない")).split("\0").filter((name) => name !== "");

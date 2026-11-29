@@ -18,6 +18,7 @@ import type { AutonomyView, Reply, WriteView } from "../../shared/api.js";
 import { Planner } from "../plan/planner.js";
 import { TaskIds } from "../task-service.js";
 import { WRITE_OPERATIONS, WriteProvider } from "./write-provider.js";
+import { PUSH_OPERATION } from "./push-fix.js";
 import { allowed, AutonomyPolicy, clearOperationLimit, type Level, limitOf, setOperationLimit } from "../../../domain/autonomy/autonomy-policy.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { AGENT_OPERATIONS } from "../agent/agent-operations.js";
@@ -26,7 +27,7 @@ export const writes = documentsOf("write", Write);
 // PC に 1 つなので、決まった ID で 1 件だけ持つ
 const policies = documentsOf("autonomy-policy", Schema.Struct({ id: Schema.String, policy: AutonomyPolicy }));
 export const currentPolicy = Effect.map(policies.find("current"), (found): AutonomyPolicy => (Option.isSome(found) ? found.value.policy : { limits: [] }));
-const OPERATIONS = [...WRITE_OPERATIONS, ...AGENT_OPERATIONS];
+const OPERATIONS = [...WRITE_OPERATIONS, PUSH_OPERATION, ...AGENT_OPERATIONS];
 
 export type ShownEffect = { readonly id: string; readonly checked: boolean; readonly target: string; readonly operation: string };
 /** チェックリストに出すもの（まだ頼んでいない・書き込めなかったもの） */
