@@ -4,14 +4,15 @@ import { DateTime, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import * as TaskSpec from "../../../../specs/task.spec.ts";
-import { arrivalImpactQuestion, priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
-import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
+import { arrivalImpactQuestion, itemEffortQuestion, priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
+import { classified, decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { capture, remove, restore, update } from "../../../domain/source-item/source-item.js";
 import { route, startRouting } from "../../../domain/routing/routing.js";
+import { itemsOf } from "../../../domain/plan/plan.js";
 import { complete, create, dismiss, type Task } from "../../../domain/task/task.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
@@ -32,6 +33,7 @@ const layerWith = (scripts: Scripts) => {
   const d = decisionsTest({
     ...(scripts.impact ? { [arrivalImpactQuestion.purpose]: (input) => scripts.impact!(input) } : {}),
     [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
+    [itemEffortQuestion.purpose]: () => ({ effort: classified({ easy: 0.05, normal: 0.85, hard: 0.05, tedious: 0.05 }) }),
   });
   const g = generationTest(scripts.rewrite ? { [rewriteTaskWriting.purpose]: () => scripts.rewrite!() } : {});
   const ai = AiServices.fromContext.pipe(Layer.provide(Layer.merge(d.layer, g.layer)));
@@ -249,4 +251,48 @@ describe(specOf(RoutingSpec.factChanged) + "（持ち主の Task は、ボード
       assert.isTrue(result.reroute);
       assert.deepStrictEqual(Option.map(yield* routings.find("s1"), (r) => r.status), Option.some("未振り分け"));
     }).pipe(Effect.provide(layerWith({}))));
+});
+
+describe(specOf(TaskSpec.receive) + "（列・終わり方が変わる・計画が変わる）", () => {
+  it.effect("列・終わり方が変わると判定しても、どの列へ変えるかが決まらないので、列は変えずに今の状況に「確かめる」を書く（fail closed）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Receiver).receive(yield* seed());
+      const after = yield* task;
+      assert.deepStrictEqual({ status: after.status, brief: after.brief }, { status: "やること", brief: "事実の変化で、この Task をやる必要が変わったかもしれない。確かめる" });
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          impact: () => ({ stateChanges: probability(0.95), needsRewrite: probability(0.9) }),
+          rewrite: () => answered({ title: null, brief: "merge された", plan: null }),
+        }),
+      ),
+    ));
+
+  it.effect("書き直しで計画も変わるなら、Generation が書いた計画に立て直す（手間は Decisions に聞く）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Receiver).receive(yield* seed());
+      const after = yield* task;
+      assert.deepStrictEqual(
+        { brief: after.brief, items: after.plan === null ? null : itemsOf(after.plan).map((entry) => [entry.definition.title, entry.definition.effort, entry.definition.completes]) },
+        { brief: "差分が増えた。見直してからレビューする", items: [["増えた差分を読む", "normal", false], ["レビューを返す", "normal", true]] },
+      );
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
+          rewrite: () =>
+            answered({
+              title: null,
+              brief: "差分が増えた。見直してからレビューする",
+              plan: {
+                type: "serial",
+                items: [
+                  { type: "item", title: "増えた差分を読む", due: null, completes: false, how: { type: "human", place: null } },
+                  { type: "item", title: "レビューを返す", due: null, completes: true, how: { type: "human", place: null } },
+                ],
+              },
+            }),
+        }),
+      ),
+    ));
 });

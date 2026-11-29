@@ -9,12 +9,16 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { factMaterialOf, taskMaterialOf } from "../materials.js";
+import { Planner } from "../plan/planner.js";
 import { Prioritizer } from "../prioritizer.js";
+import type { PlanDraft } from "../../../llm/generation/writings/index.js";
 import { routings } from "./router.js";
 
 const agent = { kind: "agent" } as const;
 const sync = { kind: "sync" } as const;
 const UNSURE = "判定できなかった事実の変化がある。確かめる";
+// どの列へ変えるかを決める口が spec にまだない（task.spec の questions）。決まるまでは列を変えず、ユーザーに確かめてもらう
+const STATE_UNSURE = "事実の変化で、この Task をやる必要が変わったかもしれない。確かめる";
 
 export type ReceiveResult = { changedTaskIds: ReadonlyArray<string>; reroute: boolean };
 
@@ -45,6 +49,7 @@ export class Receiver extends Context.Service<
       const prioritizer = yield* Prioritizer;
       const docs = yield* DocumentStore;
       const items = yield* SourceItemStore;
+      const planner = yield* Planner;
 
       const translate = (task: Task, item: SourceItem, cause: string) =>
         Effect.gen(function* () {
@@ -63,11 +68,14 @@ export class Receiver extends Context.Service<
           const material = taskMaterialOf(task, yield* items.findMany(task.sourceItemIds));
           const asked = yield* decisions.value.ask(arrivalImpactQuestion, { task: material, arrival: "事実が変わった", fact, changedLines: lines });
           const impact = interpretArrivalImpact(asked.answers);
-          if (impact === "関係ない") return task;
-          if (impact === "迷った") return yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause));
+          const only = (next: Task) => ({ task: next, plan: null as PlanDraft | null });
+          if (impact === "関係ない") return only(task);
+          if (impact === "迷った") return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause)));
+          if (impact === "列・終わり方が変わる") return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: STATE_UNSURE }, cause)));
           const written = yield* generation.value.write(rewriteTaskWriting, { task: material, arrival: { kind: "事実が変わった", fact, changedLines: lines, agentOutcome: null } });
-          if (written.answer._tag === "Unanswered") return yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause));
-          return yield* Effect.orDie(receive(task, agent, "事実", { title: written.answer.value.title, brief: written.answer.value.brief }, cause));
+          if (written.answer._tag === "Unanswered") return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause)));
+          const received = yield* Effect.orDie(receive(task, agent, "事実", { title: written.answer.value.title, brief: written.answer.value.brief }, cause));
+          return { task: received, plan: written.answer.value.plan };
         });
 
       const deliverTo = (item: SourceItem) =>
@@ -94,8 +102,9 @@ export class Receiver extends Context.Service<
             // AI に届かなかったら、今回は受け取らずに残しておく（事実が変わらないと次の同期で届かないので、receivePending で受け取り直す）
             const after = yield* translate(task, item, cause).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(null)));
             if (after === null) missed = true;
-            if (after === null || after === task) continue;
-            yield* tasks.save(yield* prioritizer.refresh(after));
+            if (after === null || after.task === task) continue;
+            yield* tasks.save(yield* prioritizer.refresh(after.task));
+            if (after.plan !== null) yield* planner.adopt(task.id, after.plan);
             changed.push(task.id);
           }
           return { changedTaskIds: changed, reroute: false, missed };
