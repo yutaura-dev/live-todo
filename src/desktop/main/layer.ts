@@ -59,6 +59,8 @@ export const desktopLayer = (options: {
   return Layer.mergeAll(
     // テストが保存した中身を確かめられるように、保存の層も出す（同じ DB を指すものが 1 つだけになるように）
     stores,
+    // 取り込みの回が AI 設定が使えるかを見るので、つないだ AI も出す
+    ai,
     TaskService.layer.pipe(Layer.provide(base)),
     settings,
     ProposalService.layer.pipe(Layer.provide(base)),

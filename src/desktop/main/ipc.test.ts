@@ -8,6 +8,8 @@ import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurri
 import { WatchService } from "./watch/watch-service.js";
 import { WriteService } from "./writes/write-service.js";
 import { AiConnector } from "./ai/connector.js";
+import { AiServices } from "./ai/ai-services.js";
+import { SyncRunner } from "./sources/sync-runner.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { WriteProvider } from "./writes/write-provider.js";
 import { agentTest } from "../../llm/agent/test-double.js";
@@ -17,6 +19,12 @@ import { Calendar } from "./prioritizer.js";
 import { sequentialIds, TaskService } from "./task-service.js";
 
 const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
+
+// 取り込みの回は AI 設定が使えるときだけ動くので、回の中身を確かめるテストでは使えるにする
+const aiActive = Effect.gen(function* () {
+  const ai = yield* AiServices;
+  return AiServices.of({ ...ai, active: Effect.succeed(true) });
+});
 
 describe("IPC（renderer から届いたものを、形を確かめてから TaskService に渡す）", () => {
   it.effect("形の正しい操作は、そのまま当てる", () =>
@@ -64,6 +72,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const agents = yield* AgentService;
       let started = 0;
       const outcomes = yield* syncOnce.pipe(
+        Effect.provideService(AiServices, yield* aiActive),
         Effect.provideService(WatchService, WatchService.of({ runOnce: () => Effect.fail(new StoreCorrupted({ taskId: "watch-target", message: "読めない" })) })),
         Effect.provideService(AgentService, AgentService.of({ ...agents, autoStart: () => Effect.sync(() => { started += 1; return []; }) })),
       );
@@ -75,10 +84,26 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const agents = yield* AgentService;
       const settled: string[] = [];
       yield* syncOnce.pipe(
+        Effect.provideService(AiServices, yield* aiActive),
         Effect.provideService(WatchService, WatchService.of({ runOnce: () => Effect.succeed(["t1"]) })),
         Effect.provideService(AgentService, AgentService.of({ ...agents, settleFinished: (taskId) => Effect.sync(() => void settled.push(taskId)) })),
       );
       assert.deepStrictEqual(settled, ["t1"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("AI 設定が使えないあいだは、取り込み・見張り・自動の書き込み・Claude Code を動かさない（直すまでアプリ全体を使えない。ai-settings.spec）", () =>
+    Effect.gen(function* () {
+      const runner = yield* SyncRunner;
+      const writes = yield* WriteService;
+      const agents = yield* AgentService;
+      const ran: string[] = [];
+      const outcomes = yield* syncOnce.pipe(
+        Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, runOnce: () => Effect.sync(() => (ran.push("取り込み"), [])), retryPending: () => Effect.sync(() => (ran.push("やり直し"), [])) })),
+        Effect.provideService(WatchService, WatchService.of({ runOnce: () => Effect.sync(() => (ran.push("見張り"), [])) })),
+        Effect.provideService(WriteService, WriteService.of({ ...writes, autoRun: () => Effect.sync(() => (ran.push("書き込み"), [])) })),
+        Effect.provideService(AgentService, AgentService.of({ ...agents, autoStart: () => Effect.sync(() => (ran.push("Claude Code"), [])) })),
+      );
+      assert.deepStrictEqual([outcomes, ran], [[], []]);
     }).pipe(Effect.provide(layer)));
 
   it.effect("書き込みを承認して計画が進んだ Task は、やり遂げていた Claude Code の作業で番が来た Action Item を果たしに行く", () =>

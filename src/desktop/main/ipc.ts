@@ -9,6 +9,7 @@ import { AiSettingsService } from "./ai/ai-settings-service.js";
 import { TaskService } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { WatchService } from "./watch/watch-service.js";
+import { AiServices } from "./ai/ai-services.js";
 
 const decodeCommand = Schema.decodeUnknownEffect(Command);
 const decodeQuery = Schema.decodeUnknownEffect(Query);
@@ -80,6 +81,8 @@ const inboxView = Effect.gen(function* () {
 
 /** 取り込みを 1 回回し、変わった Task を画面に知らせる（起動したとき・決まった間隔で・ユーザーが頼んだとき） */
 export const syncOnce = Effect.gen(function* () {
+  // AI 設定が使えないあいだは、取り込み・見張り・書き込み・Claude Code をまとめて止める（直すまでアプリ全体を使えない。ai-settings.spec）
+  if (!(yield* (yield* AiServices).active)) return [];
   const runner = yield* SyncRunner;
   const tasks = yield* TaskService;
   const writes = yield* WriteService;
