@@ -260,7 +260,8 @@ function Band(props: BandProps) {
         {group.tasks.length === 0 ? (
           <p className="ui-band-empty">{group.level}に手を付けるものはありません</p>
         ) : (
-          <ul className={density === "full" ? "ui-cards" : "ui-rows"}>{items}</ul>
+          // 自分が決める段（期日の確認待ち・ラベル未定）は、1 件ずつ選択肢を持つカードなので、行ではなくカードの間隔で並べる
+          <ul className={density === "full" || ruler.tone === "decide" || ruler.tone === "late" ? "ui-cards" : "ui-rows"}>{items}</ul>
         )}
       </div>
     </section>
