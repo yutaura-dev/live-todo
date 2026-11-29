@@ -4,7 +4,8 @@ import { DateTime, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import * as Spec from "../../../specs/task.spec.ts";
 import { fromDrafts } from "../plan/plan.js";
-import { approveRecurring, dismissRecurring, proposeRecurring } from "./task.js";
+import { absorbMerged, approveRecurring, dismissRecurring, mergeInto, proposeRecurring, splitOut } from "./task.js";
+import { itemsOf } from "../plan/plan.js";
 import { attachFact, complete, confirmCompletion, create, finishCompletion, noteProgress, noteWork, receive, revisePlan, defineCompletionByHand, detachFact, dismiss, markOf, notePriority, reopen, setDue, type Task, view } from "./task.js";
 
 const at = (iso: string) => TestClock.setTime(DateTime.makeUnsafe(iso).epochMilliseconds);
@@ -501,4 +502,74 @@ describe(specOf(Spec.proposeRecurring), () => {
         assert.strictEqual(yield* denied(dismissRecurring(yield* byHand(), user)), "下書きがあるときだけ");
       }));
   });
+});
+
+const planned = Effect.gen(function* () {
+  const task = yield* byHand();
+  let n = 0;
+  const human = (title: string) => ({ title, effort: "easy" as const, due: null, completes: true, how: { type: "human" as const } });
+  const { plan } = fromDrafts({ type: "serial", items: [human("請求書を作る"), human("来月の予算を立てる")] }, () => `a${++n}`);
+  return yield* revisePlan({ ...task, sourceItemIds: ["s1"] }, ai, plan);
+});
+
+describe(specOf(Spec.splitOut), () => {
+  it.effect(specOf(Spec.splitOut, "ユーザーだけ"), () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* denied(splitOut(yield* planned, ai, ["a2"])), "ユーザーだけ");
+    }));
+
+  it.effect(specOf(Spec.splitOut, "やること のときだけ"), () =>
+    Effect.gen(function* () {
+      const done = yield* complete(yield* planned, user, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" });
+      assert.strictEqual(yield* denied(splitOut(done, user, ["a2"])), "やること のときだけ");
+    }));
+
+  it.effect("切り出した項目を計画から外して返し、出来事に残す", () =>
+    Effect.gen(function* () {
+      const { task, items } = yield* splitOut(yield* planned, user, ["a2"]);
+      assert.deepStrictEqual([itemsOf(task.plan!).map((i) => i.id), items.map((i) => i.definition.title)], [["a1"], ["来月の予算を立てる"]]);
+      assert.deepStrictEqual(task.history.at(-1)?.changes[0], { field: "計画", before: null, after: "項目を切り出した", target: "a2" });
+    }));
+
+  it.effect("まだの Action Item だけを切り出せる（済んだものは、この Task でやったことなので残す）", () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* denied(splitOut(yield* planned, user, ["nope"])), "まだの Action Item だけ切り出せる");
+    }));
+});
+
+describe(specOf(Spec.mergeInto), () => {
+  it.effect(specOf(Spec.mergeInto, "ユーザーだけ"), () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* denied(mergeInto(yield* planned, ai, "作業していない", "t2")), "ユーザーだけ");
+    }));
+
+  it.effect(specOf(Spec.mergeInto, "やること のときだけ"), () =>
+    Effect.gen(function* () {
+      const done = yield* complete(yield* planned, user, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" });
+      assert.strictEqual(yield* denied(mergeInto(done, user, "作業していない", "t2")), "やること のときだけ");
+    }));
+
+  it.effect(specOf(Spec.mergeInto, "AI が作業中でないときだけ"), () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* denied(mergeInto(yield* planned, user, "作業中", "t2")), "AI が作業中でないときだけ");
+    }));
+
+  it.effect("まとめたら、まとめ先を残して終える（やり終えた・やらないことにしたとは別）", () =>
+    Effect.gen(function* () {
+      const merged = yield* mergeInto(yield* planned, user, "作業していない", "t2");
+      assert.deepStrictEqual([merged.status, merged.closure], ["終わった", { outcome: "merged", into: "t2" }]);
+    }));
+
+  it.effect("自分自身にはまとめられない", () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* denied(mergeInto(yield* planned, user, "作業していない", "t1")), "ほかの Task にだけまとめられる");
+    }));
+
+  it.effect("まとめ先は、事実とまだの Action Item を受け取り、出来事に残す", () =>
+    Effect.gen(function* () {
+      const from = yield* planned;
+      const into = yield* create({ id: "t2", title: "経理をまとめる", actor: user, origin: "手で足した" });
+      const received = yield* absorbMerged(into, user, from);
+      assert.deepStrictEqual([received.sourceItemIds, itemsOf(received.plan!).map((i) => i.definition.title), received.history.at(-1)?.changes[0]?.after], [["s1"], ["請求書を作る", "来月の予算を立てる"], "「請求書を送る」をまとめた"]);
+    }));
 });

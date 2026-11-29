@@ -10,6 +10,8 @@ import {
   isSafeRef,
   trustedGitArgs,
   unexpectedChanges,
+  changedEntriesOf,
+  workspaceDirOf,
 } from "./conflict-resolution.js";
 import { truncateDiff } from "./pull-request-context.js";
 
@@ -40,15 +42,15 @@ const PullInfo = Schema.Struct({
 
 /** コンフリクトを直す作業場所。clone・merge・commit・push はアプリが行い、AI にはファイルの編集だけをさせる */
 export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
-  /** purpose が fix なら、PR のブランチを取り出すだけ（ベースは merge しない） */
-  prepare(taskId: number, pullUrl: string, options?: { purpose?: "conflict" | "fix" }): Effect.Effect<PreparedMerge, ConflictWorkspaceError>;
+  /** purpose が fix なら、PR のブランチを取り出すだけ（ベースは merge しない）。runId を渡すと、作業場所を作業ごとに分ける */
+  prepare(taskId: number | string, pullUrl: string, options?: { purpose?: "conflict" | "fix"; runId?: string }): Effect.Effect<PreparedMerge, ConflictWorkspaceError>;
   /** 印が残っていないこと・ほかのファイルを変えていないことを確かめて、手元で commit する。差分は PR のブランチから見た変化 */
   /** anyChanges なら、コンフリクトの確かめをせず、作業ツリーの変更をすべて commit する（AI に修正させたとき） */
   commit(
     cwd: string,
     conflicted: ReadonlyArray<string>,
     options?: { anyChanges?: boolean; message?: string; repository?: string; headRef?: string; headSha?: string },
-  ): Effect.Effect<{ commitSha: string; diff: string }, ConflictWorkspaceError>;
+  ): Effect.Effect<{ commitSha: string; diff: string; changed?: ReadonlyArray<{ path: string; binary: boolean; verified: boolean }> }, ConflictWorkspaceError>;
   /** ユーザーが承認したあとだけ呼ぶ。PR のブランチが直し始めたときから動いていたら push しない（force はしない） */
   /** commitSha: 承認画面で見せた commit。その commit を名指しで push する */
   push(cwd: string, repository: string, headRef: string, expectedHeadSha: string, commitSha: string, token: string): Effect.Effect<void, ConflictWorkspaceError>;
@@ -75,7 +77,10 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
         const git = (cwd: string, args: ReadonlyArray<string>, message: string, env: Record<string, string> = baseEnv) =>
           Effect.flatMap(gitDirFor(cwd), (gitDir) => text("git", trustedGitArgs(gitDir, cwd, args), message, env));
 
-        const prepare = Effect.fn("ConflictWorkspace.prepare")(function* (taskId: number, pullUrl: string, options?: { purpose?: "conflict" | "fix" }) {
+        const prepare = Effect.fn("ConflictWorkspace.prepare")(function* (taskId: number | string, pullUrl: string, options?: { purpose?: "conflict" | "fix"; runId?: string }) {
+          // パスに使うので、文字列の ID は英数字とハイフンだけを受け付ける
+          if (typeof taskId === "string" && !/^[A-Za-z0-9-]+$/.test(taskId)) return yield* new ConflictWorkspaceError({ message: `Task の ID が不正: ${taskId}` });
+          if (options?.runId !== undefined && !/^[A-Za-z0-9-]+$/.test(options.runId)) return yield* new ConflictWorkspaceError({ message: `作業の ID が不正: ${options.runId}` });
           const purpose = options?.purpose ?? "conflict";
           const repository = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/\d+$/.exec(pullUrl)?.[1];
           if (repository === undefined) return yield* new ConflictWorkspaceError({ message: `GitHub の PR の URL ではない: ${pullUrl}` });
@@ -88,7 +93,7 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
             return yield* new ConflictWorkspaceError({ message: "ブランチ名に使えない文字がある" });
           }
 
-          const dir = `${root}/task-${taskId}/${purpose}`;
+          const dir = workspaceDirOf(root, taskId, purpose, options?.runId);
           const isolationDir = `${root}/task-${taskId}/no-credentials`;
           const cacheDir = `${root}/task-${taskId}/package-cache`;
           yield* fs.makeDirectory(isolationDir, { recursive: true }).pipe(Effect.mapError(fail("作業場所を作れない")));
@@ -141,8 +146,26 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
             if (staged.trim() === "") return yield* new ConflictWorkspaceError({ message: "AI が何も変更しなかった" });
             yield* text(commands.commit[0], commands.commit[1], "commit できない", baseEnv);
             const commitSha = (yield* git(cwd, ["rev-parse", "HEAD"], "commit を読めない")).trim();
-            const diff = yield* git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "HEAD^1", "HEAD"], "差分を読めない");
-            return { commitSha, diff: truncateDiff(diff) };
+            // --text: リポジトリの .gitattributes がテキストを -diff にしていても、承認する人に中身を隠させない
+            const diff = yield* git(cwd, ["diff", "--text", "--no-ext-diff", "--no-textconv", "HEAD^1", "HEAD"], "差分を読めない");
+            // 見せる差分は切り詰めるので、変えたファイルは切り詰めずに一覧で返す。バイナリかは git の属性（AI が書き換えられる）に頼らず、
+            // commit した blob の中身をそのまま見て、NUL バイトがあるかで決める
+            const entries = changedEntriesOf(yield* git(cwd, ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD^1", "HEAD"], "変えたファイルを読めない"));
+            const gitDir = yield* gitDirFor(cwd);
+            const changed: Array<{ path: string; binary: boolean; verified: boolean }> = [];
+            for (const { path, kind } of entries) {
+              // 消したファイルは HEAD に blob がないので、中身を持ち出す心配はない
+              if (kind === "deleted") {
+                changed.push({ path, binary: false, verified: true });
+                continue;
+              }
+              // 読めないものを空のテキストとみなすと、確かめずに通してしまう（fail open）ので、確かめられないものとして返す
+              const readable = kind === "blob" && (yield* exitCode("git", trustedGitArgs(gitDir, cwd, ["cat-file", "-e", `HEAD:${path}`]), "変えたファイルを読めない").pipe(Effect.orElseSucceed(() => 1))) === 0;
+              const content = readable ? yield* git(cwd, ["cat-file", "-p", `HEAD:${path}`], "変えたファイルを読めない").pipe(Effect.option) : undefined;
+              const verified = content !== undefined && content._tag === "Some";
+              changed.push({ path, binary: verified ? content.value.includes("\0") : false, verified });
+            }
+            return { commitSha, diff: truncateDiff(diff), changed };
           }
           for (const path of conflicted) {
             const content = yield* fs.readFileString(`${cwd}/${path}`).pipe(Effect.orElseSucceed(() => ""));

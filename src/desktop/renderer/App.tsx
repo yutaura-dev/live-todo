@@ -38,7 +38,9 @@ export function App({ api }: { api: LiveTodoApi }) {
   };
 
   const reload = useCallback(async () => {
-    const [board, current, rules] = await Promise.all([api.board(), api.inbox(), api.recurring(null)]);
+    const [board, current, rules, settings] = await Promise.all([api.board(), api.inbox(), api.recurring(null), api.aiSettings()]);
+    // AI 設定は main が変えることもある（認証が通らなくて使えないにした）ので、知らせを受けるたびに読み直す
+    if (settings.ok) setAi(settings.value);
     if (board.ok) setCards(board.value);
     else setProblem(board.reason);
     if (current.ok) setInbox(current.value);
@@ -131,7 +133,7 @@ export function App({ api }: { api: LiveTodoApi }) {
       counts={{ 提案: inbox.proposals.filter((p) => p.status === "提案中").length + inbox.undecided.length, 承認: inbox.writes.length }}
       sync={{ state: "ok", text: "まだ取り込みはありません" }}
       onNavigate={setView}
-      inspector={selected && <TaskPanel task={selected} problem={problem} onCommand={(command) => void run(command)} onRequestWrite={(itemId) => void requestWrite(itemId)}
+      inspector={selected && <TaskPanel task={selected} problem={problem} others={cards.filter((card) => card.status === "やること" && card.id !== selected.id)} onCommand={(command) => void run(command)} onRequestWrite={(itemId) => void requestWrite(itemId)}
             onEffect={(effectId, action) => void sendForTask({ _tag: "EffectAction", taskId: selected.id, effectId, action })}
             onConfirmCompletion={() =>
               void sendForTask({
@@ -142,18 +144,21 @@ export function App({ api }: { api: LiveTodoApi }) {
             }
             onAgent={(command) =>
               void sendForTask(
-                command._tag === "AskAgent" || command._tag === "RequestAgent" ? { ...command, taskId: selected.id } : command,
+                command._tag === "AskAgent" || command._tag === "FixPullRequest" || command._tag === "RequestAgent" ? { ...command, taskId: selected.id } : command,
               )
             }
             onRecurring={async (command) => {
+              const sentFrom = selected.id;
               const result = await sendRecurring(command);
-              // 下書きを置いた・消したら Task の今の姿が変わるので開き直す（作るか見送るかを聞く読み出しでは開き直さない）
-              if (command._tag !== "PendingRecurring") {
+              // 下書きを置いた・消したら Task の今の姿が変わるので開き直す（作るか見送るかを聞く読み出しでは開き直さない）。
+              // 待つあいだに別の Task を開いた・閉じたなら、そちらを引き戻さず、見ていない Task に見たことも送らない
+              if (command._tag !== "PendingRecurring" && selectedId.current === sentFrom) {
                 if (typeof result === "string") setProblem(result);
-                await open(selected.id);
+                await open(sentFrom);
               }
               return result;
             }}
+            onOpenTask={(id) => void open(id)}
             onClose={() => setSelected(null)} />}
     >
       {ai === null ? null : locked || view === "設定" ? (

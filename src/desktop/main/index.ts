@@ -15,7 +15,9 @@ import { ConditionChecker } from "./watch/condition-checker.js";
 import { InvolvedProvider } from "./watch/involved.js";
 import { WriteService } from "./writes/write-service.js";
 import { AgentService } from "./agent/agent-service.js";
+import { AiSettingsService } from "./ai/ai-settings-service.js";
 import { ClaudeCodeRunner } from "./agent/claude-code-runner.js";
+import { FixWorkspace } from "./agent/fix-workspace.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { TaskIds, TaskService } from "./task-service.js";
@@ -32,6 +34,9 @@ const commandSucceeds = (command: string, args: ReadonlyArray<string>) =>
     execFile(command, [...args], { timeout: 10_000 }, (error) => resume(Effect.succeed(error === null)));
   });
 
+// 直す作業の作業場所（用意・commit）と、承認したあとの push で同じものを使う
+const fixWorkspace = FixWorkspace.live(join(app.getPath("userData"), "agent-work"));
+
 const runtime = ManagedRuntime.make(
   desktopLayer({
     database: StoreDatabase.layer({
@@ -43,13 +48,16 @@ const runtime = ManagedRuntime.make(
     ids: TaskIds.random,
     connector: liveConnector({ env: process.env, commandSucceeds }),
     gateway: SourceGateway.live(process.env),
-    writer: (stores) => WriteProvider.live(process.env).pipe(Layer.provide(stores)),
+    writer: (stores) => WriteProvider.live(process.env).pipe(Layer.provide(stores), Layer.provide(fixWorkspace)),
     checker: (stores) => ConditionChecker.live(process.env).pipe(Layer.provide(stores)),
     involved: (stores) => InvolvedProvider.live(process.env).pipe(Layer.provide(stores)),
+    workspace: fixWorkspace,
     agent: ClaudeCodeRunner.live({
       env: process.env,
       // Claude Code の会話は作業場所に結び付くので、Task ごとに決まった場所で動かす
       workRoot: join(app.getPath("userData"), "agent-work"),
+      // アプリのソースと .env.local（dev ではリポジトリの直下）を、直す作業の Bash から読ませない
+      denyRead: [join(import.meta.dirname, "../..")],
       newSessionId: randomUUID,
       ensureDir: (path) => void mkdirSync(path, { recursive: true }),
       spawn: (command, args, options) => spawn(command, [...args], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "ignore"] }),
@@ -94,6 +102,8 @@ app.whenReady().then(async () => {
       yield* service.onChanged(broadcast);
       // Claude Code の答え・途中経過はあとから届くので、届いたら画面に知らせる
       yield* (yield* AgentService).onChanged(broadcast);
+      // 認証が通らなくて AI 設定を使えないにしたら、画面を設定だけにするよう知らせる
+      yield* (yield* AiSettingsService).onChanged(broadcast);
     }),
   );
   // 書き込み中のまま止まっていた書き込みを、やり直さずに確かめる（二重に書き込まないため。write.spec）
@@ -107,7 +117,7 @@ app.whenReady().then(async () => {
   runtime.runFork(
     Effect.gen(function* () {
       yield* (yield* TaskService).refreshAll();
-    }).pipe(Effect.repeat(Schedule.spaced(REFRESH_EVERY))),
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("優先度を決め直せなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))),
   );
   // 定期の Task は、起動したときと 1 時間おきに、直近の回をまだ作っていなければ作る（recurring-task.spec）
   runtime.runFork(recurringOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("定期の Task を作れなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))));

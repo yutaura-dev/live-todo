@@ -1,7 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Stream } from "effect";
+import { Effect, Fiber, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import type { AgentRunRequest } from "../../../llm/agent/agent.js";
-import { agentEnv, type ChildLike, claudeArgs, ClaudeCodeRunner, parseLine, promptOf } from "./claude-code-runner.js";
+import { answered } from "../../../llm/shared/answer.js";
+import { agentEnv, type ChildLike, claudeArgs, ClaudeCodeRunner, fixArgs, fixEnv, parseLine, promptOf } from "./claude-code-runner.js";
 
 const request: AgentRunRequest = {
   runId: "r1",
@@ -122,11 +124,161 @@ describe("ClaudeCodeRunner", () => {
       assert.deepStrictEqual(fresh.at(-1), { type: "やめた", reason: "うまくいかなかった" });
     }));
 
-  it.effect("直す作業は、作業場所を用意するまで起動しない", () =>
+  it.effect("新しい会話で Claude Code が起動できなかったら、会話が始まったとは知らせない（ない会話を続けようとしないように）", () =>
+    Effect.gen(function* () {
+      const handlers: Array<(error: Error) => void> = [];
+      const child: ChildLike = {
+        stdin: { end: () => undefined },
+        stdout: { on: () => undefined },
+        on: (event: string, cb: (value: never) => void) => void (event === "error" && handlers.push(cb as (error: Error) => void)),
+        kill: () => undefined,
+      };
+      const runner = ClaudeCodeRunner.make({
+        env: {},
+        workRoot: "/work",
+        newSessionId: () => "new-1",
+        ensureDir: () => undefined,
+        spawn: () => (setTimeout(() => handlers.forEach((cb) => cb(new Error("spawn claude ENOENT"))), 0), child),
+      });
+      const events = yield* Stream.runCollect(runner.run(request));
+      assert.deepStrictEqual(events, [{ type: "やめた", reason: "うまくいかなかった" }]);
+    }));
+
+  it.effect("作業場所のない直す作業は、起動しない（fail closed）", () =>
     Effect.gen(function* () {
       let spawned = false;
       const runner = ClaudeCodeRunner.make({ env: {}, workRoot: "/work", newSessionId: () => "n", ensureDir: () => undefined, spawn: () => ((spawned = true), fakeChild([]).child) });
-      const events = yield* Stream.runCollect(runner.run({ ...request, kind: "PR を直す", tools: "直す", workspace: "/w" }));
+      const events = yield* Stream.runCollect(runner.run({ ...request, kind: "PR を直す", tools: "直す", workspace: null } as never));
       assert.deepStrictEqual([events, spawned], [[{ type: "やめた", reason: "うまくいかなかった" }], false]);
     }));
+
+  it.effect("直す作業は、用意した作業場所で動かし、直したことを差分として返す", () =>
+    Effect.gen(function* () {
+      const fake = fakeChild(['{"type":"result","subtype":"success","is_error":false,"result":"型を直した"}']);
+      const calls: Array<{ cwd: string }> = [];
+      const runner = ClaudeCodeRunner.make({
+        env: { PATH: "/bin" },
+        workRoot: "/data/agent-work",
+        newSessionId: () => "n",
+        ensureDir: () => undefined,
+        spawn: (_c, _a, options) => {
+          calls.push({ cwd: options.cwd });
+          setTimeout(fake.run, 0);
+          return fake.child;
+        },
+      });
+      const events = yield* Stream.runCollect(runner.run(fixRequest));
+      assert.deepStrictEqual(events.at(-1), { type: "終わった", outcome: { type: "差分", summary: "型を直した", workspace: WORKSPACE, files: [] } });
+      assert.strictEqual(calls[0]?.cwd, WORKSPACE);
+      assert.include(fake.state.stdin, "commit も push もしない");
+    }));
+});
+
+describe("追う項目が片付いたときに、やめるか続けるかを聞く", () => {
+  const ask = (result: string) =>
+    Effect.gen(function* () {
+      const fake = fakeChild([JSON.stringify({ type: "result", subtype: "success", is_error: false, result })]);
+      const calls: Array<{ args: ReadonlyArray<string>; cwd: string }> = [];
+      const runner = ClaudeCodeRunner.make({
+        env: { PATH: "/bin" },
+        workRoot: "/data/agent-work",
+        newSessionId: () => "n",
+        ensureDir: () => undefined,
+        spawn: (_c, args, options) => {
+          calls.push({ args, cwd: options.cwd });
+          setTimeout(fake.run, 0);
+          return fake.child;
+        },
+      });
+      const answer = yield* runner.askToStop({ runId: "r1", sessionId: "fix-1", notice: "PR が merge されました", workspace: WORKSPACE });
+      return { answer, calls, stdin: fake.state.stdin };
+    });
+
+  it.effect("作業場所で同じ会話を再開し、道具を渡さずに聞いて、やめる・続けるの一語だけを答えにする", () =>
+    Effect.gen(function* () {
+      const { answer, calls, stdin } = yield* ask("やめる");
+      assert.deepStrictEqual(answer, answered("やめる"));
+      assert.strictEqual(calls[0]?.cwd, WORKSPACE);
+      assert.strictEqual(calls[0]?.args[calls[0].args.indexOf("--resume") + 1], "fix-1");
+      assert.strictEqual(calls[0]?.args[calls[0].args.indexOf("--tools") + 1], "");
+      assert.include(stdin, "PR が merge されました");
+    }));
+
+  it.effect("決まった形でない答えは、答えが返らないにする（fail closed）", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* ask("たぶん続けるのがよい")).answer._tag, "Unanswered");
+    }));
+
+  it.effect("子プロセスが時間内に終わらなければ、止めて答えが返らないにする（fail closed）", () =>
+    Effect.gen(function* () {
+      const fake = fakeChild([]);
+      const runner = ClaudeCodeRunner.make({ env: {}, workRoot: "/data/agent-work", newSessionId: () => "n", ensureDir: () => undefined, spawn: () => fake.child });
+      const asking = yield* Effect.forkChild(runner.askToStop({ runId: "r1", sessionId: "fix-1", notice: "PR が merge されました", workspace: WORKSPACE }));
+      yield* TestClock.adjust("10 minutes");
+      const answer = yield* Fiber.join(asking);
+      assert.deepStrictEqual([answer._tag, fake.state.killed], ["Unanswered", true]);
+    }));
+});
+
+const WORKSPACE = "/data/agent-work/task-t1/fix";
+const fixRequest: AgentRunRequest = { ...request, kind: "PR を直す", tools: "直す", workspace: WORKSPACE, request: "型エラーを直す" };
+const settingsOf = (args: ReadonlyArray<string>) => JSON.parse(args[args.indexOf("--settings") + 1]!) as { sandbox: Record<string, unknown> & { filesystem: Record<string, string[]>; network: Record<string, unknown> } };
+
+describe("直す作業の Claude Code の起動のしかた（ADR-0012）", () => {
+  const args = fixArgs({ sessionId: "n", resume: false }, { workspace: WORKSPACE, workRoot: "/data/agent-work", home: "/home/me" });
+
+  it("作業場所のファイルの読み書きと Bash を渡し、外に書き込めるもの・履歴を変える git と gh は禁じる", () => {
+    assert.strictEqual(args[args.indexOf("--tools") + 1], "Read,Edit,Write,Grep,Glob,Bash");
+    assert.includeMembers(args, ["--restricted", "--strict-mcp-config", "Bash(git push:*)", "Bash(git commit:*)", "Bash(git config:*)", "Bash(git remote:*)", "Bash(gh:*)"]);
+    assert.notInclude(args.join(" "), "WebFetch");
+  });
+
+  it("直す道具を前もって許しておく（dontAsk と --restricted では、許していない道具は断られ、ファイルを直せないため）", () => {
+    const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--settings"));
+    assert.deepStrictEqual(allowed, [`Read(/${WORKSPACE}/**)`, `Edit(/${WORKSPACE}/**)`, `Write(/${WORKSPACE}/**)`, "Bash"]);
+  });
+
+  it("ファイルの道具は作業場所の中だけに許す（sandbox の読める場所の制限は Bash にしか効かず、Read・Edit・Write でホームの秘密を読めてしまうため）", () => {
+    const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--settings"));
+    assert.isTrue(allowed.every((rule) => rule === "Bash" || rule.endsWith(`(//data/agent-work/task-t1/fix/**)`)), allowed.join(" "));
+    assert.notIncludeMembers(allowed, ["Read", "Edit", "Write", "Grep", "Glob"]);
+    assert.isFalse(allowed.some((rule) => rule.includes(",")), allowed.join(" "));
+  });
+
+  it("Bash を sandbox に閉じ込め、起動できなければ止め、sandbox の外では動かさない", () => {
+    const { sandbox } = settingsOf(args);
+    assert.deepStrictEqual([sandbox.enabled, sandbox.failIfUnavailable, sandbox.allowUnsandboxedCommands], [true, true, false]);
+  });
+
+  it("通信は npm・yarn のレジストリだけ、書けるのはパッケージのキャッシュだけにする", () => {
+    const { sandbox } = settingsOf(args);
+    assert.deepStrictEqual(sandbox.network, { allowedDomains: ["registry.npmjs.org", "registry.yarnpkg.com"], strictAllowlist: true });
+    assert.deepStrictEqual(sandbox.filesystem.allowWrite, ["/data/agent-work/task-t1/package-cache"]);
+  });
+
+  it("ホームのフォルダ全体とアプリのデータは読ませず、この Task の作業場所とキャッシュだけ読ませる", () => {
+    const { sandbox } = settingsOf(args);
+    assert.includeMembers(sandbox.filesystem.denyRead!, ["/home/me", "/data"]);
+    assert.deepStrictEqual(sandbox.filesystem.allowRead, [WORKSPACE, "/data/agent-work/task-t1/package-cache"]);
+  });
+
+  it("起動側が挙げた場所（アプリのソースと .env.local など）も読ませない", () => {
+    const withSource = fixArgs({ sessionId: "n", resume: false }, { workspace: WORKSPACE, workRoot: "/data/agent-work", home: "/home/me", denyRead: ["/repo/live-todo"] });
+    assert.include(settingsOf(withSource).sandbox.filesystem.denyRead!, "/repo/live-todo");
+  });
+
+  it("環境は、渡してよいものだけを並べて作る（名前を挙げ忘れたトークンを渡さないように）", () => {
+    const env = fixEnv({ PATH: "/bin", HOME: "/home/me", LANG: "ja_JP.UTF-8", NPM_TOKEN: "n", NODE_AUTH_TOKEN: "a", ANTHROPIC_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "s", SOME_NEW_TOKEN: "t" }, WORKSPACE);
+    assert.deepStrictEqual([env.PATH, env.HOME, env.LANG], ["/bin", "/home/me", "ja_JP.UTF-8"]);
+    assert.deepStrictEqual([env.NPM_TOKEN, env.NODE_AUTH_TOKEN, env.ANTHROPIC_API_KEY, env.AWS_SECRET_ACCESS_KEY, env.SOME_NEW_TOKEN], [undefined, undefined, undefined, undefined, undefined]);
+  });
+
+  it("git・gh・npm の認証を渡さない環境で動かす", () => {
+    const env = fixEnv({ PATH: "/bin", HOME: "/home/me", GH_TOKEN: "x", GITHUB_TOKEN: "y", SSH_AUTH_SOCK: "/s", LIVE_TODO_SECRET_A: "z" }, WORKSPACE);
+    assert.deepStrictEqual(
+      [env.GH_TOKEN, env.GITHUB_TOKEN, env.SSH_AUTH_SOCK, env.LIVE_TODO_SECRET_A, env.GIT_CONFIG_GLOBAL, env.GIT_CONFIG_NOSYSTEM, env.GH_CONFIG_DIR, env.npm_config_userconfig],
+      [undefined, undefined, undefined, undefined, "/dev/null", "1", "/data/agent-work/task-t1/no-credentials", "/dev/null"],
+    );
+    assert.strictEqual(env.npm_config_cache, "/data/agent-work/task-t1/package-cache/npm");
+  });
 });

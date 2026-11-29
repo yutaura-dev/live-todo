@@ -25,14 +25,14 @@ export const pointDetailsWriting = defineWriting({
     ].join("\n"),
 });
 
-/** Generation が、Decisions の決めた観点のとおりに書いたか。足した・落とした観点があれば形に合わないにする（判定を書き換えさせない） */
+/** Generation が、Decisions の決めた観点のとおりに書いたか。足した・落とした観点や、中身の空の観点があれば形に合わないにする（判定を書き換えさせない） */
 export function checkPointDetails(
   input: { readonly options: ReadonlyArray<{ readonly label: string; readonly gains: ReadonlyArray<Aspect>; readonly costs: ReadonlyArray<Aspect> }> },
   answer: Answer<typeof PointDetailsOutput.Type>,
 ): Answer<typeof PointDetailsOutput.Type> {
   if (answer._tag === "Unanswered") return answer;
-  const same = (want: ReadonlyArray<Aspect>, got: ReadonlyArray<{ readonly aspect: Aspect }>) =>
-    want.length === got.length && want.every((aspect) => got.some((point) => point.aspect === aspect));
+  const same = (want: ReadonlyArray<Aspect>, got: ReadonlyArray<{ readonly aspect: Aspect; readonly detail: string }>) =>
+    want.length === got.length && want.every((aspect) => got.some((point) => point.aspect === aspect)) && got.every((point) => point.detail.trim() !== "");
   const matches =
     answer.value.options.length === input.options.length &&
     input.options.every((option, i) => {

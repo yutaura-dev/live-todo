@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import {
   factBelongsToTaskQuestion,
@@ -14,7 +14,8 @@ import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { capture } from "../../../domain/source-item/source-item.js";
-import { create, type Task } from "../../../domain/task/task.js";
+import { create, defineCompletionByHand, receive, revisePlan, type Task } from "../../../domain/task/task.js";
+import { fromDrafts, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -32,7 +33,7 @@ const layerWith = (scripts: Scripts) => {
   const fakeD = decisionsTest(scripts.decisions ?? {});
   const fakeG = generationTest(scripts.generation ?? {});
   const ai = scripts.ai === false ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(fakeD.layer, fakeG.layer)));
-  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
+  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   return { decisions: fakeD, layer: Router.layer.pipe(Layer.provideMerge(Layer.mergeAll(prioritizer, sequentialIds("x")).pipe(Layer.provideMerge(stores)))) };
 };
 
@@ -88,7 +89,7 @@ describe("Router（届いた事実を振り分ける）", () => {
           decisions: {
             [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
             [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }),
-            [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }),
+            [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
           },
           generation: {
             [extractWorkWriting.purpose]: () => answered({ works: [work] }),
@@ -176,6 +177,69 @@ describe("Router（届いた事実を振り分ける）", () => {
       ),
     ));
 
+  it.effect("紐づけた Task で受けるかを AI が答えなかった作業は、新しい Task にせず、事実をユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      yield* existingTask;
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual((yield* allTasks).map((task) => task.id), ["t1"]);
+      assert.deepStrictEqual(yield* proposals.all(), []);
+      assert.deepStrictEqual(yield* routingStatus, Option.some("ユーザー待ち"));
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+            [workOutlivesTaskQuestion.purpose]: () => ({ outlives: unanswered("Refused") }),
+            [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }),
+          },
+          generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [taskDraftWriting.purpose]: () => answered({ title: "x", brief: "x", due: null }) },
+        }).layer,
+      ),
+    ));
+
+  it.effect("ほかの作業から Task ができても、AI が決められなかった作業があれば、事実をユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      yield* (yield* Router).route(yield* arrive);
+      assert.strictEqual((yield* allTasks).length, 1);
+      assert.deepStrictEqual(yield* routingStatus, Option.some("ユーザー待ち"));
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+            [workNeedsNewActionQuestion.purpose]: (input) => ({ needsAction: (input as { work: { title: string } }).work.title === "決められない作業" ? unanswered("Refused") : probability(0.95) }),
+            [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
+          },
+          generation: {
+            [extractWorkWriting.purpose]: () => answered({ works: [{ ...work, title: "決められない作業" }, work] }),
+            [taskDraftWriting.purpose]: () => answered({ title: "PR #42 をレビューする", brief: "x", due: null }),
+          },
+        }).layer,
+      ),
+    ));
+
+  it.effect("計画のない Task には、完了条件を手で決めてあっても作業を自動では足さず、足す提案にする", () =>
+    Effect.gen(function* () {
+      const task = yield* existingTask;
+      yield* (yield* TaskStore).save(yield* defineCompletionByHand(task, { kind: "user" }));
+      yield* (yield* Router).route(yield* arrive);
+      const [proposal] = yield* proposals.all();
+      assert.deepStrictEqual({ kind: proposal?.kind, target: proposal?.targetTaskId, title: proposal?.title }, { kind: "既存の Task に足す", target: "t1", title: "PR #42 をレビューする" });
+      assert.deepStrictEqual(yield* routingStatus, Option.some("振り分けた"));
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+            [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.1) }),
+          },
+          generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [proposalReasonWriting.purpose]: () => answered({ brief: "この Task の続きに見える" }) },
+        }).layer,
+      ),
+    ));
+
   it.effect("途中で AI に届かなかったら、何も書かずに未振り分けのまま次にやり直す", () =>
     Effect.gen(function* () {
       yield* (yield* Router).route(yield* arrive);
@@ -193,4 +257,49 @@ describe("Router（届いた事実を振り分ける）", () => {
         }).layer,
       ),
     ));
+
+  it.effect("AI に聞いているあいだに同じ Task へ入った変更と出来事は、事実を紐づけて作業を足したあとも残る", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer } = layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(reached, undefined);
+            yield* Deferred.await(gate);
+            return { belongs: probability(0.9) };
+          }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+        [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }),
+        [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
+      },
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }) },
+    });
+    return Effect.gen(function* () {
+      const store = yield* TaskStore;
+      const task = yield* existingTask;
+      let n = 0;
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "直す", effort: "easy", due: null, completes: true, how: { type: "human" } }] }, () => `p${++n}`);
+      yield* store.save(yield* revisePlan(task, { kind: "agent" }, plan));
+      const item = yield* arrive;
+      const routing = yield* Effect.forkChild((yield* Router).route(item));
+      yield* Deferred.await(reached);
+      const latest = Option.getOrThrow(yield* store.find("t1"));
+      const fact = yield* receive(latest, { kind: "agent" }, "事実", { brief: "CI が通った" }, "fact:s0");
+      yield* store.save({ ...fact, sourceItemIds: ["s0"] });
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(routing);
+      const saved = Option.getOrThrow(yield* store.find("t1"));
+      assert.deepStrictEqual(
+        {
+          brief: saved.brief,
+          sourceItemIds: saved.sourceItemIds,
+          items: itemsOf(saved.plan!).map((entry) => [entry.definition.title, entry.addedFrom]),
+          factNoted: saved.history.some((activity) => activity.cause === "fact:s0"),
+          addedNoted: saved.history.some((activity) => activity.changes.some((change) => change.field === "Action Item の進み" && change.target === "s1")),
+        },
+        { brief: "CI が通った", sourceItemIds: ["s0", "s1"], items: [["直す", null], ["PR #42 をレビューする", "s1"]], factNoted: true, addedNoted: true },
+      );
+    }).pipe(Effect.provide(layer));
+  });
 });

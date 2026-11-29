@@ -1,7 +1,12 @@
+import { FixWorkspace } from "./agent/fix-workspace.js";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { StoreDatabase } from "../../store/database.js";
-import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring } from "./ipc.js";
+import { StoreCorrupted } from "../../store/task-store.js";
+import { AgentService } from "./agent/agent-service.js";
+import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, syncOnce } from "./ipc.js";
+import { WatchService } from "./watch/watch-service.js";
+import { WriteService } from "./writes/write-service.js";
 import { AiConnector } from "./ai/connector.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { WriteProvider } from "./writes/write-provider.js";
@@ -11,7 +16,7 @@ import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { sequentialIds, TaskService } from "./task-service.js";
 
-const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
+const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
 
 describe("IPC（renderer から届いたものを、形を確かめてから TaskService に渡す）", () => {
   it.effect("形の正しい操作は、そのまま当てる", () =>
@@ -48,9 +53,59 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* handleInbox({ _tag: "AskAgent", taskId: "nope", request: "なぜ？" }), { ok: false, reason: "Task が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "AskAgent", taskId: "t1", request: "" }), { ok: false, reason: "操作の形が正しくありません" });
+      assert.deepStrictEqual(yield* handleInbox({ _tag: "FixPullRequest", taskId: "nope", factId: "s1", request: "直す" }), { ok: false, reason: "Task が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "RequestAgent", taskId: "nope", itemId: "a1" }), { ok: false, reason: "Task が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "StopAgent", id: "nope" }), { ok: false, reason: "作業が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "CancelAgent", id: "nope" }), { ok: false, reason: "作業が見つかりません" });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("見張りが保存したものを読めなくても、同期の残り（Claude Code の自動開始など）は止めない", () =>
+    Effect.gen(function* () {
+      const agents = yield* AgentService;
+      let started = 0;
+      const outcomes = yield* syncOnce.pipe(
+        Effect.provideService(WatchService, WatchService.of({ runOnce: () => Effect.fail(new StoreCorrupted({ taskId: "watch-target", message: "読めない" })) })),
+        Effect.provideService(AgentService, AgentService.of({ ...agents, autoStart: () => Effect.sync(() => { started += 1; return []; }) })),
+      );
+      assert.deepStrictEqual([outcomes, started], [[], 1]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("見張りで計画が進んだ Task は、やり遂げていた Claude Code の作業で番が来た Action Item を果たしに行く", () =>
+    Effect.gen(function* () {
+      const agents = yield* AgentService;
+      const settled: string[] = [];
+      yield* syncOnce.pipe(
+        Effect.provideService(WatchService, WatchService.of({ runOnce: () => Effect.succeed(["t1"]) })),
+        Effect.provideService(AgentService, AgentService.of({ ...agents, settleFinished: (taskId) => Effect.sync(() => void settled.push(taskId)) })),
+      );
+      assert.deepStrictEqual(settled, ["t1"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("書き込みを承認して計画が進んだ Task は、やり遂げていた Claude Code の作業で番が来た Action Item を果たしに行く", () =>
+    Effect.gen(function* () {
+      const agents = yield* AgentService;
+      const writes = yield* WriteService;
+      const settled: string[] = [];
+      const reply = yield* handleInbox({ _tag: "ApproveWrite", id: "w1" }).pipe(
+        Effect.provideService(
+          WriteService,
+          WriteService.of({ ...writes, approve: () => Effect.succeed({ ok: true, value: { id: "w1", taskId: "t1", taskTitle: "x", summary: "merge する", detail: null, stage: "書き込んだ", failure: null, nextStep: null } } as const) }),
+        ),
+        Effect.provideService(AgentService, AgentService.of({ ...agents, settleFinished: (taskId) => Effect.sync(() => void settled.push(taskId)) })),
+      );
+      assert.deepStrictEqual([reply.ok, settled], [true, ["t1"]]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("Task への操作が通ったら、やらなくなった書き込みの Action Item の承認待ちの書き込みを取りやめに行く（選び直しで、やめた方針の書き込みを承認できないように）", () =>
+    Effect.gen(function* () {
+      const writes = yield* WriteService;
+      const created = yield* handleCommand({ _tag: "CreateTask", title: "PR を merge する", brief: null });
+      const id = created.ok ? (created.value as { id: string }).id : "";
+      const withdrawn: string[] = [];
+      const reply = yield* handleCommand({ _tag: "CompleteTask", id }).pipe(
+        Effect.provideService(WriteService, WriteService.of({ ...writes, withdrawSkipped: (taskId) => Effect.sync(() => void withdrawn.push(taskId)) })),
+      );
+      assert.deepStrictEqual([reply.ok, withdrawn], [true, [id]]);
     }).pipe(Effect.provide(layer)));
 
   it.effect("定期の Task の操作は、形を確かめて決まりの口に渡し、決まりの一覧・予告と一緒に返す", () =>

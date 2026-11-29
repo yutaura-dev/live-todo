@@ -39,7 +39,7 @@ describe("テスト用の Agent", () => {
       const request = Schema.decodeUnknownSync(AgentRunRequest)({ runId: "ar1", kind: "質問に答える", tools: "読むだけ", workspace: null, sessionId: null, task, request: "なぜ落ちた？", item: null });
       const events = yield* Stream.runCollect(agent.run(request));
       assert.deepStrictEqual(events.map((event) => event.type), ["始まった", "終わった"]);
-      assert.deepStrictEqual(yield* agent.askToStop({ runId: "ar1", sessionId: "s1", notice: "PR が merge された" }), answered("やめる"));
+      assert.deepStrictEqual(yield* agent.askToStop({ runId: "ar1", sessionId: "s1", notice: "PR が merge された", workspace: "/w" }), answered("やめる"));
       assert.deepStrictEqual(fake.requests.map((r) => r.runId), ["ar1"]);
     }).pipe(Effect.provide(fake.layer));
   });

@@ -26,6 +26,8 @@ const PointView = Schema.Struct({ aspect: Aspect, detail: Schema.String });
 export const DecisionView = Schema.Struct({
   kind: Schema.Literals(["確かめる", "選ぶ"]),
   howToCheck: Schema.NullOr(Schema.String),
+  /** 比べる材料を作ったか（作る前の形で保存した計画では false。recommendation が null でも、勧めなかったのではなく、聞いていない） */
+  compared: Schema.Boolean,
   recommendation: Schema.NullOr(Schema.Struct({ label: Schema.String, reason: Schema.String })),
   options: Schema.Array(Schema.Struct({ label: Schema.String, gains: Schema.Array(PointView), costs: Schema.Array(PointView), unclear: Schema.Array(Aspect), then: Schema.String })),
 });
@@ -132,6 +134,9 @@ export const Command = Schema.Union([
   Schema.TaggedStruct("CompleteTask", { id: Id }),
   Schema.TaggedStruct("DismissTask", { id: Id }),
   Schema.TaggedStruct("ReopenTask", { id: Id }),
+  /** まだの Action Item を、新しい Task に切り出す（題はユーザーが付ける） */
+  Schema.TaggedStruct("SplitOut", { id: Id, itemIds: Schema.Array(Id).check(Schema.isMinLength(1)), title: Id }),
+  Schema.TaggedStruct("MergeInto", { id: Id, into: Id }),
   Schema.TaggedStruct("SetDue", { id: Id, due: Schema.NullOr(DueDate) }),
   Schema.TaggedStruct("DefineCompletion", { id: Id }),
   Schema.TaggedStruct("ViewTask", { id: Id }),
@@ -145,6 +150,7 @@ export const Command = Schema.Union([
       Schema.TaggedStruct("ReopenItem", { itemId: Id }),
       Schema.TaggedStruct("SkipItem", { itemId: Id }),
       Schema.TaggedStruct("ChooseOption", { itemId: Id, option: Schema.Number }),
+      Schema.TaggedStruct("RechooseOption", { itemId: Id, option: Schema.Number }),
     ]),
   }),
 ]);
@@ -174,7 +180,7 @@ export const AccountView = Schema.Struct({
   origin: Schema.String,
   status: Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]),
   problem: Schema.NullOr(Schema.String),
-  secret: Schema.NullOr(Schema.String),
+  secrets: Schema.Array(Schema.String),
 });
 export type AccountView = typeof AccountView.Type;
 
@@ -184,8 +190,12 @@ export const WriteView = Schema.Struct({
   taskId: Schema.String,
   taskTitle: Schema.String,
   summary: Schema.String,
+  /** 書き込む中身の詳しいもの（push する差分など）。summary だけでは中身を確かめられない操作で出す */
+  detail: Schema.NullOr(Schema.String),
   stage: Schema.Literals(["承認待ち", "書き込み中", "書けたか分からない", "書き込んだ", "失敗", "取りやめた"]),
   failure: Schema.NullOr(Schema.String),
+  /** 書き込めなかったとき、次に何をすればよいか（書けたか確かめられないなら、やり直さずに書き込み先で確かめる） */
+  nextStep: Schema.NullOr(Schema.String),
 });
 export type WriteView = typeof WriteView.Type;
 
@@ -245,6 +255,8 @@ export const InboxCommand = Schema.Union([
     to: Schema.Union([Schema.TaggedStruct("NewTask", {}), Schema.TaggedStruct("Ignore", {}), Schema.TaggedStruct("AttachTo", { taskId: Id })]),
   }),
   Schema.TaggedStruct("AddGitHubAccount", { key: Schema.String, label: Schema.String }),
+  Schema.TaggedStruct("AddGmailAccount", { key: Schema.String, label: Schema.String }),
+  Schema.TaggedStruct("AddSlackAccount", { key: Schema.String, label: Schema.String, workspace: Schema.String, userAgent: Schema.String }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
   Schema.TaggedStruct("SyncNow", {}),
   Schema.TaggedStruct("RequestWrite", { taskId: Id, itemId: Id }),
@@ -255,6 +267,8 @@ export const InboxCommand = Schema.Union([
   Schema.TaggedStruct("ConfirmCompletion", { taskId: Id, shown: Schema.Array(Schema.Struct({ id: Id, checked: Schema.Boolean, target: Schema.String, operation: Schema.String })) }),
   Schema.TaggedStruct("EffectAction", { taskId: Id, effectId: Id, action: Schema.Literals(["check", "uncheck", "retry"]) }),
   Schema.TaggedStruct("AskAgent", { taskId: Id, request: AgentRequestText }),
+  /** Task の事実の PR を直すよう頼む（作業場所で直して手元で commit する。push はしない） */
+  Schema.TaggedStruct("FixPullRequest", { taskId: Id, factId: Id, request: AgentRequestText }),
   Schema.TaggedStruct("RequestAgent", { taskId: Id, itemId: Id }),
   Schema.TaggedStruct("StopAgent", { id: Id }),
   Schema.TaggedStruct("CancelAgent", { id: Id }),

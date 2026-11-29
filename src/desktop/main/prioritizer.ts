@@ -7,6 +7,7 @@ import {
   decideByRule,
   isConfirmingDue,
   judge,
+  type JudgeResult,
   type Prioritization,
   resume,
   setByUser,
@@ -39,10 +40,14 @@ const shown = (p: Prioritization | null): string | null => (p === null ? null : 
 const decidedByRule = (rule: RuleResult): rule is Exclude<RuleResult, "規則では決めない" | "今日中以上（今すぐかは判定）"> => rule !== "規則では決めない" && rule !== "今日中以上（今すぐかは判定）";
 
 const materialOf = (task: Task) => taskMaterialOf(task);
+const sameAs = (a: Prioritization | null, b: Prioritization | null) => (a === null || b === null ? a === b : a.status === b.status && a.basisFingerprint === b.basisFingerprint);
+
+/** 答えを待つ間に Prioritization が変わったので、答えを捨てた（変えた側の決め直しに任せる） */
+const discarded = Symbol("discarded");
 
 /**
  * Task の優先度を決める。規則で決まればそれで決め、決まらなければ Decisions に聞く（prioritization.spec）。
- * Decisions がない（AI 設定がまだ）・届かなかったときは、未判定のまま置く（次の機会にやり直す）。
+ * Decisions がない（AI 設定がまだ）ときは、未判定のまま置く（次の機会にやり直す）。届かなかったときは、低い優先度ではなくラベル未定に倒す（fail closed）。
  * 計画（Action Item の期日・手間・待つ見込み）はまだないので、Task の期日と止めているかだけで決める。
  */
 export class Prioritizer extends Context.Service<
@@ -70,22 +75,28 @@ export class Prioritizer extends Context.Service<
 
       const basisOf = (task: Task, today: string) => JSON.stringify({ ...workOf(task), blocksOthers: task.blocksOthers, today });
 
-      const askDecisions = (p: Prioritization, rule: RuleResult, task: Task, today: string) =>
+      /** read は判定の前にストアから読んだもの。答えが返ったら読み直し、違っていれば答えを捨てる（spec の judge: 判定の間に材料が変わったら古い答えは捨てる） */
+      const askDecisions = (p: Prioritization, read: Prioritization | null, rule: RuleResult, task: Task, today: string) =>
         Effect.gen(function* () {
           // 呼ぶたびに取る（AI 設定を選び直したら、次の呼び出しから変わるように）。none なら AI 設定がまだ・使えない
           const found = yield* ai.decisions;
           if (Option.isNone(found)) return p;
+          const askedBasis = p.basisFingerprint;
           const material = { task: materialOf(task), facts: [], today };
-          if (rule === "今日中以上（今すぐかは判定）") {
-            const result = yield* found.value.ask(blockingNowQuestion, material);
-            return yield* judge(p, decisionsActor, rule, interpretBlockingNow(result.answers.now), p.basisFingerprint);
-          }
-          const result = yield* found.value.ask(priorityLevelQuestion, material);
-          const level = interpretPriorityLevel(result.answers.level);
-          return yield* judge(p, decisionsActor, rule, level === "ラベル未定" ? "閾値の間・断られた・形に合わない" : level, p.basisFingerprint);
-        }).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(p)));
+          const result: JudgeResult = yield* (
+            rule === "今日中以上（今すぐかは判定）"
+              ? Effect.map(found.value.ask(blockingNowQuestion, material), (answered): JudgeResult => interpretBlockingNow(answered.answers.now))
+              : Effect.map(found.value.ask(priorityLevelQuestion, material), (answered): JudgeResult => {
+                  const level = interpretPriorityLevel(answered.answers);
+                  return level === "ラベル未定" ? "閾値の間・断られた・形に合わない" : level;
+                })
+          ).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed<JudgeResult>("答えが返らない")));
+          const latest = Option.getOrNull(yield* store.find(task.id));
+          if (!sameAs(read, latest)) return discarded;
+          return yield* judge(p, decisionsActor, rule, result, askedBasis);
+        });
 
-      const decide = (p: Prioritization, task: Task, today: string) =>
+      const decide = (p: Prioritization, read: Prioritization | null, task: Task, today: string) =>
         Effect.gen(function* () {
           if (!canDecide(p)) return p;
           const work = workOf(task);
@@ -93,7 +104,7 @@ export class Prioritizer extends Context.Service<
           const rule = ruleLevel({ 期日まで: days ?? "期日なし", 手間: work.effort, 待ち: 0, 他の人を止めている: task.blocksOthers });
           const reason = days !== null && days < 0 ? "期日を過ぎている" : work.effort > 0 ? `期日まで ${days} 日で、手間が ${work.effort} 日` : `期日まで ${days} 日`;
           if (decidedByRule(rule)) return yield* decideByRule(p, sync, rule, reason);
-          return yield* askDecisions(p, rule, task, today);
+          return yield* askDecisions(p, read, rule, task, today);
         });
 
       const recorded = (task: Task, before: Prioritization | null, after: Prioritization) =>
@@ -120,16 +131,18 @@ export class Prioritizer extends Context.Service<
           let p = current ?? (yield* orDie(start({ taskId: task.id, basis }, sync)));
           if (p.status === "決めるのをやめた") p = yield* orDie(resume(p, sync, basis));
           else if (p.status !== "ユーザーが決めた" && p.basisFingerprint !== basis) p = yield* orDie(basisChanged(p, sync, basis));
-          return yield* recorded(task, current, yield* orDie(decide(p, task, today)));
+          const decided = yield* orDie(decide(p, current, task, today));
+          return decided === discarded ? task : yield* recorded(task, current, decided);
         });
 
       const userChange = (task: Task, change: (p: Prioritization) => Effect.Effect<Prioritization, { readonly _tag: "PrioritizationDenied"; readonly reason: string }>) =>
         Effect.gen(function* () {
           const today = yield* calendar.today;
-          const current = Option.getOrNull(yield* store.find(task.id)) ?? (yield* orDie(start({ taskId: task.id, basis: basisOf(task, today) }, sync)));
+          const stored = Option.getOrNull(yield* store.find(task.id));
+          const current = stored ?? (yield* orDie(start({ taskId: task.id, basis: basisOf(task, today) }, sync)));
           const changed = yield* change(current);
-          const decided = changed.status === "未判定" ? yield* orDie(decide({ ...changed, basisFingerprint: basisOf(task, today) }, task, today)) : changed;
-          return yield* recorded(task, current, decided);
+          const decided = changed.status === "未判定" ? yield* orDie(decide({ ...changed, basisFingerprint: basisOf(task, today) }, stored, task, today)) : changed;
+          return decided === discarded ? task : yield* recorded(task, current, decided);
         });
 
       return Prioritizer.of({
