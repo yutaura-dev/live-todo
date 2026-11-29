@@ -259,3 +259,18 @@ m-06 では、外の人がユーザーに頼んだこと（PR を水曜夜まで
 - 日付として読めない期日（`"2027-05"`）は、読み取れなかったものとして問いに回す
 
 残る失敗（dev）: 「12 月中」「年内」の数え方（A でも B でもラベルとずれる）、期日のない Task を問いで決めるもの（今の版でも落ちていた）
+
+### 実用の見立て（2026-11-29）
+
+9 割に届いていないものも、外れ方で実用になるかを見た（dev。heldout は中身を見ないので使っていない）。
+
+| 判定 | dev の正解 | 外れたときの答え |
+|---|---|---|
+| priority.level（規則で先に決める・B） | 155/174 試行 | 隣の段階にずれる。2 段ずれは 1 件（h-06）。ずれの多くは未決の「12 月中」の数え方 |
+| priority.blocking-now | 56/58 | 今日中で足りるものを今すぐにする（急ぐ側） |
+| task.detach-needs-replan | 57/58 | そのままでよい計画を見直す（安全側） |
+| decision-point.option-aspects | 55/58 | 外れた 3 件はどれも判断できなかった（ユーザーに返す） |
+| plan.item-effort | 54/58 | 半日の作業を難しい・面倒にする（重い側） |
+
+- Decisions は、大きく外さず、外れても安全側か隣の段階なので、実用にする
+- Generation は書いた文章をユーザーが読み、外への書き込みは Approval を通るので、間違いは見える。extract-work・recurring.draft・task.draft・proposal.reason・recommendation-reason はそのまま、point-details・task.rewrite（medium 6〜7 割）は直しながら、plan.draft（medium 約 6 割）は下書きとして使う
