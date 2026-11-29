@@ -101,6 +101,14 @@ export class WriteService extends Context.Service<
       const lock = lockWrite;
       const writesOfItem = (itemId: string) => Effect.map(writes.all(), (all) => all.filter((w) => w.requestedBy.type === "actionItem" && w.requestedBy.actionItemId === itemId));
 
+      const sharedWithOf = (write: Write) =>
+        Effect.gen(function* () {
+          const fact = yield* items.findByUri(write.subject.uri);
+          if (Option.isNone(fact)) return [];
+          const holders = yield* tasks.listHolding(fact.value.id);
+          return holders.filter((task) => task.id !== write.requestedBy.taskId && task.status !== "終わった").map((task) => ({ id: task.id, title: task.title }));
+        });
+
       const viewOf = (write: Write) =>
         Effect.gen(function* () {
           const task = yield* tasks.find(write.requestedBy.taskId);
@@ -113,6 +121,7 @@ export class WriteService extends Context.Service<
             stage: write.stage,
             failure: write.failure?.message || write.failure?.kind || null,
             nextStep: nextStepOf(write),
+            sharedWith: yield* sharedWithOf(write),
           } as WriteView;
         });
 

@@ -205,6 +205,8 @@ export const WriteView = Schema.Struct({
   failure: Schema.NullOr(Schema.String),
   /** 書き込めなかったとき、次に何をすればよいか（書けたか確かめられないなら、やり直さずに書き込み先で確かめる） */
   nextStep: Schema.NullOr(Schema.String),
+  /** 書き込む対象の事実を持つ、ほかの開いている Task（書き込みはその Task にも響くので、承認の画面で知らせる） */
+  sharedWith: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String })),
 });
 export type WriteView = typeof WriteView.Type;
 

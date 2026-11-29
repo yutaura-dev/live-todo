@@ -609,8 +609,8 @@ describe("承認", () => {
   const writesInbox: InboxView = {
     ...emptyInbox,
     writes: [
-      { id: "w1", taskId: "t1", taskTitle: "請求書を送る", summary: "「axios を上げる」（acme/app#42）を squash で merge する", detail: null, stage: "承認待ち", failure: null, nextStep: null },
-      { id: "w2", taskId: "t1", taskTitle: "請求書を送る", summary: "「README」（acme/app#7）を squash で merge する", detail: null, stage: "失敗", failure: "merge する権限がありません", nextStep: "直したら、Task の計画からもう一度頼んでください" },
+      { id: "w1", taskId: "t1", taskTitle: "請求書を送る", summary: "「axios を上げる」（acme/app#42）を squash で merge する", detail: null, stage: "承認待ち", failure: null, nextStep: null, sharedWith: [] },
+      { id: "w2", taskId: "t1", taskTitle: "請求書を送る", summary: "「README」（acme/app#7）を squash で merge する", detail: null, stage: "失敗", failure: "merge する権限がありません", nextStep: "直したら、Task の計画からもう一度頼んでください", sharedWith: [] },
     ],
   };
 
@@ -635,11 +635,22 @@ describe("承認", () => {
   });
 
   it("push のように説明だけでは中身が分からない書き込みは、承認する前に差分を読める", async () => {
-    const pushInbox: InboxView = { ...emptyInbox, writes: [{ id: "w3", taskId: "t1", taskTitle: "請求書を送る", summary: "直した commit c0ffee1 を push する", detail: "diff --git a/src/a.ts b/src/a.ts\n+fixed", stage: "承認待ち", failure: null, nextStep: null }] };
+    const pushInbox: InboxView = { ...emptyInbox, writes: [{ id: "w3", taskId: "t1", taskTitle: "請求書を送る", summary: "直した commit c0ffee1 を push する", detail: "diff --git a/src/a.ts b/src/a.ts\n+fixed", stage: "承認待ち", failure: null, nextStep: null, sharedWith: [] }] };
     render(<App api={fakeApi(cards, undefined, {}, pushInbox).api} />);
     fireEvent.click(await screen.findByRole("button", { name: /承認/ }));
     const request = (await screen.findByText("直した commit c0ffee1 を push する")).closest("article")!;
     assert.include(request.textContent, "diff --git a/src/a.ts b/src/a.ts");
+  });
+
+  it("書き込む対象の事実をほかの開いている Task も持っていれば、承認する前にその Task を知らせる", async () => {
+    const sharedInbox: InboxView = {
+      ...emptyInbox,
+      writes: [{ id: "w4", taskId: "t1", taskTitle: "請求書を送る", summary: "メールをアーカイブする", detail: null, stage: "承認待ち", failure: null, nextStep: null, sharedWith: [{ id: "t2", title: "リリースノートを書く" }, { id: "t5", title: "経費を精算する" }] }],
+    };
+    render(<App api={fakeApi(cards, undefined, {}, sharedInbox).api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /承認/ }));
+    const request = (await screen.findByText("メールをアーカイブする")).closest("article")!;
+    assert.include(request.textContent, "この事実は「リリースノートを書く」「経費を精算する」にも付いています");
   });
 
   it("書き込めなかったものは、理由を見せる", async () => {

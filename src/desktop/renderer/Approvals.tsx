@@ -23,6 +23,11 @@ export function Approvals(props: { writes: ReadonlyArray<WriteView>; onCommand: 
                   {write.detail !== null && <pre className="ui-outgoing-detail">{write.detail}</pre>}
                 </div>
               </figure>
+              {write.sharedWith.length > 0 && (
+                <p className="ui-sub" role="note">
+                  この事実は{write.sharedWith.map((task) => `「${task.title}」`).join("")}にも付いています。書き込むと、その Task にも響きます
+                </p>
+              )}
               <div className="ui-decide-actions">
                 <Button tone="primary" size="lg" onClick={() => props.onCommand({ _tag: "ApproveWrite", id: write.id })}>
                   承認して書き込む
