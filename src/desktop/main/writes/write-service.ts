@@ -21,6 +21,8 @@ import { WRITE_OPERATIONS, WriteProvider } from "./write-provider.js";
 import { allowed, AutonomyPolicy, clearOperationLimit, type Level, limitOf, setOperationLimit } from "../../../domain/autonomy/autonomy-policy.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { AGENT_OPERATIONS } from "../agent/agent-operations.js";
+import { makeKeyedLock } from "../../../store/keyed-lock.js";
+import { Denied } from "../../../domain/denied.js";
 
 export const writes = documentsOf("write", Write);
 // PC に 1 つなので、決まった ID で 1 件だけ持つ
@@ -72,6 +74,10 @@ export class WriteService extends Context.Service<
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
       const items = yield* SourceItemStore;
+      // 外への問い合わせ（inspect）を待つあいだに同じ書き込み・同じ Action Item の処理が追い越すと、確かめが両方で通って二重に書き込むため、
+      // 「読み直して確かめ、書き込み中・承認待ちを保存する」までを、書き込みごと・頼む元ごとに 1 本ずつ通す（問い合わせと書き込みそのものは鍵の外で待つ）
+      const lock = yield* makeKeyedLock;
+      const writesOfItem = (itemId: string) => Effect.map(writes.all(), (all) => all.filter((w) => w.requestedBy.type === "actionItem" && w.requestedBy.actionItemId === itemId));
 
       const viewOf = (write: Write) =>
         Effect.gen(function* () {
@@ -94,38 +100,43 @@ export class WriteService extends Context.Service<
           const item = itemsOf(plan).find((entry) => entry.id === itemId);
           const how = item?.definition.how;
           if (item === undefined || how?.type !== "write") return { ok: false, reason: "書き込みで果たされる Action Item だけ" } as const;
-          const open = (yield* writes.all()).some((w) => w.requestedBy.type === "actionItem" && w.requestedBy.actionItemId === itemId && OPEN_STAGES.has(w.stage));
           const params = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(how.paramsJson).pipe(Effect.orElseSucceed(() => ({})));
           const inspection = yield* provider.inspect(how.subjectUri, how.operation, params);
           if (inspection.ready === "書き込めない") return { ok: false, reason: inspection.reason ?? "書き込める状態のときだけ" } as const;
           const turn = turnOf(plan, itemId);
-          const requested = yield* requestWrite(
-            {
-              id: yield* ids.next,
-              subject: { uri: how.subjectUri },
-              place: null,
-              operation: how.operation,
-              params,
-              version: inspection.version,
-              summary: inspection.summary,
-              requestedBy: { type: "actionItem", taskId, actionItemId: itemId },
-            },
-            user,
-            {
-              way: "Action Item",
-              item: item.status !== "まだ" ? "済んでいる" : turn === "番が来ている" ? "番が来ていて、まだ" : "番待ち",
-              sameAsDefinition: true,
-              openWrite: open,
-              policy: "ユーザーが頼む・承認する",
-              planVersion: "計画の版のまま",
-              taskColumn: task.value.status === "完了待ち" ? "完了待ち" : "やること",
-              trigger: how.trigger,
-              autoTried: false,
-            },
-            inspection.ready,
-          ).pipe(Effect.result);
+          const requested = yield* lock(`item:${itemId}`)(
+            Effect.gen(function* () {
+              const open = (yield* writesOfItem(itemId)).some((w) => OPEN_STAGES.has(w.stage));
+              const asked = yield* requestWrite(
+                {
+                  id: yield* ids.next,
+                  subject: { uri: how.subjectUri },
+                  place: null,
+                  operation: how.operation,
+                  params,
+                  version: inspection.version,
+                  summary: inspection.summary,
+                  requestedBy: { type: "actionItem", taskId, actionItemId: itemId },
+                },
+                user,
+                {
+                  way: "Action Item",
+                  item: item.status !== "まだ" ? "済んでいる" : turn === "番が来ている" ? "番が来ていて、まだ" : "番待ち",
+                  sameAsDefinition: true,
+                  openWrite: open,
+                  policy: "ユーザーが頼む・承認する",
+                  planVersion: "計画の版のまま",
+                  taskColumn: task.value.status === "完了待ち" ? "完了待ち" : "やること",
+                  trigger: how.trigger,
+                  autoTried: false,
+                },
+                inspection.ready,
+              ).pipe(Effect.result);
+              if (asked._tag === "Success") yield* writes.save(asked.success);
+              return asked;
+            }),
+          );
           if (requested._tag === "Failure") return { ok: false, reason: requested.failure.reason } as const;
-          yield* writes.save(requested.success);
           return { ok: true, value: yield* viewOf(requested.success) } as const;
         });
 
@@ -164,10 +175,17 @@ export class WriteService extends Context.Service<
           const found = yield* writes.find(writeId);
           if (Option.isNone(found)) return { ok: false, reason: "書き込みが見つかりません" } as const;
           const inspection = yield* provider.inspect(found.value.subject.uri, found.value.operation, found.value.params);
-          const approved = yield* approve(found.value, user, inspection.version === found.value.version ? "見せた版のまま" : "変わった", inspection.ready).pipe(Effect.result);
+          const approved = yield* lock(`write:${writeId}`)(
+            Effect.gen(function* () {
+              const latest = yield* writes.find(writeId);
+              if (Option.isNone(latest)) return yield* Effect.result(Effect.fail(new Denied({ entity: "write", operation: "approve", reason: "書き込みが見つかりません" })));
+              const result = yield* approve(latest.value, user, inspection.version === latest.value.version ? "見せた版のまま" : "変わった", inspection.ready).pipe(Effect.result);
+              // 書き込む前に「書き込み中」を保存する（書いている途中でアプリが止まっても、やり直さずに確かめられるように）
+              if (result._tag === "Success") yield* writes.save(result.success);
+              return result;
+            }),
+          );
           if (approved._tag === "Failure") return { ok: false, reason: approved.failure.reason } as const;
-          // 書き込む前に「書き込み中」を保存する（書いている途中でアプリが止まっても、やり直さずに確かめられるように）
-          yield* writes.save(approved.success);
           const outcome = yield* provider.execute(approved.success.subject.uri, approved.success.operation, approved.success.params, approved.success.version);
           const done = outcome.ok ? yield* Effect.orDie(succeed(approved.success, { kind: "target" })) : yield* Effect.orDie(fail(approved.success, { kind: "target" }, outcome.kind, outcome.message));
           yield* writes.save(done);
@@ -188,25 +206,30 @@ export class WriteService extends Context.Service<
       const deliver = (task: Task, effect: CompletionEffect) =>
         Effect.gen(function* () {
           const inspection = yield* provider.inspect(effect.subject.uri, effect.operation, effect.params);
-          const open = (yield* writes.all()).some((w) => w.requestedBy.type === "completionEffect" && w.requestedBy.effectId === effect.id && OPEN_STAGES.has(w.stage));
-          const asked = yield* requestWrite(
-            {
-              id: effect.writeId ?? (yield* ids.next),
-              subject: effect.subject,
-              place: null,
-              operation: effect.operation,
-              params: effect.params,
-              version: inspection.version,
-              summary: inspection.summary,
-              requestedBy: { type: "completionEffect", taskId: task.id, effectId: effect.id },
-            },
-            app,
-            { way: "完了したときにすること", confirmed: true, openWrite: open, version: effect.version === null ? "版を持たない" : effect.version === inspection.version ? "見せた版のまま" : "変わった" },
-            inspection.ready,
-          ).pipe(Effect.result);
+          const asked = yield* lock(`effect:${effect.id}`)(
+            Effect.gen(function* () {
+              const open = (yield* writes.all()).some((w) => w.requestedBy.type === "completionEffect" && w.requestedBy.effectId === effect.id && OPEN_STAGES.has(w.stage));
+              const result = yield* requestWrite(
+                {
+                  id: effect.writeId ?? (yield* ids.next),
+                  subject: effect.subject,
+                  place: null,
+                  operation: effect.operation,
+                  params: effect.params,
+                  version: inspection.version,
+                  summary: inspection.summary,
+                  requestedBy: { type: "completionEffect", taskId: task.id, effectId: effect.id },
+                },
+                app,
+                { way: "完了したときにすること", confirmed: true, openWrite: open, version: effect.version === null ? "版を持たない" : effect.version === inspection.version ? "見せた版のまま" : "変わった" },
+                inspection.ready,
+              ).pipe(Effect.result);
+              // 書き込む前に「書き込み中」を保存する（途中で止まっても、やり直さずに確かめられるように）
+              if (result._tag === "Success") yield* writes.save(result.success);
+              return result;
+            }),
+          );
           if (asked._tag === "Failure") return { effect: yield* Effect.orDie(failedEffect(effect, app)), problem: inspection.reason ?? asked.failure.reason };
-          // 書き込む前に「書き込み中」を保存する（途中で止まっても、やり直さずに確かめられるように）
-          yield* writes.save(asked.success);
           const outcome = yield* provider.execute(asked.success.subject.uri, asked.success.operation, asked.success.params, asked.success.version);
           const done = outcome.ok ? yield* Effect.orDie(succeed(asked.success, { kind: "target" })) : yield* Effect.orDie(fail(asked.success, { kind: "target" }, outcome.kind, outcome.message));
           yield* writes.save(done);
@@ -292,39 +315,47 @@ export class WriteService extends Context.Service<
               const limit = limitOf(policy, how.operation);
               const decision = allowed(level, limit, own.has(how.subjectUri) ? "その Task の事実そのもの" : "ほかの対象（同じアカウントでも）");
               if (decision !== "自動でやる") continue;
-              const earlier = (yield* writes.all()).filter((w) => w.requestedBy.type === "actionItem" && w.requestedBy.taskId === task.id && w.requestedBy.actionItemId === item.id);
               const params = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(how.paramsJson).pipe(Effect.orElseSucceed(() => ({})));
               const inspection = yield* provider.inspect(how.subjectUri, how.operation, params);
-              const requested = yield* requestWrite(
-                {
-                  id: yield* ids.next,
-                  subject: { uri: how.subjectUri },
-                  place: null,
-                  operation: how.operation,
-                  params,
-                  version: inspection.version,
-                  summary: inspection.summary,
-                  requestedBy: { type: "actionItem", taskId: task.id, actionItemId: item.id },
-                },
-                app,
-                {
-                  way: "Action Item",
-                  item: "番が来ていて、まだ",
-                  sameAsDefinition: true,
-                  openWrite: earlier.some((w) => OPEN_STAGES.has(w.stage)),
-                  policy: decision,
-                  // 計画を立てたときの版を Action Item がまだ持たないので、版を持つ操作は確かめられないとして自動では書かない（fail closed）
-                  planVersion: inspection.version === null ? "計画の版のまま" : "変わった",
-                  taskColumn: "やること",
-                  trigger: how.trigger,
-                  autoTried: earlier.some((w) => w.approval?.by === "自動でやってよい範囲"),
-                },
-                inspection.ready,
-              ).pipe(Effect.option);
-              if (Option.isNone(requested) || requested.value.approval === null) continue;
-              // あとで範囲を変えても、なぜ書き込んだかを追えるよう、そのときの操作と上限を残す（write.spec）
-              const approved: Write = { ...requested.value, approval: { ...requested.value.approval, policy: { operation: how.operation, limit: limit === "決めていない" ? "ローカルの書き込み" : limit } } };
-              yield* writes.save(approved);
+              const reserved = yield* lock(`item:${item.id}`)(
+                Effect.gen(function* () {
+                  // 問い合わせを待つあいだに、ほかの autoRun や頼みが同じ Action Item に書き込みを作っているかもしれないので、ここで読む
+                  const earlier = (yield* writesOfItem(item.id)).filter((w) => w.requestedBy.type === "actionItem" && w.requestedBy.taskId === task.id);
+                  const requested = yield* requestWrite(
+                    {
+                      id: yield* ids.next,
+                      subject: { uri: how.subjectUri },
+                      place: null,
+                      operation: how.operation,
+                      params,
+                      version: inspection.version,
+                      summary: inspection.summary,
+                      requestedBy: { type: "actionItem", taskId: task.id, actionItemId: item.id },
+                    },
+                    app,
+                    {
+                      way: "Action Item",
+                      item: "番が来ていて、まだ",
+                      sameAsDefinition: true,
+                      openWrite: earlier.some((w) => OPEN_STAGES.has(w.stage)),
+                      policy: decision,
+                      // 計画を立てたときの版を Action Item がまだ持たないので、版を持つ操作は確かめられないとして自動では書かない（fail closed）
+                      planVersion: inspection.version === null ? "計画の版のまま" : "変わった",
+                      taskColumn: "やること",
+                      trigger: how.trigger,
+                      autoTried: earlier.some((w) => w.approval?.by === "自動でやってよい範囲"),
+                    },
+                    inspection.ready,
+                  ).pipe(Effect.option);
+                  if (Option.isNone(requested) || requested.value.approval === null) return Option.none<Write>();
+                  // あとで範囲を変えても、なぜ書き込んだかを追えるよう、そのときの操作と上限を残す（write.spec）
+                  const approved: Write = { ...requested.value, approval: { ...requested.value.approval, policy: { operation: how.operation, limit: limit === "決めていない" ? "ローカルの書き込み" : limit } } };
+                  yield* writes.save(approved);
+                  return Option.some(approved);
+                }),
+              );
+              if (Option.isNone(reserved)) continue;
+              const approved = reserved.value;
               const outcome = yield* provider.execute(approved.subject.uri, approved.operation, approved.params, approved.version);
               const done = outcome.ok ? yield* Effect.orDie(succeed(approved, { kind: "target" })) : yield* Effect.orDie(fail(approved, { kind: "target" }, outcome.kind, outcome.message));
               yield* writes.save(done);

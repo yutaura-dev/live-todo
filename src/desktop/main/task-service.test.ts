@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { DateTime, Effect, Layer } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as Spec from "../../../specs/task.spec.ts";
 import { StoreDatabase } from "../../store/database.js";
@@ -10,7 +10,16 @@ import { WriteProvider } from "./writes/write-provider.js";
 import { agentTest } from "../../llm/agent/test-double.js";
 import { unanswered } from "../../llm/shared/answer.js";
 import { desktopLayer } from "./layer.js";
-import { Calendar } from "./prioritizer.js";
+import { Calendar, Prioritizer } from "./prioritizer.js";
+import { create } from "../../domain/task/task.js";
+import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
+import { decisionsTest } from "../../llm/decision/test-double.js";
+import { DocumentStore } from "../../store/document-store.js";
+import { PrioritizationStore } from "../../store/prioritization-store.js";
+import { SourceItemStore } from "../../store/source-item-store.js";
+import { TaskStore } from "../../store/task-store.js";
+import { AiServices } from "./ai/ai-services.js";
+import { Planner } from "./plan/planner.js";
 import { sequentialIds, TaskService } from "./task-service.js";
 
 const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
@@ -93,4 +102,34 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       assert.deepStrictEqual(yield* service.command({ _tag: "ClearPriority", id: "t1" }), { ok: false, reason: "ユーザーが決めたときだけ" });
     }).pipe(Effect.provide(layer)));
+
+  it.effect("優先度を決め直している途中で別の口から完了にした Task は、決め直したあとも完了のまま", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const refused = { now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") };
+    const waitThenRefuse = () =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(reached, undefined);
+        yield* Deferred.await(gate);
+        return refused;
+      });
+    const d = decisionsTest({ [priorityLevelQuestion.purpose]: waitThenRefuse, [blockingNowQuestion.purpose]: () => Effect.map(waitThenRefuse(), () => ({ now: unanswered("Refused") })) });
+    const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+    const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(AiServices.fromContext.pipe(Layer.provide(d.layer))), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
+    const core = Layer.mergeAll(prioritizer, sequentialIds("t")).pipe(Layer.provideMerge(stores));
+    const blocking = TaskService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)))));
+    return Effect.gen(function* () {
+      yield* at("2026-11-28T09:00:00Z");
+      const store = yield* TaskStore;
+      const service = yield* TaskService;
+      yield* store.save(yield* create({ id: "t1", title: "請求書を送る", actor: { kind: "user" }, origin: "手で足した" }));
+      yield* store.save(yield* create({ id: "t2", title: "見積もりを出す", actor: { kind: "user" }, origin: "手で足した" }));
+      const refreshing = yield* Effect.forkChild(service.refreshAll());
+      yield* Deferred.await(reached);
+      assert.isTrue((yield* service.command({ _tag: "CompleteTask", id: "t2" })).ok);
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(refreshing);
+      assert.strictEqual(Option.getOrThrow(yield* store.find("t2")).status, "終わった");
+    }).pipe(Effect.provide(blocking));
+  });
 });

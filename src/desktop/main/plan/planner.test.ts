@@ -1,12 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { itemEffortQuestion, optionAspectsQuestion, priorityLevelQuestion, recommendationQuestion } from "../../../llm/decision/questions/index.js";
 import { classified, decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
-import { create, type Task } from "../../../domain/task/task.js";
+import { create, receive, type Task } from "../../../domain/task/task.js";
 import { effectsOf, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -174,6 +174,48 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
         ),
       ),
     ));
+
+  it.effect("選んでから考える計画を書いているあいだに同じ Task へ入った変更と出来事は、選んだあとも残る", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const later = { plan: { type: "serial" as const, items: [{ type: "item" as const, title: "原因を調べる", due: null, completes: true, how: { type: "human" as const, place: null } }] } };
+    const layer = layerWith(() => answered(draft), undefined, {
+      generation: {
+        [planWriting.purpose]: (input) =>
+          (input as { direction: string | null }).direction === null
+            ? answered(draft)
+            : Effect.gen(function* () {
+                yield* Deferred.succeed(reached, undefined);
+                yield* Deferred.await(gate);
+                return answered(later);
+              }),
+      },
+    });
+    return Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "PR を読む") });
+      const decision = idOf(yield* reload, "merge するか決める");
+      const choosing = yield* Effect.forkChild(planner.act("t1", { _tag: "ChooseOption", itemId: decision, option: 1 }));
+      yield* Deferred.await(reached);
+      const fact = yield* receive(yield* reload, { kind: "agent" }, "事実", { brief: "CI が通った" }, "fact:s1");
+      yield* (yield* TaskStore).save({ ...fact, sourceItemIds: ["s1"] });
+      yield* Deferred.succeed(gate, undefined);
+      assert.deepStrictEqual(yield* Fiber.join(choosing), { ok: true, value: null });
+      const task = yield* reload;
+      const branch = task.plan!.nodes.find((node) => node.type === "branch");
+      assert.deepStrictEqual(
+        {
+          brief: task.brief,
+          sourceItemIds: task.sourceItemIds,
+          branchFilled: branch?.type === "branch" && branch.plan !== null,
+          factNoted: task.history.some((activity) => activity.cause === "fact:s1"),
+          chosenNoted: task.history.some((activity) => activity.changes.some((change) => change.field === "Action Item の進み" && change.target === decision)),
+        },
+        { brief: "CI が通った", sourceItemIds: ["s1"], branchFilled: true, factNoted: true, chosenNoted: true },
+      );
+    }).pipe(Effect.provide(layer));
+  });
 });
 
 describe("選ぶ分かれ道の、得るもの・失うものとおすすめ（action-definition.value.ts の Option・Decision）", () => {

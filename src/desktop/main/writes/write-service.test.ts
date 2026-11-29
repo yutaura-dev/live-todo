@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { fromDrafts } from "../../../domain/plan/plan.js";
 import { complete, create, revisePlan } from "../../../domain/task/task.js";
@@ -18,12 +18,12 @@ import { type Inspection, WriteProvider, type WriteOutcome } from "./write-provi
 import { checklistOf, WriteService, writes } from "./write-service.js";
 import { effectsOf } from "../../../domain/plan/plan.js";
 
-function layerWith(opts: { inspect?: () => Inspection; outcome?: WriteOutcome; outcomeOf?: () => WriteOutcome } = {}) {
+function layerWith(opts: { inspect?: () => Inspection; inspectWith?: () => Effect.Effect<Inspection>; outcome?: WriteOutcome; outcomeOf?: () => WriteOutcome } = {}) {
   const executed: string[] = [];
   const provider = Layer.succeed(
     WriteProvider,
     WriteProvider.of({
-      inspect: () => Effect.succeed(opts.inspect?.() ?? { ready: "書き込める", version: "abc", summary: "squash で merge する", reason: null }),
+      inspect: () => opts.inspectWith?.() ?? Effect.succeed(opts.inspect?.() ?? { ready: "書き込める", version: "abc", summary: "squash で merge する", reason: null }),
       execute: (uri) =>
         Effect.sync(() => {
           executed.push(uri);
@@ -124,6 +124,41 @@ describe("WriteService（承認がなければ書き込まない）", () => {
       yield* service.recover();
       assert.deepStrictEqual(Option.map(yield* writes.find(asked.id), (w): ReadonlyArray<string | undefined> => [w.stage, w.failure?.kind]), Option.some<ReadonlyArray<string | undefined>>(["失敗", "書けたか確かめられない"]));
       assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  /** 呼ばれた回数を数え、skip 回目より後の問い合わせは gate が開くまで返さない（2 本の処理を問い合わせの途中で重ねるため） */
+  const heldInspect = (inspection: Inspection, skip: number) => {
+    const gate = Deferred.makeUnsafe<void>();
+    const state = { calls: 0 };
+    const inspectWith = () =>
+      Effect.gen(function* () {
+        state.calls++;
+        if (state.calls > skip) yield* Deferred.await(gate);
+        return inspection;
+      });
+    const bothWaiting = (n: number) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < 1000 && state.calls < n; i++) yield* Effect.yieldNow;
+        assert.isAtLeast(state.calls, n);
+        yield* Deferred.succeed(gate, undefined);
+      });
+    return { inspectWith, bothWaiting };
+  };
+
+  it.effect("同じ書き込みを続けて 2 回承認しても、書き込み先には 1 回だけ書き込む", () => {
+    const held = heldInspect({ ready: "書き込める", version: "abc", summary: "squash で merge する", reason: null }, 1);
+    const { executed, layer } = layerWith({ inspectWith: held.inspectWith });
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const reply = yield* service.requestFromItem("t1", "a1");
+      const id = reply.ok ? reply.value.id : "";
+      const approving = yield* Effect.forkChild(Effect.all([service.approve(id), service.approve(id)], { concurrency: "unbounded" }));
+      yield* held.bothWaiting(3);
+      const replies = yield* Fiber.join(approving);
+      assert.deepStrictEqual(executed, ["github://me@github.com/acme/app/pull/42"]);
+      assert.strictEqual(replies.filter((r) => r.ok).length, 1);
     }).pipe(Effect.provide(layer));
   });
 
@@ -257,6 +292,21 @@ describe("WriteService（承認がなければ書き込まない）", () => {
         const [write] = yield* writes.all();
         assert.deepStrictEqual(write?.approval?.policy, { operation: "github.merge", limit: "外への書き込み（本番）" });
         assert.strictEqual((yield* taskOf).status, "終わった");
+      }).pipe(Effect.provide(layer));
+    });
+
+    it.effect("自動の書き込みが 2 本同時に走っても、書き込み先には 1 回だけ書き込む", () => {
+      const held = heldInspect({ ready: "書き込める", version: null, summary: "merge", reason: null }, 0);
+      const { executed, layer } = layerWith({ inspectWith: held.inspectWith });
+      return Effect.gen(function* () {
+        yield* seedAuto("github://me@github.com/acme/app/pull/42", true);
+        const service = yield* WriteService;
+        yield* service.setLimit("github.merge", "外への書き込み（本番）");
+        const running = yield* Effect.forkChild(Effect.all([service.autoRun(), service.autoRun()], { concurrency: "unbounded" }));
+        yield* held.bothWaiting(2);
+        yield* Fiber.join(running);
+        assert.deepStrictEqual(executed, ["github://me@github.com/acme/app/pull/42"]);
+        assert.strictEqual((yield* writes.all()).length, 1);
       }).pipe(Effect.provide(layer));
     });
 
