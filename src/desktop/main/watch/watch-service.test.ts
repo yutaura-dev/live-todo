@@ -23,7 +23,8 @@ import { Delivery } from "../ingest/delivery.js";
 import { Ingestor, type Observed } from "../ingest/ingestor.js";
 import { Receiver } from "../ingest/receiver.js";
 import { Router } from "../ingest/router.js";
-import { AccountService } from "../sources/account-service.js";
+import { connect as connectAccount, reject } from "../../../domain/account/account.js";
+import { AccountService, accounts } from "../sources/account-service.js";
 import { SourceGateway } from "../sources/gateway.js";
 import { ConditionChecker, type ConditionVerdict } from "./condition-checker.js";
 import { type InvolvedEntry, type Inspection, InvolvedProvider } from "./involved.js";
@@ -282,5 +283,55 @@ describe(`${specOf(Spec.listed)}（関わっている PR を見張り、一覧�
       world.inspection = rows("あり");
       yield* (yield* WatchService).runOnce();
       assert.deepStrictEqual([Option.getOrThrow(yield* watchTargets.find(PR)).reason, world.calls, yield* rowOf("conflict")], ["両方", 1, "あり"]);
+    }).pipe(Effect.provide(layer)));
+});
+
+const account = Effect.map(accounts.find("github-work"), Option.getOrThrow);
+const rejectAccount = Effect.gen(function* () {
+  yield* accounts.save(yield* reject(yield* account, { kind: "sync" }, "トークンが切れた"));
+});
+const reconnect = Effect.gen(function* () {
+  yield* accounts.save(yield* connectAccount(yield* account, { kind: "user" }, "通った"));
+});
+const target = Effect.map(watchTargets.find(PR), Option.getOrThrow);
+
+describe("アカウントの状態に合わせて、見張りを止める・続ける・やめる", () => {
+  it.effect(specOf(Spec.pause) + "：つなぎ直しが要るアカウントの対象は止め、確かめない", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      yield* seed([waitMerge]);
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      yield* rejectAccount;
+      yield* later(60);
+      yield* watch.runOnce();
+      assert.deepStrictEqual([(yield* target).paused, world.calls], [true, 1]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.resume) + "：つなぎ直したら、すぐ続きから確かめる", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      yield* seed([waitMerge]);
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      yield* rejectAccount;
+      yield* watch.runOnce();
+      yield* reconnect;
+      yield* watch.runOnce();
+      assert.deepStrictEqual([(yield* target).paused, world.calls], [false, 2]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.drop) + "：アカウントを外したら見張らず、待っていた Action Item に達成できないと知らせる", () =>
+    Effect.gen(function* () {
+      yield* connect;
+      yield* seed([waitMerge]);
+      const watch = yield* WatchService;
+      yield* watch.runOnce();
+      yield* (yield* AccountService).remove("github-work");
+      const changed = yield* watch.runOnce();
+      assert.deepStrictEqual([changed, (yield* waitItem).observed, (yield* target).reason], [["t1"], "達成できない", "見張らない"]);
+      yield* later(60);
+      yield* watch.runOnce();
+      assert.deepStrictEqual([(yield* target).reason, world.calls], ["見張らない", 1]);
     }).pipe(Effect.provide(layer)));
 });

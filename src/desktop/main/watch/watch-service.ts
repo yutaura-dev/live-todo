@@ -2,7 +2,7 @@ import { Context, DateTime, Effect, Layer, Option } from "effect";
 import type { Account } from "../../../domain/account/account.js";
 import { conditionOf, finishByCondition, itemsOf, observeCondition, type PlanGroup, resetCondition, turnOf } from "../../../domain/plan/plan.js";
 import type { Task } from "../../../domain/task/task.js";
-import { addWaiter, type Change, check, listed, removeWaiter, revisionChanged, startWatching, unlisted, type WaitingItem, WatchTarget } from "../../../domain/watch/watch-target.js";
+import { addWaiter, type Change, check, drop, listed, pause, removeWaiter, resume, revisionChanged, startWatching, unlisted, type WaitingItem, WatchTarget } from "../../../domain/watch/watch-target.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import { Delivery } from "../ingest/delivery.js";
@@ -15,6 +15,7 @@ import { INVOLVED_STREAM, type InvolvedEntry, InvolvedProvider } from "./involve
 export const watchTargets = documentsOf("watch-target", WatchTarget);
 
 const sync = { kind: "sync" } as const;
+const app = { kind: "app" } as const;
 type Waiter = { readonly item: WaitingItem; readonly name: string };
 
 function waitersOf(tasks: ReadonlyArray<Task>): Map<string, Waiter[]> {
@@ -110,10 +111,21 @@ export class WatchService extends Context.Service<WatchService, { runOnce(): Eff
           return fingerprint;
         });
 
+      /** アカウントを外したので、待っていた Action Item は、もう成り立ちようがない（watch-target.spec の drop） */
+      const tellUnreachable = (item: WaitingItem, changed: string[]) =>
+        Effect.gen(function* () {
+          const task = Option.getOrUndefined(yield* tasks.find(item.taskId));
+          if (task === undefined || task.plan === null) return;
+          const next = yield* applyVerdict(task.plan, item.actionItemId, "達成できない");
+          if (next === task.plan) return;
+          if ((yield* planner.progressed(task, next, sync, item.actionItemId)).ok) changed.push(task.id);
+        });
+
       const runOnce = () =>
         Effect.gen(function* () {
           const now = DateTime.formatIso(yield* DateTime.now);
-          const connected = (yield* accounts.all()).filter((account) => account.status === "つないでいる");
+          const allAccounts = yield* accounts.all();
+          const connected = allAccounts.filter((account) => account.status === "つないでいる");
           const waiting = waitersOf(yield* tasks.listForBoard());
           const { entries, listedOrigins } = yield* listInvolved(connected);
           const existing = new Map((yield* watchTargets.all()).map((target) => [target.id, target]));
@@ -123,6 +135,17 @@ export class WatchService extends Context.Service<WatchService, { runOnce(): Eff
             const waiters = waiting.get(subject) ?? [];
             const entry = entries.get(subject);
             const found = existing.get(subject);
+            const origin = originOf(subject);
+            const accountStatus = allAccounts.find((a) => a.origin === origin)?.status;
+
+            // 外したアカウントの対象は見張らない。待つ Action Item から作り直すと、外すたびに見張りが立ち直ってしまうので、ここで打ち切る
+            if (accountStatus === "外した") {
+              if (found === undefined || found.reason === "見張らない") continue;
+              for (const item of found.waitingItems) yield* tellUnreachable(item, changed);
+              yield* watchTargets.save(yield* Effect.orDie(drop(found, app)));
+              continue;
+            }
+
             // 一覧に載っていれば「関わっている」で始め、待つ Action Item は addWaiter で足す（理由が「両方」になる）
             let target = found ?? (yield* Effect.orDie(entry !== undefined ? startWatching(sync, "関わっている", subject, [], now) : startWatching(sync, "待っている", subject, waiters.map((w) => w.item), now)));
             for (const waiter of waiters) target = yield* Effect.orDie(addWaiter(target, sync, waiter.item, now));
@@ -130,7 +153,8 @@ export class WatchService extends Context.Service<WatchService, { runOnce(): Eff
               if (!waiters.some((w) => w.item.taskId === item.taskId && w.item.actionItemId === item.actionItemId)) target = yield* Effect.orDie(removeWaiter(target, sync, item));
             }
 
-            const origin = originOf(subject);
+            if (accountStatus === "つなぎ直しが要る" && !target.paused) target = yield* Effect.orDie(pause(target, app));
+            if (accountStatus === "つないでいる" && target.paused) target = yield* Effect.orDie(resume(target, app, now));
             if (entry !== undefined) {
               if (!inList(target)) target = yield* Effect.orDie(listed(target, sync, now));
               else if (target.revision !== null && target.revision !== entry.revision) target = yield* Effect.orDie(revisionChanged(target, sync, now));
