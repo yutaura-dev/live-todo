@@ -25,6 +25,8 @@ export class TaskStore extends Context.Service<
     find(id: string): Effect.Effect<Option.Option<Task>, StoreCorrupted>;
     /** ボードに出す Task（やらないことにした・まとめた Task は出さない） */
     listForBoard(): Effect.Effect<ReadonlyArray<Task>, StoreCorrupted>;
+    /** この事実を持つ Task（ボードに出ない、やらないことにした・まとめた Task も含める） */
+    listHolding(sourceItemId: string): Effect.Effect<ReadonlyArray<Task>, StoreCorrupted>;
   }
 >()("live-todo/store/TaskStore") {
   static readonly layer = Layer.effect(
@@ -118,6 +120,13 @@ export class TaskStore extends Context.Service<
           return all.filter((task) => task.closure === null || task.closure.outcome === "done");
         });
 
+      const listHolding = (sourceItemId: string) =>
+        Effect.gen(function* () {
+          const rows = yield* db.select().from(tasks).orderBy(asc(tasks.createdAt)).pipe(Effect.orDie);
+          const holding = rows.filter((row) => (JSON.parse(row.sourceItemIds) as ReadonlyArray<string>).includes(sourceItemId));
+          return yield* load(holding);
+        });
+
       const save = (task: Task) => lock(task.id)(saveRow(task));
 
       const update = <E, R>(id: string, change: (task: Task) => Effect.Effect<Task, E, R>) =>
@@ -131,7 +140,7 @@ export class TaskStore extends Context.Service<
           }),
         );
 
-      return TaskStore.of({ save, update, find, listForBoard });
+      return TaskStore.of({ save, update, find, listForBoard, listHolding });
     }),
   );
 }

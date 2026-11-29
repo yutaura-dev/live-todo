@@ -51,6 +51,8 @@ export type WriteRequest =
       taskColumn: "やること" | "完了待ち";
       trigger: "auto" | "on_request";
       autoTried: boolean;
+      /** 自動でやってよい範囲で頼むときの、その操作のそのときの上限（承認に残す。ユーザーが頼むなら要らない） */
+      limit?: string;
     }
   | { way: "完了したときにすること"; confirmed: boolean; openWrite: boolean; version: "版を持たない" | "見せた版のまま" | "変わった" };
 
@@ -81,6 +83,8 @@ export const requestWrite = Effect.fn("Write.request")(function* (content: Write
     yield* ensure(request.taskColumn === "やること", "自動で書き込むのは、Task がやることのときだけ（完了待ちでは、ユーザーが頼む）");
     yield* ensure(request.planVersion === "計画の版のまま", "自動で書き込むのは、計画を立てたときの版が今も同じときだけ");
     yield* ensure(!request.autoTried, "自動で頼むのは、Action Item ごとに 1 回だけ（失敗したあとはユーザーが頼む）");
+    // spec にはない、実装の入力の検証（上限なしに自動で承認すると、あとで範囲を変えたときに、なぜ書き込んだかを追えない）
+    yield* ensure(request.limit !== undefined, "自動でやってよい範囲で頼むときは、そのときの上限を残す");
   }
   if (request.way === "Action Item") {
     yield* ensure(request.item === "番が来ていて、まだ", "Action Item に番が来ていて、まだ済んでいないときだけ");
@@ -92,11 +96,16 @@ export const requestWrite = Effect.fn("Write.request")(function* (content: Write
     yield* ensure(request.version !== "変わった", "版を持つ操作なら、見せたときの版が今も同じときだけ");
   }
   const now = yield* nowIso;
-  const approved = request.way === "完了したときにすること" || actor.kind === "app";
+  const approval: Write["approval"] =
+    request.way === "完了したときにすること"
+      ? { by: "完了のボタン", at: now, policy: null }
+      : actor.kind === "app"
+        ? { by: "自動でやってよい範囲", at: now, policy: { operation: content.operation, limit: request.limit! } }
+        : null;
   const write: Write = {
     ...content,
-    stage: approved ? "書き込み中" : "承認待ち",
-    approval: approved ? { by: request.way === "完了したときにすること" ? "完了のボタン" : "自動でやってよい範囲", at: now, policy: null } : null,
+    stage: approval === null ? "承認待ち" : "書き込み中",
+    approval,
     created: null,
     failure: null,
     finishedAt: null,

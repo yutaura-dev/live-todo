@@ -21,6 +21,7 @@ import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { catalogOf, keepOwnEffects, Planner, treeOf } from "./planner.js";
+import { TargetVersions } from "../writes/target-versions.js";
 
 const draft = {
   plan: {
@@ -58,6 +59,14 @@ const tradeoffs = (input: unknown) => {
     ...options.flatMap((_o, o) =>
       aspects.map((_a, a) => [`option${o}_aspect${a}_better`, probability(a === 0 ? (o === 0 ? 0.95 : 0.05) : a === 1 ? (o === 0 ? 0.05 : 0.95) : 0.5)]),
     ),
+  ]);
+};
+/** どの観点にも選択肢の差がない（得るもの・失うものが作れない） */
+const noDifference = (input: unknown) => {
+  const { options, aspects } = input as AspectsInput;
+  return Object.fromEntries([
+    ...aspects.map((_a, a) => [`aspect${a}_differs`, probability(0.05)]),
+    ...options.flatMap((_o, o) => aspects.map((_a, a) => [`option${o}_aspect${a}_better`, probability(0.5)])),
   ]);
 };
 const echoDetails = (input: unknown) =>
@@ -114,6 +123,25 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
       ]);
       assert.strictEqual(task.completion, "未定");
     }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("計画を立てたとき、書き込みの Action Item に、書き込み先が答えた今の版と作る場所を持たせる（版を持つ操作を、この版のまま書き込むため）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      const how = itemsOf((yield* reload).plan!)[0]!.definition.how;
+      assert.deepStrictEqual(how.type === "write" ? [how.version, how.place] : how, ["head42", null]);
+    }).pipe(
+      Effect.provide(
+        layerWith(() =>
+          answered({
+            plan: {
+              type: "serial" as const,
+              items: [{ type: "item" as const, title: "merge する", due: null, completes: true, how: { type: "write" as const, subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: '{"method":"squash"}', trigger: "on_request" as const, placeUri: null } }],
+            },
+          }),
+        ),
+      ),
+      Effect.provide(Layer.succeed(TargetVersions, TargetVersions.of({ versionOf: () => Effect.succeed("head42") }))),
+    ));
 
   it.effect("手間が決まらなければ、重いほうに倒す（優先度を低く見積もらないため）", () =>
     Effect.gen(function* () {
@@ -339,7 +367,7 @@ describe("選んでから考える選択肢の、先の計画", () => {
     }).pipe(
       Effect.provide(
         laterWith(() => answered(laterChoice), {
-          decisions: { [optionAspectsQuestion.purpose]: (input) => ((input as { question: string }).question === "どう調べるか" ? {} : tradeoffs(input)) },
+          decisions: { [optionAspectsQuestion.purpose]: (input) => ((input as { question: string }).question === "どう調べるか" ? noDifference(input) : tradeoffs(input)) },
         }),
       ),
     ));
@@ -408,7 +436,7 @@ describe("選ぶ分かれ道の、得るもの・失うものとおすすめ（a
       const result = yield* (yield* Planner).revise(yield* seed);
       assert.isFalse(result.ok);
       assert.strictEqual((yield* reload).plan, null);
-    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { decisions: { [optionAspectsQuestion.purpose]: () => ({}) } }))));
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { decisions: { [optionAspectsQuestion.purpose]: noDifference } }))));
 
   it.effect("中身を Decisions の決めた観点のとおりに書けなければ、計画を立てられなかったことにする", () =>
     Effect.gen(function* () {
@@ -548,7 +576,7 @@ describe("下書きの how を計画の how にする（action-definition.value.
       [
         { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.review_submitted", label: "レビューが付く", afterStart: true, expectedWait: wait },
         { type: "human", place: { url: "https://www.nta.go.jp/", label: "国税庁のサイト" } },
-        { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.comment", paramsJson: "{}", trigger: "on_request", placeUri: "github://me@github.com/acme/app" },
+        { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.comment", paramsJson: "{}", trigger: "on_request", place: { uri: "github://me@github.com/acme/app" } },
       ],
     );
   });

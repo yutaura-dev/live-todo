@@ -20,6 +20,7 @@ import type { SourceGateway } from "./sources/gateway.js";
 import { SyncRunner } from "./sources/sync-runner.js";
 import type { WriteProvider } from "./writes/write-provider.js";
 import { WriteService } from "./writes/write-service.js";
+import { TargetVersions } from "./writes/target-versions.js";
 import { TaskService, type TaskIds } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { FixWorkspace } from "./agent/fix-workspace.js";
@@ -50,7 +51,9 @@ export const desktopLayer = (options: {
   const settings = AiSettingsService.layer.pipe(Layer.provide(Layer.mergeAll(stores, ai, options.connector)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provide(Layer.mergeAll(stores, options.calendar, ai)));
   const core = Layer.mergeAll(stores, prioritizer, ai, options.ids, options.gateway, options.calendar);
-  const base = Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)));
+  const writer = options.writer(stores);
+  const versions = TargetVersions.fromProvider.pipe(Layer.provide(writer));
+  const base = Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(Layer.mergeAll(core, versions))));
   const router = Router.layer.pipe(Layer.provide(base));
   const ingestor = Ingestor.layer.pipe(Layer.provide(base));
   const receiver = Receiver.layer.pipe(Layer.provide(base));
@@ -64,7 +67,7 @@ export const desktopLayer = (options: {
     ProposalService.layer.pipe(Layer.provide(base)),
     AccountService.layer.pipe(Layer.provide(base)),
     sync,
-    WriteService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.writer(stores)))),
+    WriteService.layer.pipe(Layer.provide(Layer.mergeAll(base, writer))),
     AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent, options.workspace ?? FixWorkspace.none))),
     RecurringService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.calendar))),
     WatchService.layer.pipe(

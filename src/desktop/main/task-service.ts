@@ -1,7 +1,13 @@
 import { withdraw as withdrawEffect } from "../../domain/completion-effect/completion-effect.js";
 import { randomUUID } from "node:crypto";
 import { Context, Effect, Layer, Option } from "effect";
-import { absorbMerged, complete, defineCompletionByHand, dismiss, markOf, mergeInto, reopen, setDue, splitOut, type Task, create, view, noteEffects } from "../../domain/task/task.js";
+import { absorbMerged, complete, defineCompletionByHand, detachFact, dismiss, markOf, mergeInto, receive, reopen, setDue, splitOut, type Task, create, view, noteEffects } from "../../domain/task/task.js";
+import { removeTask } from "../../domain/routing/routing.js";
+import { detachNeedsReplanQuestion, interpretDetach } from "../../llm/decision/questions/index.js";
+import { rewriteTaskWriting } from "../../llm/generation/writings/index.js";
+import { AiServices } from "./ai/ai-services.js";
+import { routings } from "./ingest/router.js";
+import { factMaterialOf, taskMaterialOf } from "./materials.js";
 import { isActiveRun } from "../../domain/agent/agent-run.js";
 import type { Prioritization } from "../../domain/priority/prioritization.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
@@ -11,6 +17,8 @@ import { DocumentStore } from "../../store/document-store.js";
 import { agentRuns, runsOfTask } from "./agent/agent-runs.js";
 import type { SourceItem } from "../../domain/source-item/source-item.js";
 import { factViewOf, sourceOf } from "./materials.js";
+
+const DETACH_UNSURE = "外した事実で、計画を見直す必要があるか分からなかった。確かめる";
 import type { BoardCard, Command, PriorityView, Reply, TaskView } from "../shared/api.js";
 import { Prioritizer } from "./prioritizer.js";
 import { Planner } from "./plan/planner.js";
@@ -161,6 +169,7 @@ export class TaskService extends Context.Service<
       const planner = yield* Planner;
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
+      const ai = yield* AiServices;
       const notify = (id: string) => Effect.sync(() => listeners.forEach((listener) => listener(id)));
       const viewOf = (task: Task) =>
         Effect.gen(function* () {
@@ -196,6 +205,67 @@ export class TaskService extends Context.Service<
           if (Option.isNone(found)) return failed(NOT_FOUND);
           yield* notify(id);
           return { ok: true, value: yield* viewOf(found.value) } as Reply<TaskView>;
+        });
+
+      /** 外した事実に書き込む完了したときにすることを取りやめる（Decisions を通さない。完了待ちでは計画を直せないので、先に外す） */
+      const withdrawEffectsOn = (task: Task, uri: string | null) =>
+        Effect.gen(function* () {
+          if (task.plan === null || uri === null) return task;
+          let plan = task.plan;
+          for (const effect of effectsOf(plan).filter((e) => e.subject.uri === uri)) {
+            const withdrawn = yield* withdrawEffect(effect, { kind: "app" }).pipe(Effect.option);
+            if (Option.isSome(withdrawn)) plan = replaceEffect(plan, withdrawn.value);
+          }
+          return plan === task.plan ? task : yield* noteEffects(task, { kind: "app" }, plan, "取りやめた");
+        });
+
+      /**
+       * 事実が外れたことを Task が受け取る（task.spec の detachFact → receive）。Decisions で計画を見直す必要があるかを見て、要るなら Generation が計画を直す。
+       * 迷った・書けなかった・AI に届かなかったら、黙って変えずに「確かめる」を書く（fail closed）。計画を直せるのは、やること の Task だけ。
+       */
+      const replanAfterDetach = (taskId: string, detached: SourceItem, cause: string) =>
+        Effect.gen(function* () {
+          const found = yield* store.find(taskId);
+          if (Option.isNone(found) || found.value.status !== "やること" || found.value.plan === null) return;
+          const unsure = store.update(taskId, (latest) => Effect.flatMap(Effect.orDie(receive(latest, { kind: "agent" }, "事実", { brief: DETACH_UNSURE }, cause)), prioritizer.refresh));
+          const decisions = yield* ai.decisions;
+          const generation = yield* ai.generation;
+          if (Option.isNone(decisions) || Option.isNone(generation)) return yield* unsure;
+          const material = taskMaterialOf(found.value, yield* items.findMany(found.value.sourceItemIds));
+          const asked = yield* decisions.value.ask(detachNeedsReplanQuestion, { task: material, detached: factMaterialOf(detached) }).pipe(Effect.option);
+          if (Option.isNone(asked)) return yield* unsure;
+          const verdict = interpretDetach(asked.value.answers);
+          if (verdict === "そのまま") return;
+          if (verdict === "迷った") return yield* unsure;
+          const written = yield* generation.value
+            .write(rewriteTaskWriting, { task: material, arrival: { kind: "事実が外れた", fact: factMaterialOf(detached), changedLines: [], agentOutcome: null } })
+            .pipe(Effect.option);
+          if (Option.isNone(written) || written.value.answer._tag === "Unanswered" || written.value.answer.value.plan === null) return yield* unsure;
+          const rewritten = written.value.answer.value;
+          yield* store.update(taskId, (latest) => Effect.flatMap(Effect.orDie(receive(latest, { kind: "agent" }, "事実", { title: rewritten.title, brief: rewritten.brief }, cause)), prioritizer.refresh));
+          const adopted = yield* planner.adopt(taskId, rewritten.plan!);
+          if (!adopted.ok) yield* store.update(taskId, (latest) => (latest.brief === DETACH_UNSURE ? Effect.succeed(latest) : Effect.flatMap(Effect.orDie(receive(latest, { kind: "agent" }, "事実", { brief: DETACH_UNSURE }, `${cause}:plan`)), prioritizer.refresh)));
+        });
+
+      const detachOne = (taskId: string, sourceItemId: string) =>
+        Effect.gen(function* () {
+          const found = yield* store.find(taskId);
+          if (Option.isNone(found)) return failed(NOT_FOUND);
+          if (!found.value.sourceItemIds.includes(sourceItemId)) return failed("この Task の事実ではありません");
+          const detached = yield* items.find(sourceItemId);
+          const uri = Option.isSome(detached) ? detached.value.uri : null;
+          const cause = `detach:${sourceItemId}:${found.value.history.length}`;
+          const reply = yield* apply(taskId, (task) => Effect.flatMap(withdrawEffectsOn(task, uri), (withdrawn) => detachFact(withdrawn, user, sourceItemId)));
+          if (!reply.ok) return reply;
+          // どの Task にも残らない事実は、どうするかをユーザーに決めてもらう（routing.spec の removeTask）
+          const routing = yield* routings.find(sourceItemId).pipe(Effect.provideService(DocumentStore, docs));
+          if (Option.isSome(routing)) {
+            const remaining = (yield* store.listHolding(sourceItemId)).length > 0 ? "ほかの Task に残る" : "どの Task にも残らない";
+            const next = yield* removeTask(routing.value, user, remaining).pipe(Effect.option);
+            if (Option.isSome(next)) yield* routings.save({ ...next.value, id: sourceItemId }).pipe(Effect.provideService(DocumentStore, docs));
+          }
+          if (Option.isSome(detached)) yield* replanAfterDetach(taskId, detached.value, cause);
+          return yield* afterPlan(taskId);
         });
 
       const completionFacts = (task: Task) => ({ effects: effectsFact(task), added: "足した項目はすべて済んだ" }) as const;
@@ -257,6 +327,8 @@ export class TaskService extends Context.Service<
               const reply = yield* planner.revise(found.value);
               return reply.ok ? yield* afterPlan(input.id) : failed(reply.reason);
             }
+            case "DetachFact":
+              return yield* detachOne(input.id, input.sourceItemId);
             case "PlanAction": {
               const reply = yield* planner.act(input.id, input.action);
               return reply.ok ? yield* afterPlan(input.id) : failed(reply.reason);
