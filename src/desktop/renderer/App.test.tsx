@@ -428,8 +428,8 @@ describe("承認", () => {
   const writesInbox: InboxView = {
     ...emptyInbox,
     writes: [
-      { id: "w1", taskId: "t1", taskTitle: "請求書を送る", summary: "「axios を上げる」（acme/app#42）を squash で merge する", stage: "承認待ち", failure: null, nextStep: null },
-      { id: "w2", taskId: "t1", taskTitle: "請求書を送る", summary: "「README」（acme/app#7）を squash で merge する", stage: "失敗", failure: "merge する権限がありません", nextStep: "直したら、Task の計画からもう一度頼んでください" },
+      { id: "w1", taskId: "t1", taskTitle: "請求書を送る", summary: "「axios を上げる」（acme/app#42）を squash で merge する", detail: null, stage: "承認待ち", failure: null, nextStep: null },
+      { id: "w2", taskId: "t1", taskTitle: "請求書を送る", summary: "「README」（acme/app#7）を squash で merge する", detail: null, stage: "失敗", failure: "merge する権限がありません", nextStep: "直したら、Task の計画からもう一度頼んでください" },
     ],
   };
 
@@ -451,6 +451,14 @@ describe("承認", () => {
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ApproveWrite", id: "w1" }]));
     fireEvent.click(within(request as HTMLElement).getByRole("button", { name: "やめる" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent.at(-1), { _tag: "CancelWrite", id: "w1" }));
+  });
+
+  it("push のように説明だけでは中身が分からない書き込みは、承認する前に差分を読める", async () => {
+    const pushInbox: InboxView = { ...emptyInbox, writes: [{ id: "w3", taskId: "t1", taskTitle: "請求書を送る", summary: "直した commit c0ffee1 を push する", detail: "diff --git a/src/a.ts b/src/a.ts\n+fixed", stage: "承認待ち", failure: null, nextStep: null }] };
+    render(<App api={fakeApi(cards, undefined, {}, pushInbox).api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /承認/ }));
+    const request = (await screen.findByText("直した commit c0ffee1 を push する")).closest("article")!;
+    assert.include(request.textContent, "diff --git a/src/a.ts b/src/a.ts");
   });
 
   it("書き込めなかったものは、理由を見せる", async () => {

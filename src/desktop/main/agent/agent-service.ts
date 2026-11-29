@@ -14,7 +14,7 @@ import {
 } from "../../../domain/agent/agent-run.js";
 import { AgentThread, lose, openThread, renew } from "../../../domain/agent/agent-thread.js";
 import { allowed, limitOf } from "../../../domain/autonomy/autonomy-policy.js";
-import { type ActionItem, agentRunOf, appendItem, autoStartAgent, fromDrafts, itemsOf, requestAgent, succeedByAgent, turnOf } from "../../../domain/plan/plan.js";
+import { type ActionItem, agentRunOf, appendItem, autoStartAgent, fromDrafts, insertAtTurn, itemsOf, requestAgent, succeedByAgent, turnOf } from "../../../domain/plan/plan.js";
 import { noteProgress, noteWork, receive, revisePlan, type Task } from "../../../domain/task/task.js";
 import { PUSH_OPERATION } from "../writes/push-fix.js";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
@@ -282,8 +282,7 @@ export class AgentService extends Context.Service<
       /** 直した内容を push する書き込みの Action Item を計画に足す。push は、ユーザーが頼んで承認したときだけ（Write） */
       const addPushItem = (run: AgentRun) =>
         Effect.gen(function* () {
-          const task = yield* tasks.find(run.taskId);
-          if (Option.isNone(task) || run.subjectUri == null) return;
+          if (run.subjectUri == null) return;
           const item: ActionItem = {
             id: yield* ids.next,
             status: "まだ",
@@ -291,11 +290,14 @@ export class AgentService extends Context.Service<
             addedFrom: null,
             chosen: null,
           };
-          const current = task.value.plan;
-          const next = current === null
-            ? yield* revisePlan(task.value, agent, appendItem(fromDrafts({ type: "serial", items: [] }, () => "").plan, item)).pipe(Effect.option)
-            : yield* noteProgress(task.value, app, appendItem(current, item), item.id).pipe(Effect.option);
-          if (Option.isSome(next)) yield* tasks.save(next.value);
+          yield* tasks.update(run.taskId, (latest) =>
+            Effect.gen(function* () {
+              const next = latest.plan === null
+                ? yield* revisePlan(latest, agent, appendItem(fromDrafts({ type: "serial", items: [] }, () => "").plan, item)).pipe(Effect.option)
+                : yield* noteProgress(latest, app, insertAtTurn(latest.plan, item), item.id).pipe(Effect.option);
+              return Option.getOrElse(next, () => latest);
+            }),
+          );
         });
 
       /** うまくいかなかった理由を途中経過に残して止める（なぜ止まったかを画面で分かるように） */

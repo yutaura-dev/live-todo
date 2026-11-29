@@ -186,6 +186,8 @@ export const WriteView = Schema.Struct({
   taskId: Schema.String,
   taskTitle: Schema.String,
   summary: Schema.String,
+  /** 書き込む中身の詳しいもの（push する差分など）。summary だけでは中身を確かめられない操作で出す */
+  detail: Schema.NullOr(Schema.String),
   stage: Schema.Literals(["承認待ち", "書き込み中", "書けたか分からない", "書き込んだ", "失敗", "取りやめた"]),
   failure: Schema.NullOr(Schema.String),
   /** 書き込めなかったとき、次に何をすればよいか（書けたか確かめられないなら、やり直さずに書き込み先で確かめる） */

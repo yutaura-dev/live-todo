@@ -436,6 +436,23 @@ describe("PR を直すよう頼む（作業場所を用意し、sandbox の中�
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("計画が前から順の並びでも、直し終わったら push の Action Item にすぐ番が来る（あとの merge などを待たない）", () => {
+    const { layer } = layerWith({ events: () => Stream.fromIterable(fixed) });
+    return Effect.gen(function* () {
+      yield* seedWithPr;
+      const merge: Definition = { title: "merge する", effort: "easy", due: null, completes: true, how: { type: "write", subjectUri: PR, operation: "github.merge", paramsJson: JSON.stringify({ method: "squash" }), trigger: "on_request" } };
+      let n = 0;
+      const seeded = yield* taskOf;
+      yield* (yield* TaskStore).save(yield* revisePlan(seeded, { kind: "agent" }, fromDrafts({ type: "serial", items: [human("PR のレビューに返す"), merge] }, () => `p${++n}`).plan));
+      yield* (yield* AgentService).fixPullRequest("t1", "s1", "型エラーを直す");
+      yield* drain;
+      const plan = (yield* taskOf).plan!;
+      const push = itemsOf(plan).find((item) => item.definition.how.type === "write" && item.definition.how.operation === "github.push")!;
+      assert.strictEqual(turnOf(plan, push.id), "番が来ている");
+      assert.deepStrictEqual(itemsOf(plan).map((item) => item.definition.title), ["直した内容を PR に push する", "PR のレビューに返す", "merge する"]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("作業場所を用意できなければ、Claude Code を起動せず、うまくいかなかったにする", () => {
     const { layer, requests } = layerWith({ workspace: { prepare: () => Effect.fail(new FixWorkspaceError({ message: "fork からの PR は、アプリでは直せない" })) } });
     return Effect.gen(function* () {

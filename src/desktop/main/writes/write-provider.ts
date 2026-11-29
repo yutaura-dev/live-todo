@@ -7,7 +7,7 @@ import { FixWorkspace } from "../agent/fix-workspace.js";
 import { inspectPush, PUSH_OPERATION } from "./push-fix.js";
 
 /** 書き込む前に確かめた、今の姿（版・書き込める状態・見せる説明） */
-export type Inspection = { ready: "書き込める" | "書き込めない"; version: string | null; summary: string; reason: string | null };
+export type Inspection = { ready: "書き込める" | "書き込めない"; version: string | null; summary: string; reason: string | null; detail?: string | null };
 /** 書けたか分からない: 書き込み先に届いたかもしれないが、応答を受け取れなかった・読めなかった（断られたとは分からないので、やり直さずに外を確かめる。write.spec） */
 export type WriteOutcome = { ok: true } | { ok: false; kind: "権限が足りない" | "書き込み先のエラー" | "書けたか分からない"; message: string };
 

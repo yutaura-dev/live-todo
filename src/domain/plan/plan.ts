@@ -404,6 +404,13 @@ export const fillBranch = (plan: PlanGroup, decisionId: string, filled: PlanGrou
 /** 事実から計画に Action Item を足す（計画の最後に並べる。どの事実から足したかを持つ） */
 export const appendItem = (plan: PlanGroup, item: ActionItem): PlanGroup => ({ ...plan, nodes: [...plan.nodes, { type: "item", item }] });
 
+/** 今すぐ番が来るところに Action Item を足す（前から順の並びなら、まだのものの先頭。最後に足すと、前のまだのものが終わるまで番が来ないため） */
+export const insertAtTurn = (plan: PlanGroup, item: ActionItem): PlanGroup => {
+  const at = plan.arrangement === "serial" ? plan.nodes.findIndex((node) => !finished(node)) : -1;
+  if (at === -1) return appendItem(plan, item);
+  return { ...plan, nodes: [...plan.nodes.slice(0, at), { type: "item", item }, ...plan.nodes.slice(at)] };
+};
+
 /** 計画を立て直すときに、前の計画のまだの Action Item をやらなくする（済んだものは消さない） */
 export const retire = (plan: PlanGroup): PlanGroup => mapItems(plan, (item) => (item.status === "まだ" ? { ...item, status: "やらなくなった" } : item));
 

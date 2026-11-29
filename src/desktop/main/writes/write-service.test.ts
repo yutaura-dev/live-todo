@@ -68,6 +68,18 @@ describe("WriteService（承認がなければ書き込まない）", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("確かめで書き込む中身の詳しいもの（push する差分など）が分かれば、承認待ちの一覧でも読める", () => {
+    const diff = "diff --git a/src/a.ts b/src/a.ts\n+fixed";
+    const { layer } = layerWith({ inspect: () => ({ ready: "書き込める", version: "abc", summary: "push する", reason: null, detail: diff }) });
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const reply = yield* service.requestFromItem("t1", "a1");
+      assert.strictEqual(reply.ok ? reply.value.detail : reply.reason, diff);
+      assert.deepStrictEqual((yield* service.list()).map((w) => w.detail), [diff]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("承認したら書き込み、書けたら Action Item を果たして、完了条件を満たした Task を終える", () => {
     const { executed, layer } = layerWith();
     return Effect.gen(function* () {
