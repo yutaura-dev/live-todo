@@ -5,6 +5,9 @@ import { ensure } from "@yutaura/live-spec";
  *
  * Source のアカウント 1 つ。会社の GitHub・私用の Gmail・会社の Slack のワークスペース など）。
  * Source Item・見張る対象・書き込みは、どのアカウントのものかを accountId で指す。
+ * つなぐのに要るトークン・セッション（GitHub のトークン、Slack の xoxc- のトークンと d の Cookie）は、設定画面で受け取り、safeStorage（macOS のキーチェーン）で暗号化してアプリのデータに預かる。
+ * renderer には返さない（預かっているかだけを見せる）。キーチェーンが使えなければ預からない（平文では保存しない）。Gmail の認証は gws が持つので、アプリは預からない。
+ * 開発のときは、環境変数（LIVE_TODO_SECRET_<名前>）があればそちらを、預かったものより先に使う。
  * つながっているかだけを持つ。どの AI に送るかは AI Settings（PC に 1 つ）が決め、アカウントごとには持たない（ADR-0022）。
  * 外しても、取り込んだ Source Item は消さない（そのまま残り、もう新しくは取り込まない）。それを持つ Task もそのまま。
  * アカウントは origin（URI の頭の部分: scheme と authority）で外の世界のアカウントを表す。Source Item の uri は、アカウントの origin にパスを続けたものになる（gmail://me@gmail.com/thread/18c2f）。
@@ -85,10 +88,16 @@ export function restore(account: Account, actor: Actor): Account {
   return { ...account, status: "つないでいない" };
 }
 
-/** つなぐ（認証して、通ったときだけ） */
-export function connect(account: Account, actor: Actor, check: "通った" | "通らない"): Account {
+/**
+ * つなぐ（認証して、通ったときだけ）
+ *
+ * 足すときは、入れてもらったトークン・セッションで確かめ、通ったときだけ預かる（通らなければ預からない）。
+ * つなぎ直すときは、入れ直してもらったものがあればそれで、なければ預かっているもので確かめる。入れ直したものは、通ったときだけ前のものと置き換える。
+ */
+export function connect(account: Account, actor: Actor, secret: "いま入れた" | "預かっている" | "要らない" | "預けられない", check: "通った" | "通らない"): Account {
   ensure(actor.kind === "user", "ユーザーだけ");
   ensure(account.status === "つないでいない" || account.status === "つなぎ直しが要る", "つないでいない・つなぎ直しが要るときだけ");
+  ensure(secret !== "預けられない", "いま入れたトークン・セッションを預けられるときだけ（キーチェーンが使えなければ、平文で保存せずつながない）");
   ensure(check === "通った", "認証が通ったときだけ");
   return { ...account, status: "つないでいる", problem: null };
 }
@@ -125,7 +134,7 @@ export function remove(account: Account, actor: Actor): Account {
 
 export const inputs = {
   initial: { 新しい: ["同じ origin のアカウントはない"], 外したのと同じ: ["外したアカウントと同じ origin"], 足しているのと同じ: ["足しているアカウントと同じ origin"] },
-  connect: { 通った: ["通った"], 通らない: ["通らない"] },
+  connect: { 通った: ["いま入れた", "通った"], 通らない: ["いま入れた", "通らない"], 預かっているもので通った: ["預かっている", "通った"], 預けられない: ["預けられない", "通った"] },
   reject: { トークンが切れた: ["トークンが切れた"], 権限が外された: ["権限が外された"], セッションが切れた: ["セッションが切れた"] },
   changeScope: { 変わらない: ["変わらない"], 権限が増える: ["権限が増える"] },
 };
@@ -161,12 +170,13 @@ export const scenarios = {
   "アカウントを足して、つなぎ、トークンが切れたらつなぎ直す": [
     { do: initial, by: "ユーザー", input: "新しい", expect: { status: "つないでいない" } },
     { do: connect, by: "ユーザー", input: "通らない", denied: "認証が通ったときだけ" },
+    { do: connect, by: "ユーザー", input: "預けられない", denied: "いま入れたトークン・セッションを預けられるときだけ（キーチェーンが使えなければ、平文で保存せずつながない）" },
     { do: connect, by: "ユーザー", input: "通った", expect: { status: "つないでいる" } },
     { do: connect, by: "ユーザー", input: "通った", denied: "つないでいない・つなぎ直しが要るときだけ" },
     { do: reject, by: "ユーザー", input: "トークンが切れた", denied: "同期・アプリだけ" },
     { do: reject, by: "同期", input: "トークンが切れた", expect: { status: "つなぎ直しが要る", problem: "トークンが切れた" } },
     { do: reject, by: "同期", input: "トークンが切れた", denied: "つないでいるときだけ" },
-    { do: connect, by: "ユーザー", input: "通った", expect: { status: "つないでいる", problem: null } },
+    { do: connect, by: "ユーザー", input: "預かっているもので通った", expect: { status: "つないでいる", problem: null } },
   ],
   "Microsoft で権限が増える範囲に広げたら、サインインし直す": [
     { do: initial, by: "ユーザー", input: "新しい" },
