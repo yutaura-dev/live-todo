@@ -62,6 +62,7 @@ export class AgentRunner extends Context.Service<
   AgentRunner,
   {
     run(request: AgentRunRequest): Stream.Stream<AgentEvent, AiUnreachableError>;
-    askToStop(input: { runId: string; sessionId: string; notice: string }): Effect.Effect<Answer<"やめる" | "続ける">, AiUnreachableError>;
+    /** workspace: 会話が結び付いている作業場所（会話は作業場所でしか再開できない。なければ聞けない） */
+    askToStop(input: { runId: string; sessionId: string; notice: string; workspace: string | null }): Effect.Effect<Answer<"やめる" | "続ける">, AiUnreachableError>;
   }
 >()("live-todo/llm/agent/AgentRunner") {}

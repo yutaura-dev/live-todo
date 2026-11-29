@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Stream } from "effect";
 import type { AgentRunRequest } from "../../../llm/agent/agent.js";
+import { answered } from "../../../llm/shared/answer.js";
 import { agentEnv, type ChildLike, claudeArgs, ClaudeCodeRunner, fixArgs, fixEnv, parseLine, promptOf } from "./claude-code-runner.js";
 
 const request: AgentRunRequest = {
@@ -149,6 +150,42 @@ describe("ClaudeCodeRunner", () => {
       assert.deepStrictEqual(events.at(-1), { type: "終わった", outcome: { type: "差分", summary: "型を直した", workspace: WORKSPACE, files: [] } });
       assert.strictEqual(calls[0]?.cwd, WORKSPACE);
       assert.include(fake.state.stdin, "commit も push もしない");
+    }));
+});
+
+describe("追う項目が片付いたときに、やめるか続けるかを聞く", () => {
+  const ask = (result: string) =>
+    Effect.gen(function* () {
+      const fake = fakeChild([JSON.stringify({ type: "result", subtype: "success", is_error: false, result })]);
+      const calls: Array<{ args: ReadonlyArray<string>; cwd: string }> = [];
+      const runner = ClaudeCodeRunner.make({
+        env: { PATH: "/bin" },
+        workRoot: "/data/agent-work",
+        newSessionId: () => "n",
+        ensureDir: () => undefined,
+        spawn: (_c, args, options) => {
+          calls.push({ args, cwd: options.cwd });
+          setTimeout(fake.run, 0);
+          return fake.child;
+        },
+      });
+      const answer = yield* runner.askToStop({ runId: "r1", sessionId: "fix-1", notice: "PR が merge されました", workspace: WORKSPACE });
+      return { answer, calls, stdin: fake.state.stdin };
+    });
+
+  it.effect("作業場所で同じ会話を再開し、道具を渡さずに聞いて、やめる・続けるの一語だけを答えにする", () =>
+    Effect.gen(function* () {
+      const { answer, calls, stdin } = yield* ask("やめる");
+      assert.deepStrictEqual(answer, answered("やめる"));
+      assert.strictEqual(calls[0]?.cwd, WORKSPACE);
+      assert.strictEqual(calls[0]?.args[calls[0].args.indexOf("--resume") + 1], "fix-1");
+      assert.strictEqual(calls[0]?.args[calls[0].args.indexOf("--tools") + 1], "");
+      assert.include(stdin, "PR が merge されました");
+    }));
+
+  it.effect("決まった形でない答えは、答えが返らないにする（fail closed）", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* ask("たぶん続けるのがよい")).answer._tag, "Unanswered");
     }));
 });
 

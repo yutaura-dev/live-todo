@@ -5,7 +5,7 @@ import { type AgentEvent, AgentRunner, type AgentRunRequest } from "./agent.js";
 /** テスト用の Agent（テストから Claude Code を動かさないため）。依頼ごとに流す出来事と、やめるかの答えを決める */
 export function agentTest(script: {
   run: (request: AgentRunRequest) => ReadonlyArray<AgentEvent>;
-  askToStop: (input: { runId: string; sessionId: string; notice: string }) => Answer<"やめる" | "続ける">;
+  askToStop: (input: { runId: string; sessionId: string; notice: string; workspace: string | null }) => Answer<"やめる" | "続ける">;
 }) {
   const requests: AgentRunRequest[] = [];
   const layer = Layer.succeed(

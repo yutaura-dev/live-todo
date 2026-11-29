@@ -87,6 +87,8 @@ export const syncOnce = Effect.gen(function* () {
   // 取り込みで番が来た「自動でやる」書き込みを、範囲に入るものだけ書き込む
   const written = yield* writes.autoRun().pipe(Effect.orElseSucceed(() => []));
   const agents = yield* AgentService;
+  // 追う PR が片付いた作業を、取り消す・やめるか続けるか聞く（Claude Code に聞くと時間がかかるので、取り込みの回を待たせない）
+  yield* Effect.forkDetach(agents.checkSubjects().pipe(Effect.ignore));
   const asked = yield* agents.autoStart().pipe(Effect.orElseSucceed(() => []));
   yield* agents.pump().pipe(Effect.ignore);
   for (const id of new Set([...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written, ...asked])) yield* tasks.notify(id);
