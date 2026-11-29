@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as TaskSpec from "../../../../specs/task.spec.ts";
 import { complete, create } from "../../../domain/task/task.js";
@@ -24,7 +24,7 @@ const monthly = {
   template: [{ type: "item", title: "請求書を作って送る", due: null, completes: true, how: { type: "human", place: null } }],
 };
 
-function layerWith(draft: () => Answer<unknown>) {
+function layerWith(draft: () => Answer<unknown> | Effect.Effect<Answer<unknown>>) {
   const g = generationTest({ [recurringDraftWriting.purpose]: draft });
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const ai = AiServices.fromContext.pipe(Layer.provide(g.layer));
@@ -104,6 +104,28 @@ describe("Task から定期の Task の下書きを書く（task.spec の propos
       assert.isTrue((yield* recurring.dismissDraft("t1")).ok);
       assert.strictEqual((yield* taskOf("t1")).recurringDraft, null);
       assert.deepStrictEqual(yield* recurring.list(), []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("下書きを書いているあいだに完了にした Task は、下書きを置いたあとも完了のまま", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer } = layerWith(() =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(reached, undefined);
+        yield* Deferred.await(gate);
+        return answered(monthly);
+      }),
+    );
+    return Effect.gen(function* () {
+      yield* seed;
+      const drafting = yield* Effect.forkChild((yield* RecurringService).draftFrom("t1"));
+      yield* Deferred.await(reached);
+      yield* (yield* TaskStore).save(yield* complete(yield* taskOf("t1"), { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
+      yield* Deferred.succeed(gate, undefined);
+      assert.isTrue((yield* Fiber.join(drafting)).ok);
+      const task = yield* taskOf("t1");
+      assert.deepStrictEqual({ status: task.status, draft: task.recurringDraft?.title }, { status: "終わった", draft: "請求書を送る" });
     }).pipe(Effect.provide(layer));
   });
 });

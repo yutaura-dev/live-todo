@@ -29,6 +29,8 @@ export const Write = Schema.Struct({
   params: Schema.Unknown,
   version: Schema.NullOr(Schema.String),
   summary: Schema.String,
+  /** 承認する人が読む、書き込む中身の詳しいもの（push する差分など）。summary だけでは中身を確かめられない操作で持つ */
+  detail: Schema.optional(Schema.NullOr(Schema.String)),
   requestedBy: RequestedBy,
   failure: Schema.NullOr(Schema.Struct({ kind: FailureKind, message: Schema.String })),
   finishedAt: Schema.NullOr(Schema.String),
@@ -60,6 +62,7 @@ export type WriteContent = {
   params: unknown;
   version: string | null;
   summary: string;
+  detail?: string | null;
   requestedBy: RequestedBy;
 };
 
