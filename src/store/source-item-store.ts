@@ -18,6 +18,8 @@ export class SourceItemStore extends Context.Service<
     findByUri(uri: string): Effect.Effect<Option.Option<SourceItem>, StoreCorrupted>;
     findByExternal(accountId: string, externalId: string): Effect.Effect<Option.Option<SourceItem>, StoreCorrupted>;
     findMany(ids: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<SourceItem>, StoreCorrupted>;
+    /** そのアカウントで Source にある事実の数（一度に大量に消えたかを決めるため） */
+    countPresent(accountId: string): Effect.Effect<number, StoreCorrupted>;
   }
 >()("live-todo/store/SourceItemStore") {
   static readonly layer = Layer.effect(
@@ -36,6 +38,12 @@ export class SourceItemStore extends Context.Service<
         findByUri: (uri) => db.select().from(sourceItems).where(eq(sourceItems.uri, uri)).pipe(Effect.orDie, Effect.flatMap(one)),
         findByExternal: (accountId, externalId) =>
           db.select().from(sourceItems).where(and(eq(sourceItems.accountId, accountId), eq(sourceItems.externalId, externalId))).pipe(Effect.orDie, Effect.flatMap(one)),
+        countPresent: (accountId) =>
+          db.select().from(sourceItems).where(eq(sourceItems.accountId, accountId)).pipe(
+            Effect.orDie,
+            Effect.flatMap((rows) => Effect.forEach(rows, (row) => decode(row.id, row.body))),
+            Effect.map((items) => items.filter((item) => item.presence === "あり").length),
+          ),
         findMany: (ids) =>
           ids.length === 0
             ? Effect.succeed([])

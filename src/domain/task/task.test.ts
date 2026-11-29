@@ -5,7 +5,7 @@ import { TestClock } from "effect/testing";
 import * as Spec from "../../../specs/task.spec.ts";
 import { fromDrafts } from "../plan/plan.js";
 import { absorbMerged, approveRecurring, dismissRecurring, mergeInto, proposeRecurring, splitOut } from "./task.js";
-import { itemsOf } from "../plan/plan.js";
+import { chooseOption, completeItem, completionOf, itemsOf, reopenItem } from "../plan/plan.js";
 import { attachFact, complete, confirmCompletion, create, finishCompletion, noteProgress, noteWork, receive, revisePlan, defineCompletionByHand, detachFact, dismiss, markOf, notePriority, reopen, setDue, type Task, view } from "./task.js";
 
 const at = (iso: string) => TestClock.setTime(DateTime.makeUnsafe(iso).epochMilliseconds);
@@ -571,5 +571,56 @@ describe(specOf(Spec.mergeInto), () => {
       const into = yield* create({ id: "t2", title: "経理をまとめる", actor: user, origin: "手で足した" });
       const received = yield* absorbMerged(into, user, from);
       assert.deepStrictEqual([received.sourceItemIds, itemsOf(received.plan!).map((i) => i.definition.title), received.history.at(-1)?.changes[0]?.after], [["s1"], ["請求書を作る", "来月の予算を立てる"], "「請求書を送る」をまとめた"]);
+    }));
+});
+
+describe("完了条件の状態は、計画から導く（spec の makeUndetermined・addPendingCriteria・satisfyCompletion）", () => {
+  const decision = (then: "planned" | "planLater") => ({
+    title: "どう直すか決める",
+    effort: "easy" as const,
+    due: null,
+    completes: false,
+    how: {
+      type: "decision" as const,
+      kind: "選ぶ" as const,
+      question: "どう直すか",
+      howToCheck: null,
+      options: [then === "planned" ? { label: "直す", then: { type: "planned" as const, plan: { type: "serial" as const, items: [{ title: "直す", effort: "easy" as const, due: null, completes: true, how: { type: "human" as const } }] } } } : { label: "調べてから決める", then: { type: "planLater" as const, direction: "原因を調べる" } }],
+    },
+  });
+  let n = 0;
+  const planOf = (then: "planned" | "planLater") => fromDrafts({ type: "serial", items: [decision(then)] }, () => `d${++n}`).plan;
+
+  it.effect(specOf(Spec.makeUndetermined, "やること のときだけ") + "：選んでから考える選択肢を選ぶと未定になる。終わった Task の計画は進めない", () =>
+    Effect.gen(function* () {
+      const plan = planOf("planLater");
+      const chosen = yield* chooseOption(plan, itemsOf(plan)[0]!.id, 0, user, () => `d${++n}`);
+      assert.strictEqual(completionOf(chosen), "未定");
+      const done = yield* complete(yield* byHand(), user, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" });
+      assert.strictEqual(yield* denied(noteProgress(done, user, chosen, "d1")), "やること のときだけ");
+    }));
+
+  it.effect(specOf(Spec.makeUndetermined, "ユーザーだけ") + "：未定にする道（選ぶ）は、ユーザーしか通れない", () =>
+    Effect.gen(function* () {
+      const plan = planOf("planLater");
+      assert.strictEqual(yield* denied(chooseOption(plan, itemsOf(plan)[0]!.id, 0, ai, () => "x")), "ユーザーだけ");
+    }));
+
+  it.effect(specOf(Spec.addPendingCriteria, "ユーザーだけ") + "：まだの完了条件ができる道（選ぶ・済んだを戻す）は、ユーザーしか通れない", () =>
+    Effect.gen(function* () {
+      const plan = planOf("planned");
+      const chosen = yield* chooseOption(plan, itemsOf(plan)[0]!.id, 0, user, () => `d${++n}`);
+      assert.strictEqual(completionOf(chosen), "まだ");
+      const inner = itemsOf(chosen).find((i) => i.definition.title === "直す")!;
+      const finished = yield* completeItem(chosen, inner.id, user);
+      assert.strictEqual(completionOf(finished), "満たした");
+      assert.strictEqual(yield* denied(reopenItem(finished, inner.id, ai)), "ユーザーだけ");
+    }));
+
+  it.effect(specOf(Spec.satisfyCompletion, "完了条件が決まっていて、まだのときだけ") + "：完了条件のない計画は、全部済んでも満たしたにならない", () =>
+    Effect.gen(function* () {
+      const plan = fromDrafts({ type: "serial", items: [{ title: "読む", effort: "easy", due: null, completes: false, how: { type: "human" } }] }, () => `d${++n}`).plan;
+      const done = yield* completeItem(plan, itemsOf(plan)[0]!.id, user);
+      assert.notStrictEqual(completionOf(done), "満たした");
     }));
 });

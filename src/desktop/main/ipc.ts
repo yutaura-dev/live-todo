@@ -123,6 +123,10 @@ export const handleInbox = (raw: unknown) =>
                   ? yield* accounts.addSlack({ key: command.key, label: command.label, workspace: command.workspace, userAgent: command.userAgent })
                 : command._tag === "RemoveAccount"
                   ? yield* accounts.remove(command.id)
+                : command._tag === "ConfirmRemoval"
+                  ? yield* (yield* SyncRunner).confirmRemoval(command.id)
+                : command._tag === "RejectRemoval"
+                  ? yield* (yield* SyncRunner).rejectRemoval(command.id)
                   : command._tag === "RequestWrite"
                     ? yield* writes.requestFromItem(command.taskId, command.itemId)
                     : command._tag === "ApproveWrite"

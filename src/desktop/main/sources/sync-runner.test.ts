@@ -17,6 +17,8 @@ import { Planner } from "../plan/planner.js";
 import { AccountService, accounts, githubSecretOf } from "./account-service.js";
 import { SourceFetchError, SourceGateway } from "./gateway.js";
 import { backoffAfter, SyncRunner, syncs } from "./sync-runner.js";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as SyncSpec from "../../../../specs/sync.spec.ts";
 
 const pr: ObservedChange = {
   kind: "upserted",
@@ -165,4 +167,87 @@ describe("SyncRunner（時刻が来たアカウントを取り込み、届いた
       const account = Option.getOrThrow(yield* accounts.find("github-work"));
       assert.deepStrictEqual({ status: account.status, problem: account.problem }, { status: "つなぎ直しが要る", problem: "トークンが切れた" });
     }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))))));
+});
+
+describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () => {
+  const many = (n: number): ObservedChange[] =>
+    Array.from({ length: n }, (_, i) => ({ kind: "upserted", item: { ...pr.item, externalId: `pr${i}`, uri: `github://me@github.com/acme/app/pull/${i}` } }) as ObservedChange);
+  const gone = (n: number): ObservedChange[] => Array.from({ length: n }, (_, i) => ({ kind: "removed", externalId: `pr${i}` }));
+  const world = { changes: [] as ObservedChange[], fetched: 0 };
+  const scripted = () =>
+    layerWith(() =>
+      Effect.sync(() => {
+        world.fetched += 1;
+        return { changes: world.changes, nextCursor: { n: world.fetched } };
+      }),
+    );
+  const presentCount = Effect.gen(function* () {
+    const store = yield* SourceItemStore;
+    let n = 0;
+    for (let i = 0; i < 10; i++) if (Option.getOrUndefined(yield* store.findByExternal("github-work", `pr${i}`))?.presence === "あり") n++;
+    return n;
+  });
+  const holdMassRemoval = Effect.gen(function* () {
+    world.changes = many(10);
+    world.fetched = 0;
+    yield* start;
+    const runner = yield* SyncRunner;
+    yield* runner.runOnce();
+    world.changes = gone(10);
+    yield* TestClock.adjust("1 minute");
+    yield* runner.runOnce();
+    return runner;
+  });
+
+  it.effect(specOf(SyncSpec.succeed) + "：一度に大量に消えたら、反映もカーソルも止めてユーザーに確かめる", () =>
+    Effect.gen(function* () {
+      yield* holdMassRemoval;
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([record.status, record.cursor, yield* presentCount], ["ユーザー待ち", { n: 1 }, 10]);
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.confirmRemoval) + "：ユーザーが確かめたら、消えたことを反映してカーソルを進める", () =>
+    Effect.gen(function* () {
+      const runner = yield* holdMassRemoval;
+      assert.deepStrictEqual(yield* runner.confirmRemoval("github-work"), { ok: true, value: null });
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([record.status, record.cursor, yield* presentCount], ["待っている", { n: 2 }, 0]);
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.rejectRemoval) + "：間違いだとしたら、反映せずに取り込みを止める", () =>
+    Effect.gen(function* () {
+      const runner = yield* holdMassRemoval;
+      yield* runner.rejectRemoval("github-work");
+      yield* TestClock.adjust("10 minutes");
+      const fetchedBefore = world.fetched;
+      yield* runner.runOnce();
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([record.status, yield* presentCount, world.fetched - fetchedBefore], ["止めている", 10, 0]);
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.interrupt) + "：起動したときに取り込んでいるのまま残っていたら、すぐやり直す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      yield* syncs.save({ ...record, status: "取り込んでいる" });
+      yield* runner.recover();
+      const back = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.strictEqual(back.status, "待っている");
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.end) + "：外したアカウントは取り込まない（カーソルは残す）", () =>
+    Effect.gen(function* () {
+      world.changes = [];
+      world.fetched = 0;
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      yield* (yield* AccountService).remove("github-work");
+      yield* TestClock.adjust("10 minutes");
+      yield* runner.runOnce();
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([record.status, record.cursor], ["外した", { n: 1 }]);
+    }).pipe(Effect.provide(scripted())));
 });

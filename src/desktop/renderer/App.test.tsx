@@ -327,6 +327,17 @@ describe("アカウント", () => {
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddGitHubAccount", key: "work", label: "会社の GitHub" }]));
   });
 
+  it("一度にたくさん消えたアカウントは、反映するか、間違いとして止めるかを選べる", async () => {
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secret: null, syncStatus: "ユーザー待ち" }] };
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, inbox);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    assert.isNotNull(await screen.findByText(/一度にたくさん消えました/));
+    fireEvent.click(screen.getByRole("button", { name: "消えたことにする" }));
+    fireEvent.click(screen.getByRole("button", { name: "間違いなので止める" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ConfirmRemoval", id: "github-work" }, { _tag: "RejectRemoval", id: "github-work" }]));
+  });
+
   it("Gmail のアカウントは、gws でログインしておくよう案内して、足してつなぐを送る（トークンの名前は出さない）", async () => {
     const { api, inboxSent } = fakeApi(cards, undefined, {}, emptyInbox);
     render(<App api={api} />);

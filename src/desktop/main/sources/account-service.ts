@@ -4,10 +4,11 @@ import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { SourceGateway } from "./gateway.js";
+import { syncs } from "./syncs.js";
 
 export const accounts = documentsOf("account", Account);
 
-export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secret: string | null };
+export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secret: string | null; syncStatus?: string };
 
 const user = { kind: "user" } as const;
 const KEY = /^[a-z0-9-]+$/;
@@ -114,7 +115,13 @@ export class AccountService extends Context.Service<
         });
 
       return AccountService.of({
-        list: () => withDocs(Effect.map(accounts.all(), (all) => all.map(viewOf))),
+        list: () =>
+          withDocs(
+            Effect.gen(function* () {
+              const records = new Map((yield* syncs.all()).map((record) => [record.id, record.status]));
+              return (yield* accounts.all()).map((account) => ({ ...viewOf(account), ...(records.has(account.id) ? { syncStatus: records.get(account.id)! } : {}) }));
+            }),
+          ),
         addGitHub: (input) => withDocs(addGitHub(input)),
         addGmail: (input) => withDocs(addGmail(input)),
         addSlack: (input) => withDocs(addSlack(input)),

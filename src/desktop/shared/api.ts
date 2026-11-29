@@ -179,6 +179,8 @@ export const AccountView = Schema.Struct({
   status: Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]),
   problem: Schema.NullOr(Schema.String),
   secret: Schema.NullOr(Schema.String),
+  /** 取り込みの段階（一度に大量に消えて、ユーザーに確かめているか など） */
+  syncStatus: Schema.optional(Schema.String),
 });
 export type AccountView = typeof AccountView.Type;
 
@@ -252,6 +254,8 @@ export const InboxCommand = Schema.Union([
   Schema.TaggedStruct("AddGmailAccount", { key: Schema.String, label: Schema.String }),
   Schema.TaggedStruct("AddSlackAccount", { key: Schema.String, label: Schema.String, workspace: Schema.String, userAgent: Schema.String }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
+  Schema.TaggedStruct("ConfirmRemoval", { id: Id }),
+  Schema.TaggedStruct("RejectRemoval", { id: Id }),
   Schema.TaggedStruct("SyncNow", {}),
   Schema.TaggedStruct("RequestWrite", { taskId: Id, itemId: Id }),
   Schema.TaggedStruct("ApproveWrite", { id: Id }),
