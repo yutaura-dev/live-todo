@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { DateTime, Deferred, Effect, Fiber, Layer, Option, Stream } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Schema, Stream } from "effect";
+import { AutonomyPolicy } from "../../../domain/autonomy/autonomy-policy.js";
 import { TestClock } from "effect/testing";
 import * as RunSpec from "../../../../specs/agent-run.spec.ts";
 import * as ItemSpec from "../../../../specs/action-item.spec.ts";
@@ -13,7 +14,7 @@ import { update as updateFact } from "../../../domain/source-item/source-item.js
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
 import { StoreDatabase } from "../../../store/database.js";
-import { DocumentStore } from "../../../store/document-store.js";
+import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
@@ -451,6 +452,7 @@ describe("AgentService（計画の Claude Code の Action Item）", () => {
 });
 
 const PR = "github://me@github.com/acme/app/pull/42";
+const policyDocs = documentsOf("autonomy-policy", Schema.Struct({ id: Schema.String, policy: AutonomyPolicy }));
 const seedWithPr = Effect.gen(function* () {
   yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
   const fact = yield* capture(
@@ -957,6 +959,31 @@ describe("計画の直す Action Item（Action Item をやる（直す））", (
       yield* drain;
       const [run] = yield* agentRuns.all();
       assert.deepStrictEqual([run?.status, run?.subjectFingerprint, turnOf((yield* taskOf).plan!, "f1")], ["終わった", "head1", "番が来ている"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("自動でやってよい範囲を狭めたら、待ち行列の自動で頼んだ作業を狭めたあとの範囲で決め直し、入らなければ取り消す（autonomy-policy.spec）", () => {
+    const { layer, requests } = layerWith();
+    return Effect.gen(function* () {
+      yield* seedFixItem("auto");
+      const service = yield* AgentService;
+      yield* service.autoStart();
+      yield* policyDocs.save({ id: "current", policy: { limits: [{ operation: "claude-code.fix", limit: "調べる" }] } });
+      yield* service.redecideQueued();
+      yield* drain;
+      assert.deepStrictEqual([(yield* agentRuns.all()).map((r) => [r.status, r.stopReason]), requests.length], [[["取り消した", "やらなくなった"]], 0]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("範囲を狭めても、ユーザーがボタンで頼んだ作業は取り消さない（ユーザーが頼んだものは自動でやってよい範囲で決めない）", () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seedFixItem("on_request");
+      const service = yield* AgentService;
+      yield* service.requestFromItem("t1", "f1");
+      yield* policyDocs.save({ id: "current", policy: { limits: [{ operation: "claude-code.fix", limit: "調べる" }] } });
+      yield* service.redecideQueued();
+      assert.deepStrictEqual((yield* agentRuns.all()).map((r) => r.status), ["待ち行列"]);
     }).pipe(Effect.provide(layer));
   });
 

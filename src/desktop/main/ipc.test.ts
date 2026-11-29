@@ -106,6 +106,16 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       assert.deepStrictEqual([outcomes, ran], [[], []]);
     }).pipe(Effect.provide(layer)));
 
+  it.effect("自動でやってよい範囲を決め直したら、待ち行列の Claude Code の作業も決め直しに行く（autonomy-policy.spec）", () =>
+    Effect.gen(function* () {
+      const agents = yield* AgentService;
+      let redecided = 0;
+      const reply = yield* handleInbox({ _tag: "SetOperationLimit", operation: "claude-code.fix", limit: "調べる" }).pipe(
+        Effect.provideService(AgentService, AgentService.of({ ...agents, redecideQueued: () => Effect.sync(() => void (redecided += 1)) })),
+      );
+      assert.deepStrictEqual([reply.ok, redecided], [true, 1]);
+    }).pipe(Effect.provide(layer)));
+
   it.effect("書き込みを承認して計画が進んだ Task は、やり遂げていた Claude Code の作業で番が来た Action Item を果たしに行く", () =>
     Effect.gen(function* () {
       const agents = yield* AgentService;

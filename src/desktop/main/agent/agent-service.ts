@@ -77,6 +77,8 @@ export class AgentService extends Context.Service<
     pump(): Effect.Effect<ReadonlyArray<Fiber.Fiber<void, never>>, StoreCorrupted>;
     /** 追う元の項目（PR）が片付いた作業を、待ち行列なら取り消し、やっているなら止めてやめるか続けるかを判断させる（ADR-0016） */
     checkSubjects(): Effect.Effect<void, StoreCorrupted>;
+    /** 自動でやってよい範囲を変えたあとに、待ち行列の自動で頼んだ作業を今の範囲で決め直し、入らなければ取り消す（autonomy-policy.spec） */
+    redecideQueued(): Effect.Effect<void, StoreCorrupted>;
     /** 起動したとき、やっているまま残っていた作業を、アプリを閉じたので止まったにする */
     recover(): Effect.Effect<void, StoreCorrupted>;
     /** 作業が進んだ・終わったことを画面に知らせる（答えはあとから届くので） */
@@ -196,13 +198,14 @@ export class AgentService extends Context.Service<
           return facts.some((fact) => fact.uri === subject && fact.url !== null && PULL_URI.test(fact.uri)) ? subject : ("対象がない" as const);
         });
 
+      const rangeIn = (policy: Effect.Success<typeof currentPolicy>) => (tools: "読むだけ" | "直す") => {
+        const op = AGENT_OPERATIONS.find((entry) => entry.tools === tools)!;
+        return allowed(op.level, limitOf(policy, op.name), "外に書き込まない") === "自動でやる" ? ("範囲に入る" as const) : ("範囲に入らない" as const);
+      };
+
       const autoStart = () =>
         Effect.gen(function* () {
-          const policy = yield* currentPolicy;
-          const rangeOf = (tools: "読むだけ" | "直す") => {
-            const op = AGENT_OPERATIONS.find((entry) => entry.tools === tools)!;
-            return allowed(op.level, limitOf(policy, op.name), "外に書き込まない") === "自動でやる" ? ("範囲に入る" as const) : ("範囲に入らない" as const);
-          };
+          const rangeOf = rangeIn(yield* currentPolicy);
           const touched: string[] = [];
           const isAutoClaude = (item: ActionItem) => item.definition.how.type === "claude" && item.definition.how.trigger === "auto" && item.status === "まだ";
           for (const listed of yield* tasks.listForBoard()) {
@@ -590,14 +593,26 @@ export class AgentService extends Context.Service<
           return { ok: true, value: null } as const;
         });
 
+      // 起動（runOne）と同じ鍵で読み直してから当てる。待ち行列の写しで取り消すと、同時に始めた作業を取り消したで上書きし、Claude Code だけが動き続ける
       const cancel = (runId: string) =>
+        lockRun(runId)(
+          Effect.gen(function* () {
+            const found = yield* agentRuns.find(runId);
+            if (Option.isNone(found)) return { ok: false, reason: "作業が見つかりません" } as const;
+            const cancelled = yield* cancelRun(found.value, user, "ユーザーが取り消した").pipe(Effect.result);
+            if (cancelled._tag === "Failure") return { ok: false, reason: cancelled.failure.reason } as const;
+            yield* agentRuns.save(cancelled.success);
+            return { ok: true, value: null } as const;
+          }),
+        );
+
+      // ユーザーが頼んだ作業は、自動でやってよい範囲で決めたものではないので決め直さない
+      const redecideQueued = () =>
         Effect.gen(function* () {
-          const found = yield* agentRuns.find(runId);
-          if (Option.isNone(found)) return { ok: false, reason: "作業が見つかりません" } as const;
-          const cancelled = yield* cancelRun(found.value, user, "ユーザーが取り消した").pipe(Effect.result);
-          if (cancelled._tag === "Failure") return { ok: false, reason: cancelled.failure.reason } as const;
-          yield* agentRuns.save(cancelled.success);
-          return { ok: true, value: null } as const;
+          const rangeOf = rangeIn(yield* currentPolicy);
+          for (const run of yield* agentRuns.all()) {
+            if (run.status === "待ち行列" && run.requestedBy === "アプリ" && rangeOf(run.tools) === "範囲に入らない") yield* withdrawOne(run, "やらなくなった");
+          }
         });
 
       const withdrawOne = (run: AgentRun, reason: "やらなくなった" | "ユーザーが済ませた") =>
@@ -672,6 +687,7 @@ export class AgentService extends Context.Service<
         settleFinished: (taskId) => scoped(settleFinished(taskId)),
         pump: () => scoped(pump()),
         recover: () => scoped(recover()),
+        redecideQueued: () => scoped(redecideQueued()),
         checkSubjects: () => scoped(checkSubjects()),
         onChanged: (listener) => Effect.sync(() => void listeners.push(listener)),
       });
