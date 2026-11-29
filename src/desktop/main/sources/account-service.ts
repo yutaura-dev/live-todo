@@ -1,9 +1,10 @@
-import { Context, Effect, Layer, Option } from "effect";
+import { Context, DateTime, Effect, Layer, Option, Schema } from "effect";
+import { resume as resumeSync } from "../../../domain/sync/sync.js";
 import { Account, addAccount, connect, removeAccount, restoreAccount } from "../../../domain/account/account.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
-import { SourceGateway } from "./gateway.js";
+import { GitHubScope, GmailScope, SlackScope, SourceGateway } from "./gateway.js";
 import { syncs } from "./syncs.js";
 
 export const accounts = documentsOf("account", Account);
@@ -44,6 +45,8 @@ export class AccountService extends Context.Service<
     /** Slack のワークスペースを、.env.local のセッションでつなぐ（ADR-0010） */
     addSlack(input: { key: string; label: string; workspace: string; userAgent: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     remove(id: string): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
+    /** つなぎ直しが要るアカウントを、認証を確かめ直してつなぐ。止めていた取り込みは再開する */
+    reconnect(id: string): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     connected(): Effect.Effect<ReadonlyArray<Account>, StoreCorrupted>;
   }
 >()("live-todo/desktop/AccountService") {
@@ -104,6 +107,42 @@ export class AccountService extends Context.Service<
           return { ok: true, value: viewOf(account) } as const;
         });
 
+      /** 今の認証で、このアカウントのままつなげるか（通らなければ、何を確かめればよいか） */
+      const recheck = (account: Account) =>
+        Effect.gen(function* () {
+          const github = Schema.decodeUnknownOption(GitHubScope)(account.scope);
+          if (Option.isSome(github)) {
+            const viewer = yield* gateway.githubViewer(github.value.secret).pipe(Effect.orElseSucceed(() => Option.none()));
+            // 別の人のトークンに差し替わっていたら、このアカウントとしてはつながない
+            return Option.isSome(viewer) && viewer.value.login === github.value.login ? null : `トークンが通りません。.env.local の ${github.value.secret} を確かめてください`;
+          }
+          const gmail = Schema.decodeUnknownOption(GmailScope)(account.scope);
+          if (Option.isSome(gmail)) {
+            const email = yield* gateway.gmailEmail().pipe(Effect.orElseSucceed(() => Option.none()));
+            return Option.isSome(email) && email.value === gmail.value.email ? null : "Gmail を読めません。gws が入っていて、gws auth login でこのアカウントにログインしているか確かめてください";
+          }
+          const slack = Schema.decodeUnknownOption(SlackScope)(account.scope);
+          if (Option.isSome(slack)) {
+            const me = yield* gateway.slackUser(slack.value).pipe(Effect.orElseSucceed(() => Option.none()));
+            return Option.isSome(me) ? null : `Slack のセッションが通りません。.env.local の ${slack.value.secret} と ${slack.value.cookieSecret} を確かめてください`;
+          }
+          return "このアカウントの種類は、つなぎ直せません";
+        });
+
+      const reconnect = (id: string) =>
+        Effect.gen(function* () {
+          const found = yield* accounts.find(id);
+          if (Option.isNone(found)) return { ok: false, reason: "アカウントが見つかりません" } as const;
+          const problem = yield* recheck(found.value);
+          if (problem !== null) return { ok: false, reason: problem } as const;
+          const connected = yield* connect(found.value, user, "通った").pipe(Effect.result);
+          if (connected._tag === "Failure") return { ok: false, reason: connected.failure.reason } as const;
+          yield* accounts.save(connected.success);
+          const record = yield* syncs.find(id);
+          if (Option.isSome(record) && record.value.status === "止めている") yield* syncs.save(yield* Effect.orDie(resumeSync(record.value, { kind: "app" }, DateTime.formatIso(yield* DateTime.now))));
+          return { ok: true, value: viewOf(connected.success) } as const;
+        });
+
       const remove = (id: string) =>
         Effect.gen(function* () {
           const found = yield* accounts.find(id);
@@ -126,6 +165,7 @@ export class AccountService extends Context.Service<
         addGmail: (input) => withDocs(addGmail(input)),
         addSlack: (input) => withDocs(addSlack(input)),
         remove: (id) => withDocs(remove(id)),
+        reconnect: (id) => withDocs(reconnect(id)),
         connected: () => withDocs(Effect.map(accounts.all(), (all) => all.filter((account) => account.status === "つないでいる"))),
       });
     }),

@@ -251,3 +251,29 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
       assert.deepStrictEqual([record.status, record.cursor], ["外した", { n: 1 }]);
     }).pipe(Effect.provide(scripted())));
 });
+
+describe("つなぎ直す（account.spec の connect と、sync.spec の resume）", () => {
+  it.effect(specOf(SyncSpec.resume) + "：トークンが通らず止めていた取り込みは、つなぎ直したら続きから取り込む", () => {
+    const world = { fail: true };
+    return Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).status, "止めている");
+      world.fail = false;
+      const reply = yield* (yield* AccountService).reconnect("github-work");
+      assert.deepStrictEqual(reply.ok ? reply.value.status : reply, "つないでいる");
+      const [outcome] = yield* runner.runOnce();
+      assert.strictEqual(outcome?.result, "取り込めた");
+    }).pipe(Effect.provide(layerWith(() => (world.fail ? Effect.fail(new SourceFetchError({ reason: "トークンが通らない" })) : Effect.succeed({ changes: [], nextCursor: { n: 1 } })))));
+  });
+
+  it.effect("つなぎ直すときのトークンが別の人のものなら、つながず、つなぎ直しが要るのままにする", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const account = Option.getOrThrow(yield* accounts.find("github-work"));
+      yield* accounts.save({ ...account, status: "つなぎ直しが要る", problem: "トークンが切れた", scope: { ...(account.scope as object), login: "someone-else" } });
+      assert.deepStrictEqual(yield* (yield* AccountService).reconnect("github-work"), { ok: false, reason: `トークンが通りません。.env.local の ${githubSecretOf("work")} を確かめてください` });
+      assert.strictEqual(Option.getOrThrow(yield* accounts.find("github-work")).status, "つなぎ直しが要る");
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});

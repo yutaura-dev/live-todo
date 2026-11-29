@@ -254,6 +254,7 @@ export const InboxCommand = Schema.Union([
   Schema.TaggedStruct("AddGmailAccount", { key: Schema.String, label: Schema.String }),
   Schema.TaggedStruct("AddSlackAccount", { key: Schema.String, label: Schema.String, workspace: Schema.String, userAgent: Schema.String }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
+  Schema.TaggedStruct("ReconnectAccount", { id: Id }),
   Schema.TaggedStruct("ConfirmRemoval", { id: Id }),
   Schema.TaggedStruct("RejectRemoval", { id: Id }),
   Schema.TaggedStruct("SyncNow", {}),
