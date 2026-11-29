@@ -59,14 +59,22 @@ export const TaskMaterial = Schema.Struct({
 });
 export type TaskMaterial = typeof TaskMaterial.Type;
 
-/** 提案中の提案（届いた事実が同じ件かを聞くときに渡す）。題・状況・作業は外の文から作ったものなので、入力の側にだけ置く */
+/**
+ * 外の人が書いた文か、それをもとに AI が書いた文（提案の題・作業の中身など）。攻撃者が書けるので、FactContent.external と同じく信頼しない側に置く。
+ * field はアプリが決めた欄の名前で、どの欄の文かだけを示す
+ */
+export const ExternalText = Schema.Struct({
+  field: Schema.Literals(["提案の題", "提案の今の状況", "提案の作業", "提案の作業の中身", "もとの事実の題", "作業", "作業の中身"]),
+  text: Schema.String,
+});
+export type ExternalText = typeof ExternalText.Type;
+
+/** 提案中の提案（届いた事実が同じ件かを聞くときに渡す）。アプリが決めた値（種類・事実の id・Source）だけを信頼できる側に置く */
 export const ProposalMaterial = Schema.Struct({
   kind: Schema.Literals(["新しい Task", "既存の Task に足す"]),
-  title: Schema.String,
-  brief: Schema.String,
-  work: Schema.NullOr(Schema.Struct({ title: Schema.String, detail: Schema.String })),
-  /** 提案のもとになった事実の見出し */
-  facts: Schema.Array(Schema.Struct({ id: Schema.String, source: Schema.String, kind: Schema.String, title: Schema.String })),
+  /** 提案のもとになった事実（題は external の側に置く） */
+  facts: Schema.Array(Schema.Struct({ id: Schema.String, source: Schema.String, kind: Schema.String })),
+  external: Schema.Array(ExternalText),
 });
 export type ProposalMaterial = typeof ProposalMaterial.Type;
 

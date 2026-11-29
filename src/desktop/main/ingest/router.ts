@@ -200,13 +200,16 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               const asked = yield* decisions
                 .ask(factSameAsProposalQuestion, {
                   fact,
-                  work: { title: proposal.work.title, detail: proposal.work.detail, due: null },
+                  work: { external: [{ field: "作業", text: proposal.work.title }, { field: "作業の中身", text: proposal.work.detail }] },
                   proposal: {
                     kind: proposal.kind,
-                    title: candidate.title,
-                    brief: candidate.brief,
-                    work: candidate.work ?? null,
-                    facts: facts.map((f) => ({ id: f.id, source: sourceOf(f.uri), kind: factContentOf(f).kind, title: f.latest.title })),
+                    facts: facts.map((f) => ({ id: f.id, source: sourceOf(f.uri), kind: factContentOf(f).kind })),
+                    external: [
+                      { field: "提案の題", text: candidate.title },
+                      { field: "提案の今の状況", text: candidate.brief },
+                      ...(candidate.work == null ? [] : [{ field: "提案の作業" as const, text: candidate.work.title }, { field: "提案の作業の中身" as const, text: candidate.work.detail }]),
+                      ...facts.map((f) => ({ field: "もとの事実の題" as const, text: f.latest.title })),
+                    ],
                   },
                 })
                 // この問いに届かなかったからといって振り分け全体をやり直さない。別の提案として並べれば、ユーザーが見て気づける（fail closed）

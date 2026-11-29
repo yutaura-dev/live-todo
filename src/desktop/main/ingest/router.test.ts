@@ -675,8 +675,25 @@ describe(specOf(RoutingSpec.route) + "（別の事実から出た提案と同じ
       const all = yield* proposals.all();
       assert.deepStrictEqual(all.map((p) => [p.id, p.status, p.sourceItemIds]), [["p0", "提案中", ["s0", "s1"]]]);
       assert.include(all[0]?.judgment, factSameAsProposalQuestion.purpose);
-      const asked = decisions.calls.find((call) => call.purpose === factSameAsProposalQuestion.purpose)?.input as { proposal: { title: string; facts: ReadonlyArray<{ id: string }> } };
-      assert.deepStrictEqual({ title: asked.proposal.title, facts: asked.proposal.facts.map((f) => f.id) }, { title: "ログインの直し方を相談する", facts: ["s0"] });
+      const asked = decisions.calls.find((call) => call.purpose === factSameAsProposalQuestion.purpose)?.input as {
+        work: { external: unknown };
+        proposal: { kind: string; facts: ReadonlyArray<{ id: string }>; external: unknown };
+      };
+      assert.deepStrictEqual(
+        { kind: asked.proposal.kind, facts: asked.proposal.facts.map((f) => f.id), external: asked.proposal.external, work: asked.work.external },
+        {
+          kind: "新しい Task",
+          facts: ["s0"],
+          external: [
+            { field: "提案の題", text: "ログインの直し方を相談する" },
+            { field: "提案の今の状況", text: "前の理由" },
+            { field: "提案の作業", text: "相談する" },
+            { field: "提案の作業の中身", text: "直してほしい" },
+            { field: "もとの事実の題", text: "ログインできない" },
+          ],
+          work: [{ field: "作業", text: "PR #42 をレビューする" }, { field: "作業の中身", text: "レビューを頼まれた" }],
+        },
+      );
       assert.deepStrictEqual(yield* routingStatus, Option.some("振り分けた"));
     }).pipe(Effect.provide(layer));
   });
