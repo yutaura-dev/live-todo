@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect } from "effect";
 import * as Spec from "../../../specs/action-item.spec.ts";
-import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
+import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
 
 const user = { kind: "user" } as const;
 const ai = { kind: "agent" } as const;
@@ -507,5 +507,129 @@ describe(specOf(Spec.resetCondition), () => {
     Effect.gen(function* () {
       const p = waitPlan();
       assert.strictEqual(yield* reasonOf(resetCondition(p, waitId(p), sync)), "達成できないになったときだけ");
+    }));
+});
+
+describe("まだ結んでいなかった条件", () => {
+  const app2 = { kind: "app" } as const;
+
+  it.effect(specOf(Spec.reopen, "人か Claude Code が果たす Action Item だけ"), () =>
+    Effect.gen(function* () {
+      const plan = decisionPlan();
+      const id = ids(plan)[0]!;
+      const chosen = yield* chooseOption(plan, id, 0, user, nextId);
+      assert.strictEqual(yield* reasonOf(reopenItem(chosen, id, user)), "人か Claude Code が果たす Action Item だけ");
+    }));
+
+  it.effect(specOf(Spec.choose, "まだのときだけ"), () =>
+    Effect.gen(function* () {
+      const plan = decisionPlan();
+      const id = ids(plan)[0]!;
+      assert.strictEqual(yield* reasonOf(chooseOption(yield* chooseOption(plan, id, 0, user, nextId), id, 1, user, nextId)), "まだのときだけ");
+    }));
+
+  it.effect(specOf(Spec.choose, "番が来ているときだけ"), () =>
+    Effect.gen(function* () {
+      const decision = decisionPlan().nodes[0]!;
+      const plan: PlanGroup = { ...serial(), nodes: [...serial().nodes, decision] };
+      const decisionId = decision.type === "item" ? decision.item.id : "";
+      assert.strictEqual(yield* reasonOf(chooseOption(plan, decisionId, 0, user, nextId)), "番が来ているときだけ");
+    }));
+
+  it.effect(specOf(Spec.skip, "ユーザーか同期か AI だけ"), () =>
+    Effect.gen(function* () {
+      const plan = serial();
+      assert.strictEqual(yield* reasonOf(skipItem(plan, ids(plan)[0]!, app2)), "ユーザーか同期か AI だけ");
+    }));
+
+  it.effect(specOf(Spec.autoStart, "まだのときだけ"), () =>
+    Effect.gen(function* () {
+      const plan = fromDrafts({ type: "serial", items: [{ title: "変更点を読む", effort: "easy", due: null, completes: false, how: { type: "claude", tools: "読むだけ", trigger: "auto" } }] }, nextId).plan;
+      const id = ids(plan)[0]!;
+      const done = yield* completeItem(plan, id, user);
+      assert.strictEqual(yield* reasonOf(autoStartAgent(done, id, app2, { policy: "範囲に入る", task: "やること" }, "ar1")), "まだのときだけ");
+    }));
+});
+
+describe(specOf(Spec.autoRequestWrite), () => {
+  const app2 = { kind: "app" } as const;
+  const write = (trigger: "auto" | "on_request"): Definition => ({ title: "merge する", effort: "easy", due: null, completes: true, how: { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: "{}", trigger } });
+
+  it.effect("番が来た、自動でやる書き込みの Action Item は、書き込みを頼める", () =>
+    Effect.gen(function* () {
+      const plan = fromDrafts({ type: "serial", items: [write("auto")] }, nextId).plan;
+      assert.strictEqual(yield* autoRequestWrite(plan, ids(plan)[0]!, app2), plan);
+    }));
+
+  it.effect(specOf(Spec.autoRequestWrite, "アプリだけ"), () =>
+    Effect.gen(function* () {
+      const plan = fromDrafts({ type: "serial", items: [write("auto")] }, nextId).plan;
+      assert.strictEqual(yield* reasonOf(autoRequestWrite(plan, ids(plan)[0]!, user)), "アプリだけ");
+    }));
+
+  it.effect(specOf(Spec.autoRequestWrite, "まだのときだけ"), () =>
+    Effect.gen(function* () {
+      const plan = fromDrafts({ type: "serial", items: [write("auto")] }, nextId).plan;
+      const id = ids(plan)[0]!;
+      assert.strictEqual(yield* reasonOf(autoRequestWrite(yield* skipItem(plan, id, user), id, app2)), "まだのときだけ");
+    }));
+
+  it.effect(specOf(Spec.autoRequestWrite, "番が来ているときだけ"), () =>
+    Effect.gen(function* () {
+      const plan = fromDrafts({ type: "serial", items: [human("先にやる"), write("auto")] }, nextId).plan;
+      assert.strictEqual(yield* reasonOf(autoRequestWrite(plan, ids(plan)[1]!, app2)), "番が来ているときだけ");
+    }));
+
+  it.effect(specOf(Spec.autoRequestWrite, "書き込みで果たされる、自動でやる Action Item だけ"), () =>
+    Effect.gen(function* () {
+      const plan = fromDrafts({ type: "serial", items: [write("on_request")] }, nextId).plan;
+      assert.strictEqual(yield* reasonOf(autoRequestWrite(plan, ids(plan)[0]!, app2)), "書き込みで果たされる、自動でやる Action Item だけ");
+    }));
+});
+
+describe(specOf(Spec.rechoose), () => {
+  it.effect("選び直すと、前の枝を取りやめてまだの項目はやらなくし、新しく選んだ選択肢の先を差し込む", () =>
+    Effect.gen(function* () {
+      const plan = decisionPlan();
+      const id = ids(plan)[0]!;
+      const chosen = yield* chooseOption(plan, id, 0, user, nextId);
+      const rechosen = yield* rechooseOption(chosen, id, 1, user, nextId);
+      const branches = rechosen.nodes.flatMap((node) => (node.type === "branch" ? [[node.option, node.state]] : []));
+      assert.deepStrictEqual(branches, [["merge する", "取りやめた"], ["調べる", "進めている"]]);
+      assert.deepStrictEqual(itemsOf(rechosen).filter((i) => i.definition.title === "merge する").map((i) => i.status), ["やらなくなった"]);
+    }));
+
+  it.effect(specOf(Spec.rechoose, "ユーザーだけ"), () =>
+    Effect.gen(function* () {
+      const plan = decisionPlan();
+      const id = ids(plan)[0]!;
+      assert.strictEqual(yield* reasonOf(rechooseOption(yield* chooseOption(plan, id, 0, user, nextId), id, 1, ai, nextId)), "ユーザーだけ");
+    }));
+
+  it.effect(specOf(Spec.rechoose, "選んだあとだけ"), () =>
+    Effect.gen(function* () {
+      const plan = decisionPlan();
+      assert.strictEqual(yield* reasonOf(rechooseOption(plan, ids(plan)[0]!, 1, user, nextId)), "選んだあとだけ");
+    }));
+
+  it.effect("先の計画がまだない枝から、別の選んでから考える選択肢へ選び直して先の計画を入れても、取りやめた枝には入れない", () =>
+    Effect.gen(function* () {
+      const later = (label: string) => ({ label, then: { type: "planLater" as const, direction: label } });
+      const plan = fromDrafts({ type: "serial", items: [{ title: "どう進めるか決める", effort: "easy", due: null, completes: false, how: { type: "decision", kind: "選ぶ", question: "どう進めるか", howToCheck: null, options: [later("調べる"), later("聞く")] } }] }, nextId).plan;
+      const id = ids(plan)[0]!;
+      const rechosen = yield* rechooseOption(yield* chooseOption(plan, id, 0, user, nextId), id, 1, user, nextId);
+      const filled = fillBranch(rechosen, id, fromDrafts({ type: "serial", items: [human("人に聞く", true)] }, nextId).plan);
+      const branches = filled.nodes.flatMap((node) => (node.type === "branch" ? [[node.option, node.state, node.plan === null ? 0 : node.plan.nodes.length]] : []));
+      assert.deepStrictEqual(branches, [["調べる", "取りやめた", 0], ["聞く", "進めている", 1]]);
+      assert.strictEqual(new Set(itemsOf(filled).map((item) => item.id)).size, itemsOf(filled).length);
+    }));
+
+  it.effect("選び直すと、前の枝に置いていた完了したときにすることを取りやめる", () =>
+    Effect.gen(function* () {
+      const effect = { kind: "completionEffect" as const, title: "merge する", subjectUri: "github://me@github.com/acme/app/pull/1", operation: "github.merge", paramsJson: "{}" };
+      const plan = fromDrafts({ type: "serial", items: [{ title: "merge するか決める", effort: "easy", due: null, completes: false, how: { type: "decision", kind: "選ぶ", question: "merge するか", howToCheck: null, options: [{ label: "merge する", then: { type: "planned", plan: { type: "serial", items: [human("確かめる", true), effect] } } }, { label: "閉じる", then: { type: "planned", plan: { type: "serial", items: [human("閉じる", true)] } } }] } }] }, nextId).plan;
+      const id = ids(plan)[0]!;
+      const rechosen = yield* rechooseOption(yield* chooseOption(plan, id, 0, user, nextId), id, 1, user, nextId);
+      assert.deepStrictEqual(effectsOf(rechosen, { activeOnly: false }).map((e) => e.delivery), ["取りやめた"]);
     }));
 });

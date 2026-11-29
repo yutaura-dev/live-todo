@@ -2,6 +2,7 @@ import { Context, Effect, Layer, Option } from "effect";
 import {
   type ActionItem,
   chooseOption,
+  rechooseOption,
   completeItem,
   type Definition,
   type DraftTree,
@@ -46,7 +47,8 @@ export type PlanAction =
   | { readonly _tag: "CompleteItem"; readonly itemId: string }
   | { readonly _tag: "ReopenItem"; readonly itemId: string }
   | { readonly _tag: "SkipItem"; readonly itemId: string }
-  | { readonly _tag: "ChooseOption"; readonly itemId: string; readonly option: number };
+  | { readonly _tag: "ChooseOption"; readonly itemId: string; readonly option: number }
+  | { readonly _tag: "RechooseOption"; readonly itemId: string; readonly option: number };
 
 const agent = { kind: "agent" } as const;
 const user = { kind: "user" } as const;
@@ -331,10 +333,13 @@ export class Planner extends Context.Service<
                 ? reopenItem(plan, action.itemId, user)
                 : action._tag === "SkipItem"
                   ? skipItem(plan, action.itemId, user)
-                  : chooseOption(plan, action.itemId, action.option, user, nextId);
+                  : action._tag === "ChooseOption"
+                    ? chooseOption(plan, action.itemId, action.option, user, nextId)
+                    : rechooseOption(plan, action.itemId, action.option, user, nextId);
           // 選んでから考える選択肢なら、その方針で先の計画を書いて枝に入れる。書けなければ選んだことも保存しない（空の枝は「考えています」と出したまま進まず、選び直しもできないため）
-          const how = action._tag === "ChooseOption" ? itemsOf(task.plan!).find((item) => item.id === action.itemId)?.definition.how : undefined;
-          const option = action._tag === "ChooseOption" && how?.type === "decision" ? how.options[action.option] : undefined;
+          const choosing = action._tag === "ChooseOption" || action._tag === "RechooseOption";
+          const how = choosing ? itemsOf(task.plan!).find((item) => item.id === action.itemId)?.definition.how : undefined;
+          const option = choosing && how?.type === "decision" ? how.options[action.option] : undefined;
           let tree: DraftTree | null = null;
           if (option?.then.type === "planLater") {
             // 断られる操作のために AI を呼ばないよう、先に今の計画で当ててみる（先の計画のない枝を作るだけなので、ID は振らない）

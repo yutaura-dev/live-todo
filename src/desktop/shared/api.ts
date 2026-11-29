@@ -150,6 +150,7 @@ export const Command = Schema.Union([
       Schema.TaggedStruct("ReopenItem", { itemId: Id }),
       Schema.TaggedStruct("SkipItem", { itemId: Id }),
       Schema.TaggedStruct("ChooseOption", { itemId: Id, option: Schema.Number }),
+      Schema.TaggedStruct("RechooseOption", { itemId: Id, option: Schema.Number }),
     ]),
   }),
 ]);

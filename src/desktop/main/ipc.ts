@@ -20,21 +20,23 @@ export const handleCommand = (raw: unknown) =>
   Effect.gen(function* () {
     const service = yield* TaskService;
     const agents = yield* AgentService;
+    const writes = yield* WriteService;
     return yield* decodeCommand(raw).pipe(
       Effect.matchEffect({
         onFailure: () => Effect.succeed({ ok: false, reason: "操作の形が正しくありません" } as const),
         onSuccess: (command) =>
           service.command(command).pipe(
             // 済ませた・やらなくなった Action Item の作業をやめ、番が来た Action Item をやり遂げていた作業で果たす
-            Effect.tap((reply) => (reply.ok && "id" in command ? settleAgents(agents, service, command.id) : Effect.void)),
+            Effect.tap((reply) => (reply.ok && "id" in command ? settleAgents(agents, service, writes, command.id) : Effect.void)),
           ),
       }),
     );
   });
 
-const settleAgents = (agents: AgentService["Service"], tasks: TaskService["Service"], taskId: string) =>
+const settleAgents = (agents: AgentService["Service"], tasks: TaskService["Service"], writes: WriteService["Service"], taskId: string) =>
   Effect.gen(function* () {
     yield* agents.settleFinished(taskId);
+    yield* writes.withdrawSkipped(taskId);
     yield* agents.autoStart();
     yield* agents.pump();
     yield* tasks.notify(taskId);
@@ -153,7 +155,7 @@ export const handleInbox = (raw: unknown) =>
       if (!result.ok) return result as Reply<InboxView>;
       const value = result.value as { taskId?: string | null } | null;
       // 書き込みが済んだ・完了待ちを進めたなどで計画が進んだら、番が来た Action Item をやり遂げていた作業で果たしてから知らせる
-      if (value !== null && typeof value === "object" && "taskId" in value && typeof value.taskId === "string") yield* settleAgents(agents, tasks, value.taskId);
+      if (value !== null && typeof value === "object" && "taskId" in value && typeof value.taskId === "string") yield* settleAgents(agents, tasks, writes, value.taskId);
     }
     return { ok: true, value: yield* inboxView } as Reply<InboxView>;
   }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as Reply<InboxView>)));

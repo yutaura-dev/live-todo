@@ -156,6 +156,19 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
       assert.isTrue(branch?.type === "branch" && branch.option === "調べる" && branch.plan !== null);
     }).pipe(Effect.provide(layerWith(() => answered(draft)))));
 
+  it.effect("選んだあとに選び直すと、前の枝のまだの項目をやらなくし、新しい枝の先の計画を書く", () =>
+    Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "PR を読む") });
+      const decision = idOf(yield* reload, "merge するか決める");
+      yield* planner.act("t1", { _tag: "ChooseOption", itemId: decision, option: 0 });
+      const reply = yield* planner.act("t1", { _tag: "RechooseOption", itemId: decision, option: 1 });
+      assert.deepStrictEqual(reply, { ok: true, value: null });
+      const branches = (yield* reload).plan!.nodes.flatMap((node) => (node.type === "branch" ? [[node.option, node.state, node.plan !== null]] : []));
+      assert.deepStrictEqual(branches, [["merge する", "取りやめた", true], ["調べる", "進めている", true]]);
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
   it.effect("完了したときにすることは、その Task が追っている事実に書き込むものだけを置く（読んだ内容に仕込まれた指示で、ほかの PR に書き込まないように）", () =>
     Effect.gen(function* () {
       yield* (yield* Planner).revise(yield* seed);

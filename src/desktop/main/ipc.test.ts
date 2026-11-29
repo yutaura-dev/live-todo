@@ -96,6 +96,18 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       assert.deepStrictEqual([reply.ok, settled], [true, ["t1"]]);
     }).pipe(Effect.provide(layer)));
 
+  it.effect("Task への操作が通ったら、やらなくなった書き込みの Action Item の承認待ちの書き込みを取りやめに行く（選び直しで、やめた方針の書き込みを承認できないように）", () =>
+    Effect.gen(function* () {
+      const writes = yield* WriteService;
+      const created = yield* handleCommand({ _tag: "CreateTask", title: "PR を merge する", brief: null });
+      const id = created.ok ? (created.value as { id: string }).id : "";
+      const withdrawn: string[] = [];
+      const reply = yield* handleCommand({ _tag: "CompleteTask", id }).pipe(
+        Effect.provideService(WriteService, WriteService.of({ ...writes, withdrawSkipped: (taskId) => Effect.sync(() => void withdrawn.push(taskId)) })),
+      );
+      assert.deepStrictEqual([reply.ok, withdrawn], [true, [id]]);
+    }).pipe(Effect.provide(layer)));
+
   it.effect("定期の Task の操作は、形を確かめて決まりの口に渡し、決まりの一覧・予告と一緒に返す", () =>
     Effect.gen(function* () {
       const schedule = { rule: { type: "毎月", day: 1 }, advanceDays: 0, dueAfterDays: null };
