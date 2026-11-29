@@ -1,15 +1,26 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DateTime, Duration, Effect, Layer, Option } from "effect";
+import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
+import * as AccountSpec from "../../../../specs/account.spec.ts";
+import * as RoutingSpec from "../../../../specs/routing.spec.ts";
+import { route, startRouting } from "../../../domain/routing/routing.js";
+import { complete, create } from "../../../domain/task/task.js";
+import { arrivalImpactQuestion, factRequestsWorkQuestion, priorityLevelQuestion, workNeedsNewActionQuestion } from "../../../llm/decision/questions/index.js";
+import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
+import { extractWorkWriting, proposalReasonWriting, rewriteTaskWriting, taskDraftWriting } from "../../../llm/generation/writings/index.js";
+import { generationTest } from "../../../llm/generation/test-double.js";
+import { answered, unanswered } from "../../../llm/shared/answer.js";
+import { AiUnreachableError } from "../../../llm/shared/errors.js";
+import { specOf } from "@yutaura/live-spec/testing";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
-import { TaskStore } from "../../../store/task-store.js";
+import { StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Delivery } from "../ingest/delivery.js";
 import { Ingestor, type ObservedChange } from "../ingest/ingestor.js";
-import { Router, routings } from "../ingest/router.js";
+import { proposals, Router, routings } from "../ingest/router.js";
 import { Receiver } from "../ingest/receiver.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
@@ -17,7 +28,6 @@ import { Planner } from "../plan/planner.js";
 import { AccountService, accounts, githubSecretOf } from "./account-service.js";
 import { SourceFetchError, SourceGateway } from "./gateway.js";
 import { backoffAfter, SyncRunner, syncs } from "./sync-runner.js";
-import { specOf } from "@yutaura/live-spec/testing";
 import * as SyncSpec from "../../../../specs/sync.spec.ts";
 
 const pr: ObservedChange = {
@@ -31,22 +41,27 @@ const pr: ObservedChange = {
   },
 };
 
+type AiScripts = { decisions: Parameters<typeof decisionsTest>[0]; generation: Parameters<typeof generationTest>[0] };
+type Viewer = Effect.Effect<Option.Option<{ login: string; teams: string[] }>, SourceFetchError>;
+
 function layerWith(
-  fetch: () => Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>,
-  viewer: Option.Option<{ login: string; teams: string[] }> = Option.some({ login: "me", teams: [] }),
-  gmailEmail: Option.Option<string> = Option.some("me@example.com"),
-  slackUser: Option.Option<{ userId: string; team: string }> = Option.some({ userId: "U0", team: "acme" }),
+  fetch: (cursor: unknown) => Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>,
+  viewer: Option.Option<{ login: string; teams: string[] }> | Viewer = Option.some({ login: "me", teams: [] }),
+  scripts?: AiScripts,
+  gmailEmail: Option.Option<string> | (() => Option.Option<string>) = Option.some("me@example.com"),
+  slackUser: Option.Option<{ userId: string; team: string }> | (() => Option.Option<{ userId: string; team: string }>) = Option.some({ userId: "U0", team: "acme" }),
+  wrapDelivery: (real: Delivery["Service"]) => Delivery["Service"] = (real) => real,
 ) {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => Effect.succeed(viewer), gmailEmail: () => Effect.succeed(gmailEmail), slackUser: () => Effect.succeed(slackUser), fetch: () => fetch() }));
-  const ai = AiServices.fromContext;
-  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
+  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: (_account, cursor) => fetch(cursor) }));
+  const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest(scripts.decisions).layer, generationTest(scripts.generation).layer)));
+  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway).pipe(Layer.provideMerge(stores));
   const deps = Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)));
   const router = Router.layer.pipe(Layer.provideMerge(deps));
   const ingestor = Ingestor.layer.pipe(Layer.provide(deps));
   const receiver = Receiver.layer.pipe(Layer.provide(deps));
-  const delivery = Delivery.layer.pipe(Layer.provide(Layer.mergeAll(deps, router, receiver)));
+  const delivery = Layer.effect(Delivery, Effect.gen(function* () { return wrapDelivery(yield* Delivery); })).pipe(Layer.provide(Delivery.layer.pipe(Layer.provide(Layer.mergeAll(deps, router, receiver)))));
   return Layer.mergeAll(SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(deps, ingestor, delivery))), AccountService.layer.pipe(Layer.provide(deps))).pipe(Layer.provideMerge(router));
 }
 
@@ -55,16 +70,18 @@ const start = Effect.gen(function* () {
   return yield* (yield* AccountService).addGitHub({ key: "work", label: "会社の GitHub" });
 });
 
+const loggedInAs = { email: "a@example.com", login: "a" };
+
 describe("アカウントを足してつなぐ", () => {
   it.effect("Slack のアカウントは、.env.local のセッションで持ち主を確かめ、ワークスペースで origin を決める", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
       const reply = yield* (yield* AccountService).addSlack({ key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" });
-      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secret: reply.value.secret } : reply, {
+      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secrets: reply.value.secrets } : reply, {
         id: "slack-acme",
         origin: "slack://acme.slack.com",
         status: "つないでいる",
-        secret: "LIVE_TODO_SECRET_SLACK_ACME_TOKEN",
+        secrets: ["LIVE_TODO_SECRET_SLACK_ACME_TOKEN", "LIVE_TODO_SECRET_SLACK_ACME_COOKIE"],
       });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 
@@ -74,12 +91,23 @@ describe("アカウントを足してつなぐ", () => {
         ok: false,
         reason: "Slack のセッションが通りません。.env.local の LIVE_TODO_SECRET_SLACK_ACME_TOKEN と LIVE_TODO_SECRET_SLACK_ACME_COOKIE、ワークスペースのドメイン、User-Agent を確かめてください",
       });
-    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, Option.none()))));
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, Option.none()))));
 
   it.effect("Slack のワークスペースのドメインでなければ断る", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* (yield* AccountService).addSlack({ key: "acme", label: "x", workspace: "evil.example.com", userAgent: "Mozilla/5.0" }), { ok: false, reason: "ワークスペースのドメインは <名前>.slack.com の形で書いてください" });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("ほかのアカウントが使っている名前では、ログイン先が違っても足さず、前のアカウントを上書きしない", () =>
+    Effect.gen(function* () {
+      loggedInAs.email = "a@example.com";
+      const service = yield* AccountService;
+      yield* service.addGmail({ key: "private", label: "a の Gmail" });
+      loggedInAs.email = "b@example.com";
+      const reply = yield* service.addGmail({ key: "private", label: "b の Gmail" });
+      const kept = Option.map(yield* accounts.find("gmail-private"), (a) => a.origin);
+      assert.deepStrictEqual([reply, kept], [{ ok: false, reason: "その名前は、ほかのアカウントが使っています" }, Option.some("gmail://a@example.com")]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, () => Option.some(loggedInAs.email)))));
 
   it.effect("Gmail のアカウントは、gws で確かめたメールアドレスで origin を決める（トークンは gws が持つ）", () =>
     Effect.gen(function* () {
@@ -91,16 +119,29 @@ describe("アカウントを足してつなぐ", () => {
   it.effect("gws で Gmail を読めなければ、何を確かめればよいかを返す", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* (yield* AccountService).addGmail({ key: "private", label: "x" }), { ok: false, reason: "Gmail を読めません。gws が入っていて、gws auth login でログインしているか確かめてください" });
-    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, Option.none()))));
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, Option.none()))));
+});
+
+describe(specOf(AccountSpec.connect) + "（アカウントを足してつなぐ）", () => {
+  it.effect("GitHub でも、ほかのアカウントが使っている名前では足さず、前のアカウントを上書きしない", () =>
+    Effect.gen(function* () {
+      loggedInAs.login = "a";
+      const service = yield* AccountService;
+      yield* service.addGitHub({ key: "work", label: "a の GitHub" });
+      loggedInAs.login = "b";
+      const reply = yield* service.addGitHub({ key: "work", label: "b の GitHub" });
+      const kept = Option.map(yield* accounts.find("github-work"), (a) => a.origin);
+      assert.deepStrictEqual([reply, kept], [{ ok: false, reason: "その名前は、ほかのアカウントが使っています" }, Option.some("github://a@github.com")]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), Effect.sync(() => Option.some({ login: loggedInAs.login, teams: [] }))))));
 
   it.effect("トークンの持ち主で origin を決め、つないでいるにする", () =>
     Effect.gen(function* () {
       const reply = yield* start;
-      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secret: reply.value.secret } : reply, {
+      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secrets: reply.value.secrets } : reply, {
         id: "github-work",
         origin: "github://me@github.com",
         status: "つないでいる",
-        secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN",
+        secrets: ["LIVE_TODO_SECRET_GITHUB_WORK_TOKEN"],
       });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 
@@ -109,12 +150,19 @@ describe("アカウントを足してつなぐ", () => {
       assert.deepStrictEqual(yield* start, { ok: false, reason: `トークンが通りません。.env.local の ${githubSecretOf("work")} を確かめてください` });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), Option.none()))));
 
+  it.effect("GitHub に届かなかったときは、トークンを疑わせずに、届かなかったことを返す", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* start, { ok: false, reason: "GitHub に届きませんでした（ネットワーク）。少しあとでもう一度足してください" });
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
+
   it.effect("同じ GitHub のアカウントは、二度足せない", () =>
     Effect.gen(function* () {
       yield* start;
       assert.deepStrictEqual(yield* (yield* AccountService).addGitHub({ key: "work2", label: "x" }), { ok: false, reason: "同じ GitHub のアカウントを、もう足しています" });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
 
+describe(specOf(AccountSpec.restore), () => {
   it.effect("外したアカウントと同じ GitHub を足し直すと、前の ID のまま戻す", () =>
     Effect.gen(function* () {
       yield* start;
@@ -122,6 +170,50 @@ describe("アカウントを足してつなぐ", () => {
       const again = yield* (yield* AccountService).addGitHub({ key: "other", label: "戻した" });
       assert.deepStrictEqual(again.ok ? [again.value.id, again.value.status] : again, ["github-work", "つないでいる"]);
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
+
+const slackAccount = { key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" };
+
+describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Slack のセッション。ADR-0010）", () => {
+  it.effect("User-Agent が空なら断り、セッションを Slack に送らない（違う User-Agent は全端末のログアウトを招くので fail closed）", () => {
+    let sent = 0;
+    return Effect.gen(function* () {
+      const reply = yield* (yield* AccountService).addSlack({ ...slackAccount, userAgent: "  " });
+      assert.deepStrictEqual([reply.ok, sent, Option.isNone(yield* accounts.find("slack-acme"))], [false, 0, true]);
+    }).pipe(
+      Effect.provide(
+        layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, () => {
+          sent++;
+          return Option.some({ userId: "U0", team: "acme" });
+        }),
+      ),
+    );
+  });
+
+  it.effect("Slack でも、ほかのアカウントが使っている名前では足さず、前のアカウントを上書きしない", () =>
+    Effect.gen(function* () {
+      const service = yield* AccountService;
+      yield* service.addSlack(slackAccount);
+      const reply = yield* service.addSlack({ ...slackAccount, workspace: "other.slack.com" });
+      const kept = Option.map(yield* accounts.find("slack-acme"), (a) => a.origin);
+      assert.deepStrictEqual([reply, kept], [{ ok: false, reason: "その名前は、ほかのアカウントが使っています" }, Option.some("slack://acme.slack.com")]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
+
+describe(specOf(AccountSpec.reject) + "（Slack のセッション）", () => {
+  it.effect("Slack のセッションが通らなくなったら、セッションが切れたとしてつなぎ直しが要るにし、トークンと Cookie の両方の名前を見せる", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const service = yield* AccountService;
+      yield* service.addSlack(slackAccount);
+      yield* (yield* SyncRunner).runOnce();
+      const view = (yield* service.list()).find((account) => account.id === "slack-acme");
+      assert.deepStrictEqual(view === undefined ? null : { status: view.status, problem: view.problem, secrets: view.secrets }, {
+        status: "つなぎ直しが要る",
+        problem: "セッションが切れた",
+        secrets: ["LIVE_TODO_SECRET_SLACK_ACME_TOKEN", "LIVE_TODO_SECRET_SLACK_ACME_COOKIE"],
+      });
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))))));
 });
 
 describe("SyncRunner（時刻が来たアカウントを取り込み、届いた事実を振り分ける）", () => {
@@ -173,14 +265,29 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
   const many = (n: number): ObservedChange[] =>
     Array.from({ length: n }, (_, i) => ({ kind: "upserted", item: { ...pr.item, externalId: `pr${i}`, uri: `github://me@github.com/acme/app/pull/${i}` } }) as ObservedChange);
   const gone = (n: number): ObservedChange[] => Array.from({ length: n }, (_, i) => ({ kind: "removed", externalId: `pr${i}` }));
-  const world = { changes: [] as ObservedChange[], fetched: 0 };
-  const scripted = () =>
-    layerWith(() =>
-      Effect.sync(() => {
-        world.fetched += 1;
-        return { changes: world.changes, nextCursor: { n: world.fetched } };
-      }),
+  const world = { changes: [] as ObservedChange[], fetched: 0, cursors: [] as unknown[], rejecting: false };
+  const scripted = (wrapDelivery?: (real: Delivery["Service"]) => Delivery["Service"]) =>
+    layerWith(
+      (cursor) =>
+        world.rejecting
+          ? Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))
+          : Effect.sync(() => {
+              world.fetched += 1;
+              world.cursors.push(cursor);
+              return { changes: world.changes, nextCursor: { n: world.fetched } };
+            }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      wrapDelivery,
     );
+  const reset = (changes: ObservedChange[]) => {
+    world.changes = changes;
+    world.fetched = 0;
+    world.cursors = [];
+    world.rejecting = false;
+  };
   const presentCount = Effect.gen(function* () {
     const store = yield* SourceItemStore;
     let n = 0;
@@ -188,8 +295,7 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
     return n;
   });
   const holdMassRemoval = Effect.gen(function* () {
-    world.changes = many(10);
-    world.fetched = 0;
+    reset(many(10));
     yield* start;
     const runner = yield* SyncRunner;
     yield* runner.runOnce();
@@ -239,8 +345,7 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
 
   it.effect(specOf(SyncSpec.end) + "：外したアカウントは取り込まない（カーソルは残す）", () =>
     Effect.gen(function* () {
-      world.changes = [];
-      world.fetched = 0;
+      reset([]);
       yield* start;
       const runner = yield* SyncRunner;
       yield* runner.runOnce();
@@ -250,6 +355,203 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
       const record = Option.getOrThrow(yield* syncs.find("github-work"));
       assert.deepStrictEqual([record.status, record.cursor], ["外した", { n: 1 }]);
     }).pipe(Effect.provide(scripted())));
+  const reconnect = Effect.gen(function* () {
+    const service = yield* AccountService;
+    yield* service.remove("github-work");
+    return yield* service.addGitHub({ key: "work", label: "会社の GitHub" });
+  });
+
+  it.effect(specOf(SyncSpec.resume) + "：トークンが通らずに止まったアカウントを外し、tick を挟まずに足し直すと、次の回で取り込む", () =>
+    Effect.gen(function* () {
+      reset([]);
+      world.rejecting = true;
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      world.rejecting = false;
+      yield* reconnect;
+      yield* runner.runOnce();
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([record.status, world.fetched], ["待っている", 1]);
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.rejectRemoval) + "：間違いだとして止めた取り込みは、外して足し直したら、続きのカーソルから再開する", () =>
+    Effect.gen(function* () {
+      const runner = yield* holdMassRemoval;
+      yield* runner.rejectRemoval("github-work");
+      yield* reconnect;
+      yield* runner.runOnce();
+      assert.deepStrictEqual(world.cursors, [null, { n: 1 }, { n: 1 }]);
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.end) + "：アカウントを外したら、次の回を待たずに取り込みを止める", () =>
+    Effect.gen(function* () {
+      reset([]);
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      yield* (yield* AccountService).remove("github-work");
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.strictEqual(record.status, "外した");
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.interrupt) + "：取り込んだ変化を Task に届けられずに抜けたら、次の回に同じカーソルからやり直す", () => {
+    let deliveries = 0;
+    return Effect.gen(function* () {
+      reset([pr]);
+      yield* start;
+      const runner = yield* SyncRunner;
+      const first = yield* runner.runOnce().pipe(Effect.result);
+      yield* runner.runOnce();
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([first._tag, world.cursors, record.status, record.cursor], ["Failure", [null, null], "待っている", { n: 2 }]);
+    }).pipe(
+      Effect.provide(
+        scripted((real) => Delivery.of({ ...real, deliver: (ingested) => (++deliveries === 1 ? Effect.fail(new StoreCorrupted({ taskId: "t1", message: "読めない" })) : real.deliver(ingested)) })),
+      ),
+    );
+  });
+
+  it.effect(specOf(SyncSpec.confirmRemoval) + "：預かった変化が今の形に合わなければ、反映せずに読めないとする", () =>
+    Effect.gen(function* () {
+      const runner = yield* holdMassRemoval;
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      yield* syncs.save({ ...record, pending: { cursor: { n: 2 }, changes: [{ kind: "upserted", item: { externalId: "pr0" } }] } });
+      const confirmed = yield* runner.confirmRemoval("github-work").pipe(Effect.result);
+      const after = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual([confirmed._tag === "Failure" ? confirmed.failure._tag : confirmed._tag, after.status, yield* presentCount], ["StoreCorrupted", "ユーザー待ち", 10]);
+    }).pipe(Effect.provide(scripted())));
+});
+
+const merged: ObservedChange = { kind: "upserted", item: { ...pr.item, snapshot: { ...pr.item.snapshot, fact: { trusted: [{ key: "状態", value: "マージ済み" }], body: "" } } } } as ObservedChange;
+const gone: ObservedChange = { kind: "removed", externalId: "pr42" };
+const unreachable = () => Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: "x", reason: "Network" }));
+const noPriority = { [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }) };
+
+const rounds = (...list: ReadonlyArray<ReadonlyArray<ObservedChange>>) => {
+  let index = 0;
+  return () => Effect.succeed({ changes: list[Math.min(index++, list.length - 1)] ?? [], nextCursor: { round: index } });
+};
+const failingOnce = <A>(answer: () => A) => {
+  let calls = 0;
+  return () => (++calls === 1 ? unreachable() : Effect.succeed(answer()));
+};
+/** 取り込む前に、事実 x1 を持つ Task と、振り分けたことを置いておく（x1 は最初に取り込む事実の ID） */
+const owned = (open: boolean) =>
+  Effect.gen(function* () {
+    yield* start;
+    const task = yield* create({ id: "t1", title: "PR #42 をレビューする", actor: { kind: "agent" }, origin: "事実から自動で作った", sourceItemIds: ["x1"] });
+    yield* (yield* TaskStore).save(open ? task : yield* complete(task, { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
+    yield* routings.save({ ...(yield* route(yield* startRouting("x1", { kind: "sync" }), { kind: "agent" }, "既存の Task の事実にする", "j")), id: "x1" });
+  });
+/** アプリの取り込み 1 回（ipc の syncOnce と同じく、やり直しを先にしてから取り込む） */
+const round = Effect.gen(function* () {
+  const runner = yield* SyncRunner;
+  yield* runner.retryPending();
+  return yield* runner.runOnce();
+});
+const nextRound = Effect.gen(function* () {
+  yield* TestClock.adjust(Duration.minutes(1));
+  return yield* round;
+});
+const taskT1 = Effect.gen(function* () {
+  return Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
+});
+const statusOf = (id: string) =>
+  Effect.gen(function* () {
+    return Option.map(yield* routings.find(id), (r) => r.status);
+  });
+const rewriteTo = (brief: string) => ({ [rewriteTaskWriting.purpose]: () => answered({ title: null, brief, plan: null }) });
+
+describe("取り込みの繰り返しから、届いた事実を Task と振り分けに回す", () => {
+  it.effect("AI に届かずに未振り分けで置いた事実は、中身が変わらなくても、次の同期で振り分ける", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* round;
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("未振り分け"));
+      yield* nextRound;
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("振り分けた"));
+      assert.strictEqual((yield* proposals.all()).length, 1);
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr]), undefined, {
+          decisions: { [factRequestsWorkQuestion.purpose]: failingOnce(() => ({ requestsWork: probability(0.9) })), [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.6) }) },
+          generation: {
+            [extractWorkWriting.purpose]: () => answered({ works: [{ title: "PR #42 をレビューする", detail: "x", due: null }] }),
+            [taskDraftWriting.purpose]: () => answered({ title: "PR #42 をレビューする", brief: "x", due: null }),
+            [proposalReasonWriting.purpose]: () => answered({ brief: "頼まれた" }),
+          },
+        }),
+      ),
+    ));
+
+  it.effect("変わった事実は、持ち主の Task が受け取って今の状況を書き直す", () =>
+    Effect.gen(function* () {
+      yield* owned(true);
+      yield* round;
+      yield* nextRound;
+      assert.strictEqual((yield* taskT1).brief, "merge された");
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr], [merged]), undefined, {
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
+          generation: rewriteTo("merge された"),
+        }),
+      ),
+    ));
+
+  it.effect("AI に届かずに受け取れなかった変化は、中身が変わらなくても、次の同期で受け取り直す", () =>
+    Effect.gen(function* () {
+      yield* owned(true);
+      yield* round;
+      yield* nextRound;
+      assert.strictEqual((yield* taskT1).brief, null);
+      yield* nextRound;
+      assert.strictEqual((yield* taskT1).brief, "merge された");
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr], [merged]), undefined, {
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: failingOnce(() => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) })) },
+          generation: rewriteTo("merge された"),
+        }),
+      ),
+    ));
+
+  it.effect("また現れた事実は、持ち主の Task が受け取る", () =>
+    Effect.gen(function* () {
+      yield* owned(true);
+      yield* round;
+      yield* nextRound;
+      yield* nextRound;
+      assert.isTrue((yield* taskT1).history.some((activity) => activity.cause === "activity:x1:2"));
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr], [gone], [pr]), undefined, {
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
+          generation: (() => {
+            let calls = 0;
+            return { [rewriteTaskWriting.purpose]: () => answered({ title: null, brief: `受け取った ${++calls} 回目`, plan: null }) };
+          })(),
+        }),
+      ),
+    ));
+});
+
+describe(specOf(RoutingSpec.factChanged) + "（取り込みの繰り返しから）", () => {
+  it.effect("持ち主の Task がすべて終わった事実が変わったら、振り分け直す", () =>
+    Effect.gen(function* () {
+      yield* owned(false);
+      yield* round;
+      yield* nextRound;
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("対象外"));
+    }).pipe(Effect.provide(layerWith(rounds([pr], [merged]), undefined, { decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }) }, generation: {} }))));
+
+  it.effect("消えた事実は、持ち主の Task がすべて終わっていても、振り分けない（決めていない問いを聞くと落ちる）", () =>
+    Effect.gen(function* () {
+      yield* owned(false);
+      yield* round;
+      yield* nextRound;
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("未振り分け"));
+    }).pipe(Effect.provide(layerWith(rounds([pr], [gone]), undefined, { decisions: {}, generation: {} }))));
 });
 
 describe("つなぎ直す（account.spec の connect と、sync.spec の resume）", () => {
@@ -276,4 +578,112 @@ describe("つなぎ直す（account.spec の connect と、sync.spec の resume�
       assert.deepStrictEqual(yield* (yield* AccountService).reconnect("github-work"), { ok: false, reason: `トークンが通りません。.env.local の ${githubSecretOf("work")} を確かめてください` });
       assert.strictEqual(Option.getOrThrow(yield* accounts.find("github-work")).status, "つなぎ直しが要る");
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("つなぎ直しを確かめているあいだに外したアカウントは、確かめ終わってもつながない", () => {
+    const world: { gate: Deferred.Deferred<void> | null } = { gate: null };
+    const viewer = Effect.suspend(() => (world.gate === null ? Effect.void : Deferred.await(world.gate))).pipe(Effect.as(Option.some({ login: "me", teams: [] as string[] })));
+    return Effect.gen(function* () {
+      yield* start;
+      const service = yield* AccountService;
+      const account = Option.getOrThrow(yield* accounts.find("github-work"));
+      yield* accounts.save({ ...account, status: "つなぎ直しが要る", problem: "トークンが切れた" });
+      const gate = yield* Deferred.make<void>();
+      world.gate = gate;
+      const reconnecting = yield* Effect.forkChild(service.reconnect("github-work"));
+      yield* Effect.yieldNow;
+      yield* service.remove("github-work");
+      yield* Deferred.succeed(gate, undefined);
+      const reply = yield* Fiber.join(reconnecting);
+      assert.deepStrictEqual([reply.ok, Option.getOrThrow(yield* accounts.find("github-work")).status], [false, "外した"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), viewer)));
+  });
+});
+
+describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Slack をつなぎ直す。足したときと同じ人のセッションのときだけ）", () => {
+  const needsReconnect = Effect.gen(function* () {
+    const account = Option.getOrThrow(yield* accounts.find("slack-acme"));
+    yield* accounts.save({ ...account, status: "つなぎ直しが要る", problem: "トークンが切れた" });
+  });
+  const addSlack = Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    yield* (yield* AccountService).addSlack({ key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" });
+    yield* needsReconnect;
+  });
+  const statusOfSlack = Effect.map(accounts.find("slack-acme"), (found) => Option.getOrThrow(found).status);
+
+  it.effect("足したときと同じ人・同じワークスペースのセッションなら、つないでいるに戻す", () => {
+    return Effect.gen(function* () {
+      yield* addSlack;
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply.ok, yield* statusOfSlack], [true, "つないでいる"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }))));
+  });
+
+  it.effect("同じワークスペースの別の人のセッションなら、つながず、つなぎ直しが要るのままにする", () => {
+    const world = { me: { userId: "U0", team: "acme" } };
+    return Effect.gen(function* () {
+      yield* addSlack;
+      world.me = { userId: "U9", team: "acme" };
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply.ok, yield* statusOfSlack], [false, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, () => Option.some(world.me))));
+  });
+
+  it.effect("別のワークスペースのセッションなら、同じユーザー ID でもつながない", () => {
+    const world = { me: { userId: "U0", team: "acme" } };
+    return Effect.gen(function* () {
+      yield* addSlack;
+      world.me = { userId: "U0", team: "other" };
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply.ok, yield* statusOfSlack], [false, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, () => Option.some(world.me))));
+  });
+
+  it.effect("足したときの持ち主を覚えていないアカウントは、誰のセッションか確かめられないのでつながない", () => {
+    return Effect.gen(function* () {
+      yield* addSlack;
+      const account = Option.getOrThrow(yield* accounts.find("slack-acme"));
+      const { userId: _userId, team: _team, ...legacy } = account.scope as Record<string, unknown>;
+      yield* accounts.save({ ...account, scope: legacy });
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply.ok, yield* statusOfSlack], [false, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }))));
+  });
+
+  it.effect("セッションが通らなければ、つながず、確かめる名前を返す（セッションの中身は出さない）", () => {
+    const world = { ok: true };
+    return Effect.gen(function* () {
+      yield* addSlack;
+      world.ok = false;
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply, yield* statusOfSlack], [{ ok: false, reason: "Slack のセッションが通りません。.env.local の LIVE_TODO_SECRET_SLACK_ACME_TOKEN と LIVE_TODO_SECRET_SLACK_ACME_COOKIE を確かめてください" }, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, () => (world.ok ? Option.some({ userId: "U0", team: "acme" }) : Option.none()))));
+  });
+});
+
+describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Gmail をつなぎ直す。足したときと同じアドレスのときだけ）", () => {
+  const needsReconnect = Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    yield* (yield* AccountService).addGmail({ key: "private", label: "私用の Gmail" });
+    const account = Option.getOrThrow(yield* accounts.find("gmail-private"));
+    yield* accounts.save({ ...account, status: "つなぎ直しが要る", problem: "トークンが切れた" });
+  });
+  const statusOfGmail = Effect.map(accounts.find("gmail-private"), (found) => Option.getOrThrow(found).status);
+
+  it.effect("足したときと同じアドレスでログインしていれば、つないでいるに戻す", () =>
+    Effect.gen(function* () {
+      yield* needsReconnect;
+      const reply = yield* (yield* AccountService).reconnect("gmail-private");
+      assert.deepStrictEqual([reply.ok, yield* statusOfGmail], [true, "つないでいる"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("別のアドレスでログインしていれば、つながず、つなぎ直しが要るのままにする", () => {
+    const world = { email: "me@example.com" };
+    return Effect.gen(function* () {
+      yield* needsReconnect;
+      world.email = "someone@example.com";
+      const reply = yield* (yield* AccountService).reconnect("gmail-private");
+      assert.deepStrictEqual([reply.ok, yield* statusOfGmail], [false, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, () => Option.some(world.email))));
+  });
 });

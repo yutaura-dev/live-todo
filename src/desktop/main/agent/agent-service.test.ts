@@ -1,11 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { DateTime, Effect, Fiber, Layer, Option, Stream } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import * as RunSpec from "../../../../specs/agent-run.spec.ts";
 import * as ItemSpec from "../../../../specs/action-item.spec.ts";
 import { type Definition, fromDrafts, itemsOf, turnOf } from "../../../domain/plan/plan.js";
-import { complete, create, revisePlan } from "../../../domain/task/task.js";
+import { complete, create, receive, revisePlan } from "../../../domain/task/task.js";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
 import { type Answer, answered, unanswered } from "../../../llm/shared/answer.js";
 import { update as updateFact } from "../../../domain/source-item/source-item.js";
@@ -33,19 +33,20 @@ const PREPARED: PreparedFix = { cwd: "/work/task-t1/fix", repository: "acme/app"
 function layerWith(
   opts: {
     events?: (request: AgentRunRequest) => Stream.Stream<AgentEvent>;
-    rewrite?: () => ReturnType<typeof answered> | ReturnType<typeof unanswered>;
+    rewrite?: () => ReturnType<typeof answered> | ReturnType<typeof unanswered> | Effect.Effect<ReturnType<typeof answered>>;
     inactive?: boolean;
     workspace?: WorkspaceScript;
-    askToStop?: () => Answer<"やめる" | "続ける">;
+    askToStop?: () => Answer<"やめる" | "続ける"> | Effect.Effect<Answer<"やめる" | "続ける">>;
   } = {},
 ) {
   const asked: Array<{ runId: string; sessionId: string; notice: string; workspace: string | null }> = [];
-  const prepared: Array<{ taskId: string; pullUrl: string }> = [];
+  const prepared: Array<{ taskId: string; pullUrl: string; runId: string }> = [];
+  const commits: number[] = [];
   const workspace = Layer.succeed(
     FixWorkspace,
     FixWorkspace.of({
-      prepare: (taskId, pullUrl) => Effect.suspend(() => (prepared.push({ taskId, pullUrl }), opts.workspace?.prepare?.() ?? Effect.succeed(PREPARED))),
-      commit: () => opts.workspace?.commit?.() ?? Effect.succeed({ commitSha: "c1", diff: "diff --git a/src/a.ts b/src/a.ts", files: ["src/a.ts"] }),
+      prepare: (taskId, pullUrl, runId) => Effect.suspend(() => (prepared.push({ taskId, pullUrl, runId }), opts.workspace?.prepare?.() ?? Effect.succeed(PREPARED))),
+      commit: () => Effect.suspend(() => (commits.push(1), opts.workspace?.commit?.() ?? Effect.succeed({ commitSha: "c1", diff: "diff --git a/src/a.ts b/src/a.ts", files: ["src/a.ts"] }))),
       push: () => Effect.void,
     }),
   );
@@ -58,7 +59,12 @@ function layerWith(
           requests.push(request);
           return opts.events?.(request) ?? Stream.fromIterable(DEFAULT_EVENTS);
         }),
-      askToStop: (input) => Effect.sync(() => (asked.push(input), opts.askToStop?.() ?? unanswered("Missing"))),
+      askToStop: (input) =>
+        Effect.suspend(() => {
+          asked.push(input);
+          const answer = opts.askToStop?.() ?? unanswered("Missing");
+          return Effect.isEffect(answer) ? answer : Effect.succeed(answer);
+        }),
     }),
   );
   const g = generationTest({ [rewriteTaskWriting.purpose]: () => opts.rewrite?.() ?? answered({ title: null, brief: "CI は型エラーで落ちている。直すか決める", plan: null }) });
@@ -69,7 +75,7 @@ function layerWith(
   ).pipe(Layer.provide(AiServices.fromContext), Layer.provide(g.layer));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("r"), runner, workspace).pipe(Layer.provideMerge(stores));
-  return { requests, prepared, asked, layer: AgentService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core))))) };
+  return { requests, prepared, asked, commits, layer: AgentService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core))))) };
 }
 
 const claude = (title: string, opts: { trigger?: "auto" | "on_request"; tools?: "読むだけ" | "直す"; completes?: boolean } = {}): Definition => ({
@@ -354,6 +360,36 @@ describe("AgentService（計画の Claude Code の Action Item）", () => {
       assert.deepStrictEqual((yield* service.runsOf("t1")).map((r) => [r.status, r.stopReason]), [["取り消した", "ユーザーが済ませた"]]);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("成果を Task の言葉にしているあいだに入った Task の変更は、成果を届けたあとも残る", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer } = layerWith({
+      rewrite: () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(reached, undefined);
+          yield* Deferred.await(gate);
+          return answered({ title: null, brief: "CI は型エラーで落ちている。直すか決める", plan: null });
+        }),
+    });
+    return Effect.gen(function* () {
+      yield* seed();
+      const service = yield* AgentService;
+      yield* service.ask("t1", "なぜ CI が落ちている？");
+      const draining = yield* Effect.forkChild(drain);
+      yield* Deferred.await(reached);
+      yield* (yield* TaskStore).save(yield* receive(yield* taskOf, { kind: "agent" }, "事実", { title: "CI の型エラーを直す" }, "fact:s1"));
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(draining);
+      const task = yield* taskOf;
+      const [run] = yield* service.runsOf("t1");
+      const result = `agent-result:${run?.id}`;
+      assert.deepStrictEqual(
+        { title: task.title, brief: task.brief, causes: task.history.map((activity) => activity.cause).filter((cause) => cause === "fact:s1" || cause === result) },
+        { title: "CI の型エラーを直す", brief: "CI は型エラーで落ちている。直すか決める", causes: ["fact:s1", result] },
+      );
+    }).pipe(Effect.provide(layer));
+  });
 });
 
 const PR = "github://me@github.com/acme/app/pull/42";
@@ -395,7 +431,7 @@ describe("PR を直すよう頼む（作業場所を用意し、sandbox の中�
       yield* service.fixPullRequest("t1", "s1", "型エラーを直す");
       yield* drain;
       const run = (yield* agentRuns.all())[0]!;
-      assert.deepStrictEqual(prepared, [{ taskId: "t1", pullUrl: "https://github.com/acme/app/pull/42" }]);
+      assert.deepStrictEqual(prepared, [{ taskId: "t1", pullUrl: "https://github.com/acme/app/pull/42", runId: run.id }]);
       assert.deepStrictEqual([requests[0]?.workspace, requests[0]?.sessionId, requests[0]?.tools], [PREPARED.cwd, null, "直す"]);
       assert.deepStrictEqual([run.status, run.subjectFingerprint, run.fix?.commitSha, run.fix?.files], ["終わった", "head1", "c1", ["src/a.ts"]]);
     }).pipe(Effect.provide(layer));
@@ -411,6 +447,23 @@ describe("PR を直すよう頼む（作業場所を用意し、sandbox の中�
       const push = itemsOf((yield* taskOf).plan!).find((item) => item.definition.how.type === "write")!;
       assert.deepStrictEqual(push.definition.how, { type: "write", subjectUri: PR, operation: "github.push", paramsJson: JSON.stringify({ runId: run.id }), trigger: "on_request" });
       assert.strictEqual(push.status, "まだ");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("計画が前から順の並びでも、直し終わったら push の Action Item にすぐ番が来る（あとの merge などを待たない）", () => {
+    const { layer } = layerWith({ events: () => Stream.fromIterable(fixed) });
+    return Effect.gen(function* () {
+      yield* seedWithPr;
+      const merge: Definition = { title: "merge する", effort: "easy", due: null, completes: true, how: { type: "write", subjectUri: PR, operation: "github.merge", paramsJson: JSON.stringify({ method: "squash" }), trigger: "on_request" } };
+      let n = 0;
+      const seeded = yield* taskOf;
+      yield* (yield* TaskStore).save(yield* revisePlan(seeded, { kind: "agent" }, fromDrafts({ type: "serial", items: [human("PR のレビューに返す"), merge] }, () => `p${++n}`).plan));
+      yield* (yield* AgentService).fixPullRequest("t1", "s1", "型エラーを直す");
+      yield* drain;
+      const plan = (yield* taskOf).plan!;
+      const push = itemsOf(plan).find((item) => item.definition.how.type === "write" && item.definition.how.operation === "github.push")!;
+      assert.strictEqual(turnOf(plan, push.id), "番が来ている");
+      assert.deepStrictEqual(itemsOf(plan).map((item) => item.definition.title), ["直した内容を PR に push する", "PR のレビューに返す", "merge する"]);
     }).pipe(Effect.provide(layer));
   });
 
@@ -435,6 +488,64 @@ describe("PR を直すよう頼む（作業場所を用意し、sandbox の中�
       assert.deepStrictEqual([run.status, run.fix, run.progress.at(-1)], ["止まった", undefined, "AI が何も変更しなかった"]);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("同じ Task で 2 回直すと、作業場所は作業ごとに用意する（前の直しの commit を消さないように）", () => {
+    const { layer, prepared } = layerWith({ events: () => Stream.fromIterable(fixed) });
+    return Effect.gen(function* () {
+      yield* seedWithPr;
+      const service = yield* AgentService;
+      yield* service.fixPullRequest("t1", "s1", "型エラーを直す");
+      yield* drain;
+      yield* service.fixPullRequest("t1", "s1", "lint も直す");
+      yield* drain;
+      const runIds = (yield* agentRuns.all()).map((run) => run.id);
+      assert.deepStrictEqual(prepared.map((p) => p.runId).sort(), [...runIds].sort());
+      assert.strictEqual(new Set(prepared.map((p) => p.runId)).size, 2);
+    }).pipe(Effect.provide(layer));
+  });
+});
+
+describe(specOf(RunSpec.stop, "やっている・判断中のときだけ"), () => {
+  const stopWhilePreparing = (result: Effect.Effect<PreparedFix, FixWorkspaceError>) => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const prepare = () =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(reached, undefined);
+        yield* Deferred.await(gate);
+        return yield* result;
+      });
+    const { layer, requests } = layerWith({ events: () => Stream.fromIterable(fixed), workspace: { prepare } });
+    return {
+      requests,
+      run: Effect.gen(function* () {
+        yield* seedWithPr;
+        const service = yield* AgentService;
+        const asked = yield* service.fixPullRequest("t1", "s1", "型エラーを直す");
+        const draining = yield* Effect.forkChild(drain);
+        yield* Deferred.await(reached);
+        assert.deepStrictEqual(yield* service.stop(asked.ok ? asked.value.id : ""), { ok: true, value: null });
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(draining);
+        return (yield* service.runsOf("t1")).map((r) => [r.status, r.stopReason]);
+      }).pipe(Effect.provide(layer)),
+    };
+  };
+
+  it.effect("作業場所を用意しているあいだにユーザーが止めたら、用意できても Claude Code を起動せず、止まったのままにする", () => {
+    const { run, requests } = stopWhilePreparing(Effect.succeed(PREPARED));
+    return Effect.gen(function* () {
+      assert.deepStrictEqual(yield* run, [["止まった", "ユーザーが止めた"]]);
+      assert.strictEqual(requests.length, 0);
+    });
+  });
+
+  it.effect("作業場所を用意しているあいだにユーザーが止めたら、用意に失敗しても、ユーザーが止めたのまま残す", () => {
+    const { run } = stopWhilePreparing(Effect.fail(new FixWorkspaceError({ message: "PR の情報を取れない" })));
+    return Effect.gen(function* () {
+      assert.deepStrictEqual(yield* run, [["止まった", "ユーザーが止めた"]]);
+    });
+  });
 });
 
 const mergePr = Effect.gen(function* () {
@@ -449,6 +560,19 @@ const sessionStarted = Effect.gen(function* () {
   }
   assert.fail("会話が始まらなかった");
 });
+const seedTwoTasksWithPr = Effect.gen(function* () {
+  yield* seedWithPr;
+  yield* (yield* TaskStore).save(yield* create({ id: "t2", title: "CI をもう一度直す", actor: { kind: "user" }, origin: "手で足した", sourceItemIds: ["s1"] }));
+});
+const sessionsStarted = (n: number, runId?: string) =>
+  Effect.gen(function* () {
+    for (let i = 0; i < 1000; i++) {
+      const started = (yield* agentRuns.all()).filter((r) => r.sessionId === "fix-1" && (runId === undefined || r.id === runId));
+      if (started.length >= n) return;
+      yield* Effect.yieldNow;
+    }
+    assert.fail("会話が始まらなかった");
+  });
 const working: (request: AgentRunRequest) => Stream.Stream<AgentEvent> = (request) =>
   request.sessionId === null ? Stream.concat(Stream.make({ type: "始まった", sessionId: "fix-1" } as AgentEvent), Stream.never) : Stream.make(fixed[1]!);
 
@@ -509,6 +633,129 @@ describe(`${specOf(RunSpec.interrupt)}・${specOf(RunSpec.decide)}（追う PR �
       yield* mergePr;
       yield* service.checkSubjects();
       assert.deepStrictEqual([(yield* agentRuns.all()).map((r) => [r.status, r.stopReason]), asked.length], [[["取り消した", "追う項目が片付いたので取り消した"]], 0]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("判断中にユーザーが止めたら、あとから「続ける」と返っても止まったのままにし、聞いている Claude Code も止める", () => {
+    const asking = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    let askInterrupted = false;
+    const { layer, requests } = layerWith({
+      events: working,
+      askToStop: () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(asking, undefined);
+          yield* Deferred.await(release);
+          return answered("続ける" as const);
+        }).pipe(Effect.onInterrupt(() => Effect.sync(() => (askInterrupted = true)))),
+    });
+    return Effect.gen(function* () {
+      yield* seedWithPr;
+      const service = yield* AgentService;
+      const reply = yield* service.fixPullRequest("t1", "s1", "直す");
+      yield* service.pump();
+      yield* sessionStarted;
+      yield* mergePr;
+      const checking = yield* Effect.forkChild(service.checkSubjects());
+      yield* Deferred.await(asking);
+      yield* service.stop(reply.ok ? reply.value.id : "");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(checking);
+      for (let i = 0; i < 100; i++) yield* Effect.yieldNow;
+      const run = (yield* agentRuns.all())[0]!;
+      assert.deepStrictEqual([run.status, run.stopReason, requests.length, askInterrupted], ["止まった", "ユーザーが止めた", 1, true]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("1 件目に聞いている間に 2 件目が止められたら、2 件目を古い写しで判断中にしない", () => {
+    const asking = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    let calls = 0;
+    const { layer, asked } = layerWith({
+      events: working,
+      askToStop: () =>
+        ++calls === 1
+          ? Effect.gen(function* () {
+              yield* Deferred.succeed(asking, undefined);
+              yield* Deferred.await(release);
+              return answered("やめる" as const);
+            })
+          : answered("やめる"),
+    });
+    return Effect.gen(function* () {
+      yield* seedTwoTasksWithPr;
+      const service = yield* AgentService;
+      yield* service.fixPullRequest("t1", "s1", "直す");
+      yield* service.fixPullRequest("t2", "s1", "直す");
+      yield* service.pump();
+      yield* sessionsStarted(2);
+      yield* mergePr;
+      const checking = yield* Effect.forkChild(service.checkSubjects());
+      yield* Deferred.await(asking);
+      const other = (yield* agentRuns.all()).find((r) => r.id !== asked[0]!.runId)!;
+      yield* service.stop(other.id);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(checking);
+      const after = Option.getOrThrow(yield* agentRuns.find(other.id));
+      assert.deepStrictEqual([after.status, after.stopReason, asked.length], ["止まった", "ユーザーが止めた", 1]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("1 件目に聞いている間に待ち行列の 2 件目が始まったら、2 件目を取り消さずに、やめるか続けるかを聞く", () => {
+    const asking = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    let calls = 0;
+    const { layer, asked } = layerWith({
+      events: working,
+      askToStop: () =>
+        ++calls === 1
+          ? Effect.gen(function* () {
+              yield* Deferred.succeed(asking, undefined);
+              yield* Deferred.await(release);
+              return answered("やめる" as const);
+            })
+          : answered("やめる"),
+    });
+    return Effect.gen(function* () {
+      yield* seedTwoTasksWithPr;
+      const service = yield* AgentService;
+      yield* service.fixPullRequest("t1", "s1", "直す");
+      yield* service.pump();
+      yield* sessionsStarted(1);
+      const queued = yield* service.fixPullRequest("t2", "s1", "直す");
+      yield* mergePr;
+      const checking = yield* Effect.forkChild(service.checkSubjects());
+      yield* Deferred.await(asking);
+      yield* service.pump();
+      yield* sessionsStarted(1, queued.ok ? queued.value.id : "");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(checking);
+      const after = Option.getOrThrow(yield* agentRuns.find(queued.ok ? queued.value.id : ""));
+      assert.deepStrictEqual([after.status, after.stopReason, asked.map((a) => a.runId).includes(after.id)], ["止まった", "追う項目が片付いたのでやめた", true]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("判断中に届いた「やめた」「終わった」は受け付けず、判断中のまま変えない", () => {
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer, commits } = layerWith({
+      events: () =>
+        Stream.concat(
+          Stream.make({ type: "始まった", sessionId: "fix-1" } as AgentEvent),
+          Stream.fromEffect(Deferred.await(gate)).pipe(Stream.flatMap(() => Stream.make<AgentEvent[]>(fixed[1]!, { type: "やめた", reason: "うまくいかなかった" }))),
+        ),
+    });
+    return Effect.gen(function* () {
+      yield* seedWithPr;
+      const service = yield* AgentService;
+      yield* service.fixPullRequest("t1", "s1", "直す");
+      const fibers = yield* service.pump();
+      yield* sessionStarted;
+      const run = (yield* agentRuns.all())[0]!;
+      yield* agentRuns.save({ ...run, status: "判断中", notified: true });
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.joinAll(fibers);
+      const after = (yield* agentRuns.all())[0]!;
+      assert.deepStrictEqual([after.status, commits.length], ["判断中", 0]);
     }).pipe(Effect.provide(layer));
   });
 });

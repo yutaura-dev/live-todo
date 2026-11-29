@@ -27,6 +27,12 @@ export const 分かれ道のあるTaskを開いた: Story = { name: "分かれ�
 
 export const ラベル未定を開いた: Story = { args: { openTaskId: 109 } };
 
+/** 期日を過ぎた Task を開いた。急いで着手するか、期日を直すかを決める */
+export const 期日を過ぎたものを開いた: Story = { args: { openTaskId: 113 } };
+
+/** まだ期日を過ぎていないが、手間を引くと間に合わない Task を開いた */
+export const 期日に間に合わないものを開いた: Story = { args: { openTaskId: 114 } };
+
 /** 今すぐ・今日中が空でも見出しは残す */
 export const 今日やることはない: Story = {
   args: {

@@ -26,6 +26,8 @@ const FIX_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDI
 const parentOf = (path: string) => path.replace(/\/[^/]+\/?$/, "");
 
 /** 作業場所（task-<id>/fix）の隣に置く、認証のない gh の設定とパッケージのキャッシュ（作業場所を用意する側と同じ並び） */
+const ASK_TO_STOP_TIMEOUT = "5 minutes";
+
 export const fixPaths = (workspace: string) => ({ isolationDir: `${parentOf(workspace)}/no-credentials`, cacheDir: `${parentOf(workspace)}/package-cache` });
 
 /** 直す作業の引数。--restricted で作業場所の中の設定（.claude の hooks・.mcp.json）を読ませず、Bash は sandbox に閉じ込める */
@@ -66,6 +68,14 @@ export const fixArgs = (session: { sessionId: string; resume: boolean }, where: 
     "none",
     "--tools",
     FIX_TOOLS,
+    // dontAsk と --restricted では、前もって許していない道具は断られる（Edit・Write が使えず、何も直せずに終わる）。
+    // sandbox の denyRead・allowWrite は Bash にしか効かず Read・Edit・Write を縛らないので、ファイルの道具は作業場所の中に限る（先頭の // が絶対パス）。
+    // Grep・Glob は Read のルールに従うので、別に書かない
+    "--allowedTools",
+    `Read(/${where.workspace}/**)`,
+    `Edit(/${where.workspace}/**)`,
+    `Write(/${where.workspace}/**)`,
+    "Bash",
     "--settings",
     fixSettings(where),
     "--disallowedTools",
@@ -187,12 +197,13 @@ export const ClaudeCodeRunner = {
         Effect.acquireRelease(
           Effect.sync(() => {
             if (!fixing) deps.ensureDir(cwd);
-            if (!resume) Queue.offerUnsafe(queue, { type: "始まった", sessionId });
             const child = fixing
               ? deps.spawn("claude", fixArgs({ sessionId, resume }, { workspace, workRoot: deps.workRoot, home: deps.env["HOME"], denyRead: deps.denyRead }), { cwd, env: fixEnv(deps.env, workspace) })
               : deps.spawn("claude", claudeArgs(request, { sessionId, resume }), { cwd, env: agentEnv(deps.env) });
             let buffer = "";
             let finished = false;
+            // 新しい会話は、Claude Code が何か出力してから始まったと知らせる（起動に失敗したのに、ない会話を続けられるものとして残さないため）
+            let started = resume;
             const emit = (event: AgentEvent) => {
               if (finished) return;
               if (event.type === "終わった" || event.type === "やめた") finished = true;
@@ -203,6 +214,10 @@ export const ClaudeCodeRunner = {
               const lines = buffer.split("\n");
               buffer = lines.pop() ?? "";
               for (const line of lines) {
+                if (!started && line.trim() !== "") {
+                  started = true;
+                  emit({ type: "始まった", sessionId });
+                }
                 const event = parseLine(line);
                 // 直した作業の成果は差分（ファイルの一覧は、アプリが commit したあとに分かる）
                 if (event !== null) emit(fixing && event.type === "終わった" && event.outcome.type === "回答" ? { type: "終わった", outcome: { type: "差分", summary: event.outcome.text, workspace, files: [] } } : event);
@@ -225,7 +240,7 @@ export const ClaudeCodeRunner = {
     const askToStop = (input: { runId: string; sessionId: string; notice: string; workspace: string | null }): Effect.Effect<Answer<"やめる" | "続ける">> => {
       const workspace = input.workspace;
       if (workspace === null) return Effect.succeed(unanswered("Missing"));
-      return Effect.callback<Answer<"やめる" | "続ける">>((resume) => {
+      const asked = Effect.callback<Answer<"やめる" | "続ける">>((resume) => {
         // 判断だけを聞くので道具は渡さないが、AI が書き換えた作業場所で再開するので、直す作業と同じ sandbox に閉じ込める
         const settings = fixSettings({ workspace, workRoot: deps.workRoot, home: deps.env["HOME"], denyRead: deps.denyRead });
         const args = ["-p", "--output-format", "stream-json", "--verbose", "--resume", input.sessionId, "--restricted", "--strict-mcp-config", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--tools", "", "--settings", settings];
@@ -248,6 +263,8 @@ export const ClaudeCodeRunner = {
         child.stdin.end([input.notice, "「やめる」か「続ける」のどちらか一語だけで答えてください。ほかのことは書かないでください。"].join("\n"));
         return Effect.sync(() => child.kill());
       });
+      // 返らないまま待つと、判断中の作業がその Task の待ち行列を止め続けるので、時間を超えたら止めて答えが返らないにする（fail closed）
+      return asked.pipe(Effect.timeoutOption(ASK_TO_STOP_TIMEOUT), Effect.map(Option.getOrElse(() => unanswered("Missing"))));
     };
     return AgentRunner.of({ run, askToStop });
   },

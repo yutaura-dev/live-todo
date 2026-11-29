@@ -47,7 +47,8 @@ function resultOf<D extends Record<string, TextDecision>>(
       version: question.version,
       modelId: meta.modelId,
       answers: Object.fromEntries(keys.map((key) => [key, recordOf(answers[key]!)])),
-      usage: { inputTokens: meta.inputTokens, outputTokens: meta.outputTokens },
+      // キャッシュの内訳を null にする理由: effect/ai の DecisionUsage は入力・出力の合計しか持たない
+      usage: { inputTokens: meta.inputTokens, outputTokens: meta.outputTokens, cacheReadTokens: null, cacheWriteTokens: null },
     },
   };
 }

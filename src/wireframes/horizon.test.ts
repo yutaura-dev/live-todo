@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { attentionOf, densityOf, groupByHorizon } from "./horizon.js";
+import { attentionOf, densityOf, groupByHorizon, lateHeadingOf } from "./horizon.js";
 import type { WireTask } from "./model.js";
 
 const task = (overrides: Partial<WireTask>): WireTask => ({
@@ -78,6 +78,30 @@ describe("groupByHorizon（ラベル未定と未判定）", () => {
     );
   });
 
+  it("期日に間に合わない Task は、ラベル未定より上にまとめる（期日を直すか急いで着手するかを決めてもらうため）", () => {
+    const groups = groupByHorizon([
+      task({ id: 1, priority: { status: "ラベル未定" } }),
+      task({ id: 2, priority: { status: "期日の確認待ち（過ぎた）", reason: "期日（11 月 27 日）を過ぎている" } }),
+    ]);
+    assert.deepStrictEqual(
+      groups.map((group) => [group.level, group.tasks.map((t) => t.id)]),
+      [
+        ["期日の確認待ち", [2]],
+        ["ラベル未定", [1]],
+        ["今すぐ", []],
+        ["今日中", []],
+      ],
+    );
+  });
+
+  it("期日の確認待ちのまとまりでは、期日を過ぎたものを、過ぎそうなものより先に並べる", () => {
+    const groups = groupByHorizon([
+      task({ id: 1, priority: { status: "期日の確認待ち（過ぎそう）", reason: "期日まで 1 日で、手間が 2 日" } }),
+      task({ id: 2, priority: { status: "期日の確認待ち（過ぎた）", reason: "期日（11 月 27 日）を過ぎている" } }),
+    ]);
+    assert.deepStrictEqual(groups.find((group) => group.level === "期日の確認待ち")?.tasks.map((t) => t.id), [2, 1]);
+  });
+
   it("まだ一度も優先度を決めていない Task は、いちばん下にまとめる", () => {
     const groups = groupByHorizon([task({ id: 1, priority: { status: "未判定" } })]);
     assert.deepStrictEqual(
@@ -93,6 +117,15 @@ describe("groupByHorizon（ラベル未定と未判定）", () => {
   it("ユーザーが決めたラベルも、そのラベルのまとまりに入る", () => {
     const groups = groupByHorizon([task({ id: 1, priority: { status: "ユーザーが決めた", level: "今すぐ", reason: "自分で決めた" } })]);
     assert.deepStrictEqual(groups.find((group) => group.level === "今すぐ")?.tasks.map((t) => t.id), [1]);
+  });
+});
+
+describe("lateHeadingOf（期日の確認待ちの見出し）", () => {
+  it("期日を過ぎたものは言い切り、まだ過ぎていないものは「このままだと」と書く", () => {
+    assert.deepStrictEqual(
+      (["期日の確認待ち（過ぎた）", "期日の確認待ち（過ぎそう）"] as const).map(lateHeadingOf),
+      ["期日を過ぎています", "このままだと期日に間に合いません"],
+    );
   });
 });
 
@@ -141,10 +174,10 @@ describe("densityOf（遠いほど小さく見せる）", () => {
     );
   });
 
-  it("ラベル未定は 1 行に次の一手まで出し、未判定は題だけにする", () => {
+  it("期日の確認待ちとラベル未定は 1 行に次の一手まで出し、未判定は題だけにする", () => {
     assert.deepStrictEqual(
-      (["ラベル未定", "未判定"] as const).map(densityOf),
-      ["row", "line"],
+      (["期日の確認待ち", "ラベル未定", "未判定"] as const).map(densityOf),
+      ["row", "row", "line"],
     );
   });
 });

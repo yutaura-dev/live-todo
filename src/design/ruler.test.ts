@@ -16,6 +16,10 @@ describe("時の物差しの目盛り", () => {
     assert.deepStrictEqual(rulerOf("ラベル未定"), { depth: 0, label: "未定", tone: "decide" });
   });
 
+  it("期日の確認待ちは、今すぐと同じ近さで、ラベル未定とは別の「間に合わない」目盛りにする（放っておくほど選べることが減るので、決めるだけの段と見分ける）", () => {
+    assert.deepStrictEqual(rulerOf("期日の確認待ち"), { depth: 0, label: "期日", tone: "late" });
+  });
+
   it("未判定は、アプリが決めている途中なので、いちばん遠い「決めている」目盛りにする", () => {
     assert.deepStrictEqual(rulerOf("未判定"), { depth: 5, label: "判定中", tone: "pending" });
   });

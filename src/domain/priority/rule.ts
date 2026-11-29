@@ -3,7 +3,7 @@ import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 
 // specs/priority.value.ts の判断表（規則で決まる優先度・どの期日で決まるか・手間の日数）。LLM を呼ばずに決められる分
 
-export type RuleResult = PriorityLevel | "今日中以上（今すぐかは判定）" | "規則では決めない";
+export type RuleResult = Exclude<PriorityLevel, "今すぐ"> | "期日を過ぎた（ユーザーに確認）" | "間に合わない（ユーザーに確認）" | "今日中以上（今すぐかは判定）" | "規則では決めない";
 
 export function effortDays(effort: Effort): number {
   if (effort === "easy") return 0;
@@ -15,7 +15,8 @@ export function effortDays(effort: Effort): number {
 export function ruleLevel(input: { 期日まで: number | "期日なし"; 手間: number; 待ち: number | "分からない"; 他の人を止めている: boolean }): RuleResult {
   const withoutWait = input.期日まで === "期日なし" ? null : input.期日まで - input.手間;
   const slack = withoutWait === null || input.待ち === "分からない" ? null : withoutWait - input.待ち;
-  if ((withoutWait !== null && withoutWait < 0) || (slack !== null && slack < 0)) return "今すぐ";
+  if (input.期日まで !== "期日なし" && input.期日まで < 0) return "期日を過ぎた（ユーザーに確認）";
+  if ((withoutWait !== null && withoutWait < 0) || (slack !== null && slack < 0)) return "間に合わない（ユーザーに確認）";
   if (input.他の人を止めている) return "今日中以上（今すぐかは判定）";
   if (slack === null) return "規則では決めない";
   if (slack < 1) return "今日中";

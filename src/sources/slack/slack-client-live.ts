@@ -19,7 +19,7 @@ const DEFAULT_MIN_INTERVAL_MS = 3000;
 const SAVED_PAGE_SIZE = "50";
 // Web クライアントが全リクエストに付けている項目。必須かは分からないが、付けておく（仕様書）
 const WEB_CLIENT_FIELDS = { _x_mode: "online", _x_sonic: "true", _x_app_name: "client" };
-const SESSION_ERRORS = new Set(["invalid_auth", "not_authed", "token_revoked", "account_inactive"]);
+export const SLACK_SESSION_ERRORS: ReadonlySet<string> = new Set(["invalid_auth", "not_authed", "token_revoked", "account_inactive"]);
 
 const Envelope = Schema.Struct({ ok: Schema.Boolean, error: Schema.optional(Schema.String) });
 const SavedListBody = Schema.Struct({
@@ -105,7 +105,7 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
             );
             const response = yield* http.execute(request).pipe(
               // 元のエラーを入れない理由: 送ったリクエスト（トークンと Cookie）を持っていて、ログに出すと漏れるため
-              Effect.mapError((error) => new SlackRequestError({ message: `Slack に接続できない（${error.reason._tag}）: ${method}` })),
+              Effect.mapError((error) => new SlackRequestError({ message: `Slack に接続できない（${error.reason._tag}）: ${method}`, kind: "接続" })),
             );
             const json = yield* response.json.pipe(Effect.orElseSucceed(() => ({}) as unknown));
             const envelope = Option.getOrUndefined(Schema.decodeUnknownOption(Envelope)(json));
@@ -115,11 +115,11 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
             }
             if (envelope === undefined || !envelope.ok) {
               const code = envelope?.error ?? `HTTP ${response.status}`;
-              const hint = SESSION_ERRORS.has(code) ? "。Slack のセッションが切れたか、Cookie が合っていない。設定画面でトークンと Cookie を入れ直してください" : "";
+              const hint = SLACK_SESSION_ERRORS.has(code) ? "。Slack のセッションが切れたか、Cookie が合っていない。設定画面でトークンと Cookie を入れ直してください" : "";
               return yield* new SlackRequestError({ message: `Slack API（${method}）が失敗した: ${code}${hint}`, error: code });
             }
             return yield* Schema.decodeUnknownEffect(schema)(json).pipe(
-              Effect.mapError((error) => new SlackRequestError({ message: `Slack API（${method}）の応答の形が想定と違う: ${error.message}` })),
+              Effect.mapError((error) => new SlackRequestError({ message: `Slack API（${method}）の応答の形が想定と違う: ${error.message}`, kind: "応答の形" })),
             );
           }),
         ) as Effect.Effect<S["Type"], SlackClientError>;

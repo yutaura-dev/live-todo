@@ -3,7 +3,17 @@ import { Schema } from "effect";
 export const AiRole = Schema.Literals(["Decisions", "Generation", "Agent"]);
 export type AiRole = typeof AiRole.Type;
 
-const Usage = Schema.Struct({ inputTokens: Schema.NullOr(Schema.Number), outputTokens: Schema.NullOr(Schema.Number) });
+/**
+ * inputTokens はキャッシュの分も含めた入力の合計。キャッシュを読んだ・書いた分は単価が違うので別に持つ。
+ * 分からないものは null（provider が返さない。0 にすると費用が実際と違って見えるため）。
+ */
+export const Usage = Schema.Struct({
+  inputTokens: Schema.NullOr(Schema.Number),
+  outputTokens: Schema.NullOr(Schema.Number),
+  cacheReadTokens: Schema.NullOr(Schema.Number),
+  cacheWriteTokens: Schema.NullOr(Schema.Number),
+});
+export type Usage = typeof Usage.Type;
 
 /** 1 つの問いへの答えの記録。確率と理由（なぜ答えなかったか）だけを持ち、入力の中身は持たない（本文を残さないため） */
 export const AnswerRecord = Schema.Union([

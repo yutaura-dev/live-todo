@@ -14,6 +14,7 @@ describe("直した内容を push する前の確かめ", () => {
       version: "head1",
       summary: "「Fix login」（acme/app#42）の fix-login に、直した commit c0ffee1 を push する（src/a.ts, pnpm-lock.yaml）",
       reason: null,
+      detail: "",
     });
   });
 
@@ -28,6 +29,11 @@ describe("直した内容を push する前の確かめ", () => {
       const gone = yield* inspectPush(fix, "https://api.github.com/repos/acme/app/pulls/42").pipe(Effect.provideService(GitHubClient, gitHubClientStub({})));
       assert.deepStrictEqual([ok.ready, gone.ready], ["書き込める", "書き込めない"]);
     }));
+
+  it("承認の画面で読めるよう、push する commit の差分を見せる", () => {
+    const withDiff = { ...fix, diff: "diff --git a/src/a.ts b/src/a.ts\n+fixed" };
+    assert.deepStrictEqual([pushInspection(withDiff, pull("head1")).detail, pushInspection(withDiff, pull("head2")).detail], [withDiff.diff, withDiff.diff]);
+  });
 
   it("閉じた PR には push しない", () => {
     assert.strictEqual(pushInspection(fix, pull("head1", false)).ready, "書き込めない");

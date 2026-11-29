@@ -84,6 +84,29 @@ export const HARDENED_GIT_ARGS = [
  * AI（Bash を使える）に修正させたあとの commit のコマンド。AI は作業ディレクトリの外の git のデータも書き換えられるので、
  * AI が触れていない git のデータを取り直し、AI の作業ツリーのファイルをそのデータで読み込んで commit する
  */
+/** 作業場所の置き場所。runId を渡すと作業ごとに分ける（同じ Task のほかの作業の、まだ push していない commit を消さないように） */
+export function workspaceDirOf(root: string, taskId: number | string, purpose: "conflict" | "fix", runId?: string): string {
+  return `${root}/task-${taskId}/${purpose}${runId === undefined ? "" : `-${runId}`}`;
+}
+
+export type ChangedEntry = { path: string; kind: "blob" | "deleted" | "not-blob" };
+
+const BLOB_MODES = new Set(["100644", "100755", "120000"]);
+const RAW_META = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/;
+
+/** `git diff --raw -z --no-renames` の出力を読む。読めない行や blob ではない項目（gitlink など）は not-blob にする（中身を確かめられないものを通さない） */
+export function changedEntriesOf(raw: string): ChangedEntry[] {
+  const parts = raw.split("\0");
+  const entries: ChangedEntry[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const path = parts[i + 1]!;
+    const meta = RAW_META.exec(parts[i]!);
+    const kind = meta === null ? "not-blob" : meta[3] === "D" ? "deleted" : BLOB_MODES.has(meta[2]!) ? "blob" : "not-blob";
+    entries.push({ path, kind });
+  }
+  return entries;
+}
+
 export function trustedCommitCommands(options: { repository: string; trustedGitDir: string; workTree: string; headRef: string; headSha: string; message: string }) {
   const trusted = (args: ReadonlyArray<string>) => trustedGitArgs(options.trustedGitDir, options.workTree, args);
   return {
