@@ -158,6 +158,7 @@ export function App({ api }: { api: LiveTodoApi }) {
               }
               return result;
             }}
+            onOpenTask={(id) => void open(id)}
             onClose={() => setSelected(null)} />}
     >
       {ai === null ? null : locked || view === "設定" ? (

@@ -48,6 +48,10 @@ export const withdrawEffects = (task: Task) =>
   });
 const NOT_FOUND = "Task が見つかりません";
 
+/** 切り出した項目のもとの事実。事実から足した項目は、足したもとの事実だけ。どの事実から来たか分からない項目が混ざれば、この Task の事実をすべて持たせる（関係のないものは、あとで外す） */
+export const factsOfSplit = (task: Task, items: ReadonlyArray<{ readonly addedFrom: string | null }>) =>
+  items.some((item) => item.addedFrom === null) ? task.sourceItemIds : [...new Set(items.map((item) => item.addedFrom!))];
+
 const priorityOf = (p: Prioritization | undefined): PriorityView =>
   p === undefined ? { status: "未判定", level: null, reason: null } : { status: p.status, level: p.priority?.level ?? null, reason: p.priority?.reason ?? null };
 
@@ -164,13 +168,6 @@ export class TaskService extends Context.Service<
           return toView(task, Option.getOrUndefined(p), facts, runsOfTask(runs, task.id));
         });
       const listeners: Array<(taskId: string) => void> = [];
-      const settle = (task: Task) =>
-        Effect.gen(function* () {
-          const prioritized = yield* prioritizer.refresh(task);
-          yield* store.save(prioritized);
-          yield* notify(prioritized.id);
-          return { ok: true, value: yield* viewOf(prioritized) } as Reply<TaskView>;
-        });
       const saved = (updated: Option.Option<Task>) =>
         Effect.gen(function* () {
           if (Option.isNone(updated)) return failed(NOT_FOUND);
@@ -219,25 +216,28 @@ export class TaskService extends Context.Service<
               const split = yield* splitOut(found.value, user, input.itemIds).pipe(Effect.result);
               if (split._tag === "Failure") return failed(split.failure.reason);
               const plan = split.success.items.reduce((acc, item) => appendItem(acc, item), fromDrafts({ type: "serial", items: [] }, () => "").plan);
-              // 切り出した項目のもとの事実は、どれか分からないので、この Task の事実をすべて持たせる（関係のないものは、あとで外す）
-              const created = yield* create({ id: yield* ids.next, title: input.title, actor: user, origin: "切り出した", sourceItemIds: found.value.sourceItemIds, plan }).pipe(Effect.result);
+              const created = yield* create({ id: yield* ids.next, title: input.title, actor: user, origin: "切り出した", sourceItemIds: factsOfSplit(found.value, split.success.items), plan }).pipe(Effect.result);
               if (created._tag === "Failure") return failed(created.failure.reason);
-              yield* settle(split.success.task);
-              // 優先度は Task を指すので、先に Task を保存する
+              // 受け取る側を先に保存する（もとの Task から先に外すと、そのあとで失敗したときに項目が宙に浮くため）。優先度は Task を指すので、Task を保存してから決め直す
               yield* store.save(created.success);
-              return yield* settle(created.success);
+              yield* store.update(created.success.id, prioritizer.refresh);
+              const source = yield* store.update(input.id, (task) => Effect.flatMap(splitOut(task, user, input.itemIds), (latest) => prioritizer.refresh(latest.task))).pipe(Effect.result);
+              if (source._tag === "Failure") return "reason" in source.failure ? failed(source.failure.reason) : yield* Effect.fail(source.failure);
+              yield* notify(input.id);
+              return yield* saved(yield* store.find(created.success.id));
             }
             case "MergeInto": {
               const [from, into] = [yield* store.find(input.id), yield* store.find(input.into)];
               if (Option.isNone(from) || Option.isNone(into)) return failed(NOT_FOUND);
               const working = (yield* agentRuns.all().pipe(Effect.provideService(DocumentStore, docs))).some((run) => run.taskId === input.id && isActiveRun(run));
-              const merged = yield* mergeInto(from.value, user, working ? "作業中" : "作業していない", input.into).pipe(Effect.result);
+              const aiWork = working ? "作業中" : "作業していない";
+              const merged = yield* mergeInto(from.value, user, aiWork, input.into).pipe(Effect.result);
               if (merged._tag === "Failure") return failed(merged.failure.reason);
-              // まとめ先が受け取れないなら、どちらも変えない（この Task だけが終わって、項目が宙に浮かないように）
-              const absorbed = yield* absorbMerged(into.value, user, from.value).pipe(Effect.result);
-              if (absorbed._tag === "Failure") return failed(absorbed.failure.reason);
-              yield* settle(merged.success);
-              return yield* settle(absorbed.success);
+              // まとめ先が受け取ってから、この Task を終える（先に終えると、まとめ先が受け取れなかったときに項目が宙に浮くため）
+              const absorbed = yield* store.update(input.into, (task) => Effect.flatMap(absorbMerged(task, user, from.value), prioritizer.refresh)).pipe(Effect.result);
+              if (absorbed._tag === "Failure") return "reason" in absorbed.failure ? failed(absorbed.failure.reason) : yield* Effect.fail(absorbed.failure);
+              yield* notify(input.into);
+              return yield* apply(input.id, (task) => mergeInto(task, user, aiWork, input.into));
             }
             case "DismissTask":
               return yield* apply(input.id, (task) => Effect.flatMap(dismiss(task, user, "自分で片付けた", inFlightOf(task)), withdrawEffects));
