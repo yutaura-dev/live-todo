@@ -8,6 +8,7 @@ import { agentRunOf, type Definition, fromDrafts, itemsOf, turnOf } from "../../
 import { complete, create, receive, revisePlan } from "../../../domain/task/task.js";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
 import { type Answer, answered, unanswered } from "../../../llm/shared/answer.js";
+import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { update as updateFact } from "../../../domain/source-item/source-item.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
@@ -38,8 +39,10 @@ function layerWith(
     workspace?: WorkspaceScript;
     askToStop?: () => Answer<"やめる" | "続ける"> | Effect.Effect<Answer<"やめる" | "続ける">>;
     onFindMany?: (tasks: TaskStore["Service"]) => Effect.Effect<void, StoreCorrupted>;
+    failWith?: AiUnreachableError;
   } = {},
 ) {
+  const unreachable: AiUnreachableError[] = [];
   const asked: Array<{ runId: string; sessionId: string; notice: string; workspace: string | null }> = [];
   const prepared: Array<{ taskId: string; pullUrl: string; runId: string }> = [];
   const commits: number[] = [];
@@ -58,6 +61,7 @@ function layerWith(
       run: (request) =>
         Stream.suspend(() => {
           requests.push(request);
+          if (opts.failWith !== undefined) return Stream.fail(opts.failWith);
           return opts.events?.(request) ?? Stream.fromIterable(DEFAULT_EVENTS);
         }),
       askToStop: (input) =>
@@ -81,11 +85,11 @@ function layerWith(
   const stores = opts.onFindMany === undefined ? baseStores : Layer.merge(baseStores, hookedItems.pipe(Layer.provide(baseStores)));
   const ai = Layer.effect(
     AiServices,
-    Effect.map(AiServices, (services) => AiServices.of({ ...services, active: Effect.succeed(!opts.inactive) })),
+    Effect.map(AiServices, (services) => AiServices.of({ ...services, active: Effect.succeed(!opts.inactive), reportUnreachable: (error) => Effect.sync(() => void unreachable.push(error)) })),
   ).pipe(Layer.provide(AiServices.fromContext), Layer.provide(g.layer));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("r"), runner, workspace).pipe(Layer.provideMerge(stores));
-  return { requests, prepared, asked, commits, layer: AgentService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core))))) };
+  return { requests, prepared, asked, commits, unreachable, layer: AgentService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core))))) };
 }
 
 const claude = (title: string, opts: { trigger?: "auto" | "on_request"; tools?: "読むだけ" | "直す"; completes?: boolean } = {}): Definition => ({
@@ -156,6 +160,17 @@ describe("AgentService（Task について Claude Code に頼む）", () => {
       yield* service.ask("t1", "なぜ？");
       yield* drain;
       assert.deepStrictEqual([requests.length, (yield* service.runsOf("t1"))[0]?.status], [0, "待ち行列"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("Claude Code の認証が通らなかったら、AI 設定に知らせる（直すまでアプリ全体を使えないにするため）", () => {
+    const { unreachable, layer } = layerWith({ failWith: new AiUnreachableError({ role: "Agent", purpose: "agent-run", reason: "Authentication" }) });
+    return Effect.gen(function* () {
+      yield* seed();
+      const service = yield* AgentService;
+      yield* service.ask("t1", "なぜ？");
+      yield* drain;
+      assert.deepStrictEqual([unreachable.map((error) => [error.role, error.reason]), (yield* service.runsOf("t1"))[0]?.status], [[["Agent", "Authentication"]], "止まった"]);
     }).pipe(Effect.provide(layer));
   });
 

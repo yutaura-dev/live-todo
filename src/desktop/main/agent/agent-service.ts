@@ -357,7 +357,7 @@ export class AgentService extends Context.Service<
 
       const consume = (runId: string, request: AgentRunRequest) =>
         Stream.runForEach(runner.run(request), (event) => handle(runId, event)).pipe(
-          Effect.catchTag("AiUnreachableError", () => Effect.void),
+          Effect.catchTag("AiUnreachableError", (error) => ai.reportUnreachable(error)),
           Effect.andThen(failIfStillActive(runId)),
         );
 

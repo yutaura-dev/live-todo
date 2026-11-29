@@ -24,6 +24,10 @@ describe("AI のエラーを、ユーザーに回すものと次の同期でや�
     assert.deepStrictEqual(fromAiError(aiError(new AiError.AuthenticationError({ kind: "InvalidKey" }))), { _tag: "Unreachable", reason: "Authentication" });
   });
 
+  it("権限が足りないと断られたら、届かなかった（Permission）として、API キーが切れたのと分けて AI 設定の問題に出せるようにする", () => {
+    assert.deepStrictEqual(fromAiError(aiError(new AiError.AuthenticationError({ kind: "InsufficientPermissions" }))), { _tag: "Unreachable", reason: "Permission" });
+  });
+
   it("答えたときは値をそのまま持つ", () => {
     assert.deepStrictEqual(answered(1), { _tag: "Answered", value: 1 });
   });

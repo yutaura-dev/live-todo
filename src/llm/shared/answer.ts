@@ -13,7 +13,7 @@ export const answered = <A>(value: A): Answered<A> => ({ _tag: "Answered", value
 export const unanswered = (reason: UnansweredReason): Unanswered => ({ _tag: "Unanswered", reason });
 
 /** AI に届かなかった理由。答えの中身とは関係がないので、次の同期でやり直す */
-export type UnreachableReason = "Authentication" | "RateLimit" | "Quota" | "Network" | "Provider" | "Request" | "Unknown";
+export type UnreachableReason = "Authentication" | "Permission" | "RateLimit" | "Quota" | "Network" | "Provider" | "Request" | "Unknown";
 export type Unreachable = { readonly _tag: "Unreachable"; readonly reason: UnreachableReason };
 
 /**
@@ -29,7 +29,7 @@ export function fromAiError(error: AiError.AiError): Unanswered | Unreachable {
     case "StructuredOutputError":
       return unanswered("Invalid");
     case "AuthenticationError":
-      return { _tag: "Unreachable", reason: "Authentication" };
+      return { _tag: "Unreachable", reason: reason.kind === "InsufficientPermissions" ? "Permission" : "Authentication" };
     case "RateLimitError":
       return { _tag: "Unreachable", reason: "RateLimit" };
     case "QuotaExhaustedError":
