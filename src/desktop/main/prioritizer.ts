@@ -80,7 +80,7 @@ export class Prioritizer extends Context.Service<
             return yield* judge(p, decisionsActor, rule, interpretBlockingNow(result.answers.now), p.basisFingerprint);
           }
           const result = yield* found.value.ask(priorityLevelQuestion, material);
-          const level = interpretPriorityLevel(result.answers.level);
+          const level = interpretPriorityLevel(result.answers);
           return yield* judge(p, decisionsActor, rule, level === "ラベル未定" ? "閾値の間・断られた・形に合わない" : level, p.basisFingerprint);
         }).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(p)));
 

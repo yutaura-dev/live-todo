@@ -20,7 +20,7 @@ import type { StoreCorrupted } from "../../../store/task-store.js";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { factContentOf, factMaterialOf, taskMaterialOf } from "../materials.js";
-import { Prioritizer } from "../prioritizer.js";
+import { Calendar, Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 
 export const routings = documentsOf("routing", Schema.Struct({ ...Routing.fields, id: Schema.String }));
@@ -61,6 +61,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const tasks = yield* TaskStore;
       const ai = yield* AiServices;
       const prioritizer = yield* Prioritizer;
+      const calendar = yield* Calendar;
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
 
@@ -97,7 +98,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           noted(asks as never);
           if (routingBand(factRequestsWorkQuestion, asks.answers.requestsWork) === "低い") return plan;
 
-          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: plan.links.map((task) => taskMaterialOf(task)) });
+          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: plan.links.map((task) => taskMaterialOf(task)), today: yield* calendar.today });
           plan.records.push(extracted.record);
           if (extracted.answer._tag === "Unanswered") return { ...plan, undecided: true };
 

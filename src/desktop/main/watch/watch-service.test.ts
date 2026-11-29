@@ -69,12 +69,12 @@ const layer = Layer.suspend(() => {
   world.inspections = 0;
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const d = decisionsTest({
-    [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }),
+    [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
     [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: unanswered("Refused") }),
     [factBelongsToTaskQuestion.purpose]: () => ({ belongs: unanswered("Refused") }),
   });
   const ai = AiServices.fromContext.pipe(Layer.provide(Layer.merge(d.layer, generationTest({ [extractWorkWriting.purpose]: () => answered({ works: [] }) }).layer)));
-  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
+  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const base = Layer.mergeAll(prioritizer, sequentialIds("a"), gateway).pipe(Layer.provideMerge(stores));
   const planner = Planner.layer.pipe(Layer.provideMerge(base));
   const router = Router.layer.pipe(Layer.provide(planner));
