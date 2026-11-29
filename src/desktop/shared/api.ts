@@ -47,6 +47,7 @@ export const PlanRow = Schema.Struct({
   decision: Schema.NullOr(DecisionView),
   /** 待つ条件（何を待つかと、確かめた結果）。待つ条件の Action Item だけ */
   condition: Schema.NullOr(Schema.Struct({ label: Schema.String, observed: Schema.Literals(["まだ", "成り立った", "達成できない"]) })),
+  due: Schema.NullOr(DueDate),
 });
 export type PlanRow = typeof PlanRow.Type;
 
@@ -155,6 +156,7 @@ export const Command = Schema.Union([
       Schema.TaggedStruct("SkipItem", { itemId: Id }),
       Schema.TaggedStruct("ChooseOption", { itemId: Id, option: Schema.Number }),
       Schema.TaggedStruct("RechooseOption", { itemId: Id, option: Schema.Number }),
+      Schema.TaggedStruct("SetItemDue", { itemId: Id, due: Schema.NullOr(DueDate) }),
     ]),
   }),
 ]);

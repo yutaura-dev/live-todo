@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach } from "vitest";
 import type { AiCommand, AiSettingsView, BoardCard, Command, InboxCommand, InboxView, LiveTodoApi, RecurringCommand, RecurringScreen, Reply, TaskView } from "../shared/api.js";
 import { App } from "./App.js";
+import { dueOfDate } from "./PlanView.js";
 
 afterEach(cleanup);
 
@@ -53,7 +54,7 @@ const settingsWith = (status: AiSettingsView["status"], problem: AiSettingsView[
 });
 
 const planRows: NonNullable<TaskView["plan"]> = [
-  { kind: "item", id: "a1", title: "PR を読む", depth: 0, turn: "番が来ている", completes: false, how: "human", options: [], chosen: null, added: false, decision: null, condition: null },
+  { kind: "item", id: "a1", title: "PR を読む", depth: 0, turn: "番が来ている", completes: false, how: "human", options: [], chosen: null, added: false, decision: null, condition: null, due: null },
   {
     kind: "decision",
     id: "a2",
@@ -65,6 +66,7 @@ const planRows: NonNullable<TaskView["plan"]> = [
     options: ["merge する", "調べる"],
     chosen: null,
     added: true,
+    due: null,
     condition: null,
     decision: {
       kind: "選ぶ",
@@ -77,8 +79,8 @@ const planRows: NonNullable<TaskView["plan"]> = [
       ],
     },
   },
-  { kind: "item", id: "a3", title: "PR を merge する", depth: 0, turn: "番が来ている", completes: true, how: "write", options: [], chosen: null, added: false, decision: null, condition: null },
-  { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", options: [], chosen: null, added: false, decision: null, condition: null },
+  { kind: "item", id: "a3", title: "PR を merge する", depth: 0, turn: "番が来ている", completes: true, how: "write", options: [], chosen: null, added: false, decision: null, condition: null, due: null },
+  { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", options: [], chosen: null, added: false, decision: null, condition: null, due: null },
 ];
 
 const emptyInbox: InboxView = { proposals: [], undecided: [], accounts: [], writes: [], autonomy: [] };
@@ -527,6 +529,30 @@ describe("計画", () => {
     await waitFor(() => assert.deepStrictEqual(sent.at(-1), { _tag: "PlanAction", id: "t1", action: { _tag: "CompleteItem", itemId: "a1" } }));
   });
 
+  it("まだの Action Item の期日を計画の行で直すと、その日の終わりまでを期日として送る（期日の確認待ちから開いた詳細でも直せる）", async () => {
+    const { api, sent } = fakeApi(cards);
+    const plan = await openFirst(api);
+    fireEvent.change(within(plan).getByLabelText("「PR を読む」の期日"), { target: { value: "2026-12-04" } });
+    await waitFor(() => assert.deepStrictEqual(sent.at(-1), { _tag: "PlanAction", id: "t1", action: { _tag: "SetItemDue", itemId: "a1", due: dueOfDate("2026-12-04") } }));
+  });
+
+  it("期日のある Action Item は、期日を消すと期日なしとして送る", async () => {
+    const datedRows = planRows.map((row) => (row.id === "a1" ? { ...row, due: dueOfDate("2026-12-04") } : row));
+    const fake = fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: datedRows } } : undefined));
+    const plan = await openFirst(fake.api);
+    const input = within(plan).getByLabelText("「PR を読む」の期日") as HTMLInputElement;
+    assert.strictEqual(input.value, "2026-12-04");
+    fireEvent.change(input, { target: { value: "" } });
+    await waitFor(() => assert.deepStrictEqual(fake.sent.at(-1), { _tag: "PlanAction", id: "t1", action: { _tag: "SetItemDue", itemId: "a1", due: null } }));
+  });
+
+  it("済んだ Action Item には、期日を直す入力を出さない", async () => {
+    const doneRows = planRows.map((row) => (row.id === "a1" ? { ...row, turn: "済んだ" as const } : row));
+    const fake = fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: doneRows } } : undefined));
+    const plan = await openFirst(fake.api);
+    assert.isNull(within(plan).queryByLabelText("「PR を読む」の期日"));
+  });
+
   it("選んだあとの分かれ道は、ほかの選択肢を押すと選び直すよう送る", async () => {
     const chosenRows = planRows.map((row) => (row.id === "a2" ? { ...row, turn: "済んだ" as const, chosen: 0 } : row));
     const fake = fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: chosenRows } } : undefined));
@@ -583,8 +609,8 @@ describe("計画", () => {
 
   it("待つ条件の Action Item は、何を待っているかと、確かめた結果を見せる（押して済ませるボタンは出さない）", async () => {
     const waitRows: NonNullable<TaskView["plan"]> = [
-      { kind: "item", id: "w1", title: "merge を待つ", depth: 0, turn: "番が来ている", completes: true, how: "condition", options: [], chosen: null, added: false, decision: null, condition: { label: "PR #42 が merge される", observed: "まだ" } },
-      { kind: "item", id: "w2", title: "deploy を待つ", depth: 0, turn: "番待ち", completes: false, how: "condition", options: [], chosen: null, added: false, decision: null, condition: { label: "PR #7 が merge される", observed: "達成できない" } },
+      { kind: "item", id: "w1", title: "merge を待つ", depth: 0, turn: "番が来ている", completes: true, how: "condition", options: [], chosen: null, added: false, decision: null, condition: { label: "PR #42 が merge される", observed: "まだ" }, due: null },
+      { kind: "item", id: "w2", title: "deploy を待つ", depth: 0, turn: "番待ち", completes: false, how: "condition", options: [], chosen: null, added: false, decision: null, condition: { label: "PR #7 が merge される", observed: "達成できない" }, due: null },
     ];
     const plan = await openFirst(fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: waitRows } } : undefined)).api);
     assert.isNotNull(within(plan).getByText("「PR #42 が merge される」のを見張っています"));

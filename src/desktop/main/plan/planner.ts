@@ -17,7 +17,8 @@ import {
   withVersions,
 } from "../../../domain/plan/plan.js";
 import { TargetVersions } from "../writes/target-versions.js";
-import { complete, noteProgress, receive, revisePlan, type Task, TaskDenied } from "../../../domain/task/task.js";
+import { complete, noteProgress, receive, revisePlan, setItemDue, type Task, TaskDenied } from "../../../domain/task/task.js";
+import type { DueDate } from "../../../domain/values.js";
 import { addFact, propose } from "../../../domain/proposal/task-proposal.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { proposals } from "../ingest/router.js";
@@ -54,7 +55,8 @@ export type PlanAction =
   | { readonly _tag: "ReopenItem"; readonly itemId: string }
   | { readonly _tag: "SkipItem"; readonly itemId: string }
   | { readonly _tag: "ChooseOption"; readonly itemId: string; readonly option: number }
-  | { readonly _tag: "RechooseOption"; readonly itemId: string; readonly option: number };
+  | { readonly _tag: "RechooseOption"; readonly itemId: string; readonly option: number }
+  | { readonly _tag: "SetItemDue"; readonly itemId: string; readonly due: DueDate | null };
 
 const agent = { kind: "agent" } as const;
 const user = { kind: "user" } as const;
@@ -390,6 +392,7 @@ export class Planner extends Context.Service<
         Effect.gen(function* () {
           const found = yield* tasks.find(taskId);
           if (Option.isNone(found) || found.value.plan === null) return { ok: false, reason: "計画が見つかりません" } as const;
+          if (action._tag === "SetItemDue") return yield* updateAndPrioritize(taskId, (latest) => setItemDue(latest, user, action.itemId, action.due));
           const task = found.value;
           const nextId = () => Effect.runSync(ids.next);
           const applyAction = (plan: PlanGroup) =>

@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect, Option, Schema } from "effect";
 import * as Spec from "../../../specs/action-item.spec.ts";
-import { type Definition, DefinitionSchema, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, insertAfter, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf, withVersions } from "./plan.js";
+import { type Definition, DefinitionSchema, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, insertAfter, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, setItemDue, skipItem, turnOf, withVersions } from "./plan.js";
 
 const user = { kind: "user" } as const;
 const ai = { kind: "agent" } as const;
@@ -695,4 +695,44 @@ describe("保存した計画の待つ見込み", () => {
     assert.isTrue(Option.isSome(decode(waiting(3))));
     assert.isTrue(Option.isNone(decode(waiting(1e12))));
   });
+});
+
+describe(specOf(Spec.setDue), () => {
+  const due = { text: "12 月 20 日まで", earliest: "2026-12-19T15:00:00.000Z", latest: "2026-12-20T14:59:59.000Z", precision: "日" } as const;
+  const definitionOf = (plan: PlanGroup, id: string) => itemsOf(plan).find((item) => item.id === id)!.definition;
+
+  it.effect("まだの Action Item の期日だけを直し、ほかの中身は変えない", () =>
+    Effect.gen(function* () {
+      const plan = serial();
+      const [, second] = ids(plan);
+      const next = yield* setItemDue(plan, second!, user, due, "やること");
+      assert.deepStrictEqual(definitionOf(next, second!), { ...definitionOf(plan, second!), due });
+    }));
+
+  it.effect("期日をなくせる", () =>
+    Effect.gen(function* () {
+      const plan = serial();
+      const [first] = ids(plan);
+      const dated = yield* setItemDue(plan, first!, user, due, "やること");
+      assert.isNull(definitionOf(yield* setItemDue(dated, first!, user, null, "やること"), first!).due);
+    }));
+
+  it.effect(specOf(Spec.setDue, "ユーザーだけ"), () =>
+    Effect.gen(function* () {
+      const plan = serial();
+      assert.strictEqual(yield* reasonOf(setItemDue(plan, ids(plan)[0]!, ai, due, "やること")), "ユーザーだけ");
+    }));
+
+  it.effect(specOf(Spec.setDue, "まだのときだけ"), () =>
+    Effect.gen(function* () {
+      const plan = serial();
+      const [first] = ids(plan);
+      assert.strictEqual(yield* reasonOf(setItemDue(yield* completeItem(plan, first!, user), first!, user, due, "やること")), "まだのときだけ");
+    }));
+
+  it.effect(specOf(Spec.setDue, "Task がやること のときだけ"), () =>
+    Effect.gen(function* () {
+      const plan = serial();
+      assert.strictEqual(yield* reasonOf(setItemDue(plan, ids(plan)[0]!, user, due, "やることでない")), "Task がやること のときだけ");
+    }));
 });

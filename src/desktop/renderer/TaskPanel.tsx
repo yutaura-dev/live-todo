@@ -6,7 +6,7 @@ import { RecurringDraftSection } from "./RecurringDraftSection.js";
 import { AgentSection } from "./AgentSection.js";
 import { SplitMergeSection } from "./SplitMergeSection.js";
 import { CompletionChecklist } from "./CompletionChecklist.js";
-import { PlanView } from "./PlanView.js";
+import { dueOfDate, localDateOf, PlanView } from "./PlanView.js";
 import { LEVELS } from "./horizon-groups.js";
 
 // 直せるのは GitHub の PR だけ（作業場所に PR のブランチを取り出すため）
@@ -20,19 +20,6 @@ export type PanelCommand =
   | { _tag: "SplitOut"; itemIds: ReadonlyArray<string>; title: string }
   | { _tag: "MergeInto"; into: string }
   | { _tag: "DetachFact"; sourceItemId: string };
-
-const pad = (n: number) => String(n).padStart(2, "0");
-const localDateOf = (iso: string) => {
-  const date = new Date(iso);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-};
-
-/** 日付だけを選ぶので、その日のうち（その地域の 0 時〜23 時 59 分）を期日にする */
-export function dueOfDate(value: string): DueDate | null {
-  if (value === "") return null;
-  const [y, m, d] = value.split("-").map(Number) as [number, number, number];
-  return { text: `${m} 月 ${d} 日まで`, earliest: new Date(y, m - 1, d, 0, 0, 0).toISOString(), latest: new Date(y, m - 1, d, 23, 59, 59).toISOString(), precision: "日" };
-}
 
 const CLOSURE_LABELS = { done: "やり終えた", dismissed: "やらないことにした", merged: "別の Task にまとめた" } as const;
 

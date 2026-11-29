@@ -1,6 +1,6 @@
 import { DateTime, Effect, Schema } from "effect";
 import { DueDate } from "../values.js";
-import { type ActionItem, appendItem, completionOf, fromDrafts, itemsOf, type PlanGroup, PlanGroupSchema, removeItems, retire } from "../plan/plan.js";
+import { type ActionItem, appendItem, completionOf, fromDrafts, itemsOf, type PlanGroup, PlanGroupSchema, removeItems, retire, setItemDue as setPlanItemDue } from "../plan/plan.js";
 import { RecurringSchedule } from "../recurring/recurring-task.js";
 import { type ActivityBy, PLAN_FIELDS, TaskActivity, type TaskFieldChange } from "./activity.js";
 
@@ -222,6 +222,14 @@ export const setDue = Effect.fn("Task.setDue")(function* (task: Task, actor: Act
   yield* ensure(actor.kind === "user", "ユーザーだけ");
   yield* ensure(isOpen(task), "やること のときだけ");
   return yield* noted(task, actor, [{ field: "期日", before: task.due?.text ?? null, after: due?.text ?? null, target: null }], { due });
+});
+
+/** まだの Action Item の期日を直す（action-item.spec の setDue）。どの Action Item の期日かを、出来事の target に残す */
+export const setItemDue = Effect.fn("Task.setItemDue")(function* (task: Task, actor: Actor, itemId: string, due: DueDate | null) {
+  if (task.plan === null) return yield* new TaskDenied({ operation: "setItemDue", reason: "計画があるときだけ" });
+  const before = itemsOf(task.plan).find((item) => item.id === itemId)?.definition.due ?? null;
+  const plan = yield* setPlanItemDue(task.plan, itemId, actor, due, isOpen(task) ? "やること" : "やることでない");
+  return yield* noted(task, actor, [{ field: "期日", before: before?.text ?? null, after: due?.text ?? null, target: itemId }], { plan });
 });
 
 export const defineCompletionByHand = Effect.fn("Task.defineCompletionByHand")(function* (task: Task, actor: Actor) {

@@ -630,3 +630,39 @@ describe(specOf(TaskSpec.satisfyCompletion) + "（完了条件を満たしても
       assert.strictEqual((yield* splitProposals).length, 1);
     }).pipe(Effect.provide(layerWith(single))));
 });
+
+describe("Task の詳細で、まだの Action Item の期日を直す（action-item.spec の setDue → prioritization の basisChanged）", () => {
+  const due = (text: string, day: string) => ({ text, earliest: `${day}T00:00:00+09:00`, latest: `${day}T23:59:59+09:00`, precision: "日" as const });
+
+  it.effect("直した期日を計画に持ち、Task の出来事に残す", () =>
+    Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      const itemId = idOf(yield* reload, "PR を読む");
+      assert.deepStrictEqual(yield* planner.act("t1", { _tag: "SetItemDue", itemId, due: due("12 月 20 日まで", "2026-12-20") }), { ok: true, value: null });
+      const task = yield* reload;
+      assert.strictEqual(itemsOf(task.plan!).find((item) => item.id === itemId)!.definition.due?.text, "12 月 20 日まで");
+      assert.deepStrictEqual(
+        task.history.flatMap((activity) => activity.changes).filter((change) => change.field === "期日"),
+        [{ field: "期日", before: null, after: "12 月 20 日まで", target: itemId }],
+      );
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("直したら優先度を決め直す（期日を過ぎた日にすると、期日の確認待ちになる）", () =>
+    Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      yield* planner.act("t1", { _tag: "SetItemDue", itemId: idOf(yield* reload, "PR を読む"), due: due("11 月 20 日まで", "2026-11-20") });
+      const p = yield* (yield* PrioritizationStore).find("t1");
+      assert.strictEqual(Option.getOrThrow(p).status, "期日の確認待ち（過ぎた）");
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("終わった Task の Action Item の期日は直せない", () =>
+    Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      const itemId = idOf(yield* reload, "PR を読む");
+      yield* (yield* TaskStore).save(yield* complete(yield* reload, { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
+      assert.deepStrictEqual(yield* planner.act("t1", { _tag: "SetItemDue", itemId, due: null }), { ok: false, reason: "Task がやること のときだけ" });
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+});
