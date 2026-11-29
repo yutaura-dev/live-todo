@@ -60,7 +60,7 @@ export function waitCalendarDays(wait: WaitEstimate, today: string): number {
   return elapsed;
 }
 
-/** 期日のどの日時で数えるか（spec の本文は「いちばん早い日時」。幅のある期日の扱いは未決のため、比べられるように選べる） */
-export type DuePoint = "earliest" | "latest";
+/** priority.value.ts の判断表「期日とみなす日」（いちばん早い日・いちばん遅い日までの日数の真ん中。割り切れなければ早いほう） */
+export const dueDayOf = (earliest: number, latest: number): number => Math.floor((earliest + latest) / 2);
 
-export const daysUntil = (due: DueDate, today: string, point: DuePoint): number => calendarDaysBetween(today, point === "earliest" ? due.earliest : due.latest);
+export const daysUntil = (due: DueDate, today: string): number => dueDayOf(calendarDaysBetween(today, due.earliest), calendarDaysBetween(today, due.latest));

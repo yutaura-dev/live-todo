@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { calendarDaysBetween, effortDays, ruleLevel, waitCalendarDays } from "./priority-rule.js";
+import { calendarDaysBetween, daysUntil, dueDayOf, effortDays, ruleLevel, waitCalendarDays } from "./priority-rule.js";
 
 describe("規則で決まる優先度（priority.value.ts の判断表）", () => {
   it("判断表の例のとおりに決まる", () => {
@@ -30,6 +30,18 @@ describe("規則で決まる優先度（priority.value.ts の判断表）", () =
     assert.strictEqual(calendarDaysBetween("2026-11-29", "2026-11-29T23:59:59+09:00"), 0);
     assert.strictEqual(calendarDaysBetween("2026-11-29", "2026-12-01T00:00:00+09:00"), 2);
     assert.strictEqual(calendarDaysBetween("2026-11-29", "2026-11-30T16:00:00Z"), 2);
+  });
+
+  it("期日とみなす日は、いちばん早い日といちばん遅い日の真ん中で、割り切れなければ早いほう（判断表「期日とみなす日」）", () => {
+    const cases: Array<[number, number, number]> = [[16, 16, 16], [8, 14, 11], [12, 21, 16], [2, 32, 17], [-2, -1, -2]];
+    for (const [earliest, latest, expected] of cases) assert.strictEqual(dueDayOf(earliest, latest), expected, `${earliest}〜${latest}`);
+  });
+
+  it("幅のある期日までの日数は、真ん中の日で数える", () => {
+    const range = (text: string, from: string, to: string, precision: "日" | "旬" | "月") => ({ text, earliest: `${from}T00:00:00+09:00`, latest: `${to}T23:59:59+09:00`, precision });
+    assert.strictEqual(daysUntil(range("12 月 15 日まで", "2026-12-15", "2026-12-15", "日"), "2026-11-29"), 16);
+    assert.strictEqual(daysUntil(range("12 月中旬", "2026-12-11", "2026-12-20", "旬"), "2026-11-29"), 16);
+    assert.strictEqual(daysUntil(range("12 月中", "2026-12-01", "2026-12-31", "月"), "2026-11-29"), 17);
   });
 
   it("営業日の待ちは、土日を飛ばして暦の日数にする", () => {

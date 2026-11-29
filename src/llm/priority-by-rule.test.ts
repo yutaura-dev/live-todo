@@ -14,7 +14,7 @@ const read = (o: { due?: ReturnType<typeof due> | null; effort?: "easy" | "norma
 const level = (now: number, today: number, within3: number) => () => ({ now: probability(now), today: probability(today), within3: probability(within3), within10: probability(0.95), within30: probability(0.95) });
 
 const run = (gen: ReturnType<typeof generationTest>, dec: ReturnType<typeof decisionsTest>) =>
-  priorityLevelByRule(input, "earliest").pipe(Effect.provide(Layer.merge(gen.layer, dec.layer)));
+  priorityLevelByRule(input).pipe(Effect.provide(Layer.merge(gen.layer, dec.layer)));
 
 describe("優先度を、読み取った期日から規則で決める", () => {
   it.effect("規則でラベルが出れば、Decisions に聞かない", () => {
@@ -59,11 +59,18 @@ describe("優先度を、読み取った期日から規則で決める", () => {
     });
   });
 
+  it.effect("幅のある期日は、真ん中の日を期日として決める", () => {
+    const december = generationTest({ "priority.deadline": () => answered({ due: { text: "12 月中", earliest: "2026-12-01T00:00:00+09:00", latest: "2026-12-31T23:59:59+09:00", precision: "月" as const }, effort: "normal", wait: null, waitUnknown: false }) });
+    return Effect.gen(function* () {
+      assert.strictEqual(yield* run(december, decisionsTest({})), "30 日以内");
+    });
+  });
+
   it.effect("計画のまだの Action Item に手間があれば、それを足して引く", () => {
     const planned = { ...input, task: { ...task, plan: [{ title: "書類を集める", status: "まだ" as const, completes: false, effort: "hard" as const, due: null, depth: 0 }] } };
     const gen = generationTest({ "priority.deadline": read({ due: due("2026-12-03"), effort: "easy" }) });
     return Effect.gen(function* () {
-      assert.strictEqual(yield* priorityLevelByRule(planned, "earliest").pipe(Effect.provide(Layer.merge(gen.layer, decisionsTest({}).layer))), "3 日以内");
+      assert.strictEqual(yield* priorityLevelByRule(planned).pipe(Effect.provide(Layer.merge(gen.layer, decisionsTest({}).layer))), "3 日以内");
     });
   });
 });

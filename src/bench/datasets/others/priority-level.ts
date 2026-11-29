@@ -926,7 +926,6 @@ export const priorityLevelCases: ReadonlyArray<BenchCase<Input>> = [
     variation: ["notion", "私用", "面倒な作業", "手順の期日"],
     distinctive: ["ふるさと納税"],
     today: "2026-11-29",
-    undecided: true,
     task: {
       title: "今年のふるさと納税をする",
       brief: "年内に申し込む。上限額の計算と返礼品選びが面倒。",
@@ -937,8 +936,8 @@ export const priorityLevelCases: ReadonlyArray<BenchCase<Input>> = [
       ],
     },
     facts: [fact("f-h13", "notion", "ページ", "お金の年末タスク", ["データベース: 家計"], [ext("自分のメモ", null, "去年は 12/28 に申し込んで決済が年をまたぎかけた。今年は 20 日までに。源泉徴収票はまだ来ていない")])],
-    expected: "10 日以内",
-    rationale: "申し込みは 12 月 20 日までで、計算が面倒なので早めに始めたいが、3 週間あるので 30 日以内とも言える。",
+    expected: "30 日以内",
+    rationale: "申し込みは 12 月 20 日までで、計算と申し込みの手間を引いても 2 週間以上の余裕がある。",
   }),
   pri("pri-h-14", {
     variation: ["calendar", "見た目は予定だけ", "移動の手配"],
