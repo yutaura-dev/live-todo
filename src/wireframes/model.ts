@@ -23,6 +23,8 @@ export type PriorityView =
   | { status: "アプリが決めた" | "ユーザーが決めた"; level: Level; reason: string }
   /** Decisions の答えが返らない・閾値の間・断られた。ユーザーに決めてもらう */
   | { status: "ラベル未定" }
+  /** 期日を過ぎた・間に合わない。期日を直すか今すぐやるかを、ユーザーに決めてもらう（reason は「期日（11 月 27 日）を過ぎている」など） */
+  | { status: "期日の確認待ち"; reason: string }
   /** まだ一度も決めていない */
   | { status: "未判定" };
 

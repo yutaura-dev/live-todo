@@ -61,6 +61,7 @@ export function Board(props: { tasks?: WireTask[]; onNavigate?: (view: View) => 
                       </>
                     )}
                     {card.task?.priority?.status === "ラベル未定" && <span className="wf-pill wf-pill--mine">ラベル未定</span>}
+                    {card.task?.priority?.status === "期日の確認待ち" && <span className="wf-pill wf-pill--mine">期日に間に合わない</span>}
                     {(card.task?.priority?.status === "アプリが決めた" || card.task?.priority?.status === "ユーザーが決めた") && <span className="wf-pill">{card.task.priority.level}</span>}
                   </div>
                   <p className="wf-task-title" style={{ fontSize: 15 }}>

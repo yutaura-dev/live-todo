@@ -26,6 +26,9 @@ export const 番待ちが続くTaskを開いた: Story = { name: "番待ちが�
 
 export const ラベル未定を決める: Story = { args: { openTaskId: 109 } };
 
+/** 期日を過ぎた Task を開いた。今すぐやるか、期日を直すかを決める */
+export const 期日に間に合わないものを決める: Story = { args: { openTaskId: 113 } };
+
 /** 今すぐ・今日中が空でも見出しは残す */
 export const 今日やることはない: Story = {
   args: {
