@@ -81,6 +81,8 @@ export const syncOnce = Effect.gen(function* () {
   const runner = yield* SyncRunner;
   const tasks = yield* TaskService;
   const writes = yield* WriteService;
+  // 今回取り込む分より先にやり直す（今回 AI に届かなかったものを、同じ回でもう一度呼ばないように）
+  const retried = yield* runner.retryPending();
   const outcomes = yield* runner.runOnce();
   // 待つ条件が成り立った Action Item を済ませる（済んで番が来た書き込み・Claude Code も、続けて動かす）
   const watched = yield* (yield* WatchService).runOnce();
@@ -89,7 +91,7 @@ export const syncOnce = Effect.gen(function* () {
   const agents = yield* AgentService;
   const asked = yield* agents.autoStart().pipe(Effect.orElseSucceed(() => []));
   yield* agents.pump().pipe(Effect.ignore);
-  for (const id of new Set([...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written, ...asked])) yield* tasks.notify(id);
+  for (const id of new Set([...retried, ...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written, ...asked])) yield* tasks.notify(id);
   return outcomes;
 });
 

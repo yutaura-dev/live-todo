@@ -14,7 +14,7 @@ import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { capture } from "../../../domain/source-item/source-item.js";
-import { create, type Task } from "../../../domain/task/task.js";
+import { create, defineCompletionByHand, type Task } from "../../../domain/task/task.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -172,6 +172,69 @@ describe("Router（届いた事実を振り分ける）", () => {
         layerWith({
           decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: unanswered("Refused") }) },
           generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }) },
+        }).layer,
+      ),
+    ));
+
+  it.effect("紐づけた Task で受けるかを AI が答えなかった作業は、新しい Task にせず、事実をユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      yield* existingTask;
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual((yield* allTasks).map((task) => task.id), ["t1"]);
+      assert.deepStrictEqual(yield* proposals.all(), []);
+      assert.deepStrictEqual(yield* routingStatus, Option.some("ユーザー待ち"));
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+            [workOutlivesTaskQuestion.purpose]: () => ({ outlives: unanswered("Refused") }),
+            [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }),
+          },
+          generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [taskDraftWriting.purpose]: () => answered({ title: "x", brief: "x", due: null }) },
+        }).layer,
+      ),
+    ));
+
+  it.effect("ほかの作業から Task ができても、AI が決められなかった作業があれば、事実をユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      yield* (yield* Router).route(yield* arrive);
+      assert.strictEqual((yield* allTasks).length, 1);
+      assert.deepStrictEqual(yield* routingStatus, Option.some("ユーザー待ち"));
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+            [workNeedsNewActionQuestion.purpose]: (input) => ({ needsAction: (input as { work: { title: string } }).work.title === "決められない作業" ? unanswered("Refused") : probability(0.95) }),
+            [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
+          },
+          generation: {
+            [extractWorkWriting.purpose]: () => answered({ works: [{ ...work, title: "決められない作業" }, work] }),
+            [taskDraftWriting.purpose]: () => answered({ title: "PR #42 をレビューする", brief: "x", due: null }),
+          },
+        }).layer,
+      ),
+    ));
+
+  it.effect("計画のない Task には、完了条件を手で決めてあっても作業を自動では足さず、足す提案にする", () =>
+    Effect.gen(function* () {
+      const task = yield* existingTask;
+      yield* (yield* TaskStore).save(yield* defineCompletionByHand(task, { kind: "user" }));
+      yield* (yield* Router).route(yield* arrive);
+      const [proposal] = yield* proposals.all();
+      assert.deepStrictEqual({ kind: proposal?.kind, target: proposal?.targetTaskId, title: proposal?.title }, { kind: "既存の Task に足す", target: "t1", title: "PR #42 をレビューする" });
+      assert.deepStrictEqual(yield* routingStatus, Option.some("振り分けた"));
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+            [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.1) }),
+          },
+          generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [proposalReasonWriting.purpose]: () => answered({ brief: "この Task の続きに見える" }) },
         }).layer,
       ),
     ));

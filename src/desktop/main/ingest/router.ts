@@ -110,14 +110,19 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               noted(outlives as never);
               const placement = placeWork({
                 事実が求める作業: "ある",
-                寄せ先の完了条件: task.completion === "未定" ? "未定" : "決まっている",
+                // 手で完了条件を決めただけの Task は計画を持たず、足す先がない。完了条件が未定のときと同じく、自動では足さずに提案にする
+                寄せ先の完了条件: task.completion === "未定" || task.plan === null ? "未定" : "決まっている",
                 完了したあとも残るかの確率: routingBand(workOutlivesTaskQuestion, outlives.answers.outlives),
               });
               if (placement === "計画に足す") {
                 plan.add.push({ taskId: task.id, work });
                 placed = true;
               }
-              if (placement === "判断できなかった") plan.undecided = true;
+              // 決められなかった作業を判定 3 に進めると、この Task で受けるはずの作業が別の Task として自動で増えうるので、ここで止める
+              if (placement === "判断できなかった") {
+                plan.undecided = true;
+                placed = true;
+              }
               if (placement === "足す提案にする") {
                 const reason = yield* generation.write(proposalReasonWriting, { kind: "計画に足す", work, facts: [fact], target: taskMaterialOf(task) });
                 plan.records.push(reason.record);
@@ -175,14 +180,14 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           for (const proposal of plan.propose) {
             yield* proposals.save(yield* Effect.orDie(propose({ id: yield* ids.next, ...proposal, sourceItemId: item.id, judgment }, agent)));
           }
-          const outcome =
-            plan.create.length > 0
+          // 決められなかったことを、ほかの作業から Task・提案ができたことで覆い隠さない（ユーザーが見るまで待つ。fail closed）
+          const outcome = plan.undecided
+            ? "判断できなかった"
+            : plan.create.length > 0
               ? "新しい Task を作る"
               : plan.propose.length > 0
                 ? "提案にする"
-                : plan.undecided
-                  ? "判断できなかった"
-                  : plan.links.length > 0
+                : plan.links.length > 0
                     ? "既存の Task の事実にする"
                     : "対象外";
           const next = yield* Effect.orDie(route(routing, agent, outcome, judgment));
