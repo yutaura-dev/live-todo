@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppShell, type View } from "../../design/AppShell.js";
+import { AppShell, type SyncView, type View } from "../../design/AppShell.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { AiCommand, AiSettingsView, BoardCard, InboxCommand, InboxView, LiveTodoApi, RecurringCommand, RecurringScreen, TaskView } from "../shared/api.js";
 import { Recurring } from "./Recurring.js";
@@ -12,6 +12,14 @@ import { Settings } from "./Settings.js";
 import { type PanelCommand, TaskPanel } from "./TaskPanel.js";
 
 /** 最初の縦の一本: 手で足した Task とカンバン。ほかの画面は、それぞれの一本で足す */
+
+/** 取り込めていないアカウントがあれば、どの画面でも左のレールに印を出す（sync.spec の判断表「取り込めないことを知らせるか」の結果は main が syncFailure に入れる） */
+const syncViewOf = (accounts: InboxView["accounts"]): SyncView => {
+  const failing = accounts.find((account) => account.status === "つなぎ直しが要る" || (account.status === "つないでいる" && account.syncFailure !== undefined));
+  if (failing === undefined) return { state: "ok", text: "まだ取り込みはありません" };
+  const reason = failing.status === "つなぎ直しが要る" ? failing.problem : failing.syncFailure?.reason;
+  return { state: "problem", text: `${failing.label} を取り込めていません（${reason ?? "理由が分からない"}）` };
+};
 export function App({ api }: { api: LiveTodoApi }) {
   const [view, setView] = useState<View>("見通し");
   const [cards, setCards] = useState<ReadonlyArray<BoardCard>>([]);
@@ -138,7 +146,7 @@ export function App({ api }: { api: LiveTodoApi }) {
       current={locked ? "設定" : view}
       locked={locked}
       counts={{ 提案: inbox.proposals.filter((p) => p.status === "提案中").length + inbox.undecided.length, 承認: inbox.writes.length }}
-      sync={{ state: "ok", text: "まだ取り込みはありません" }}
+      sync={syncViewOf(inbox.accounts)}
       onNavigate={setView}
       inspector={selected && <TaskPanel task={selected} problem={problem} others={cards.filter((card) => card.status === "やること" && card.id !== selected.id)} onCommand={(command) => void run(command)} onRequestWrite={(itemId) => void requestWrite(itemId)}
             onEffect={(effectId, action) => void sendForTask({ _tag: "EffectAction", taskId: selected.id, effectId, action })}
