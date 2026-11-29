@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { EffectView, TaskDetailData } from "../detail-fixtures.js";
-import { attentionOf } from "../horizon.js";
+import { attentionOf, lateHeadingOf } from "../horizon.js";
 import type { Level } from "../model.js";
 import { AttentionMark, Box, Button, Mark, SourceMarks, StopWorkButton, WorkingMark } from "../parts.js";
 import { Plan } from "../plan/PlanView.js";
@@ -179,10 +179,36 @@ function TaskActions({ data }: { data: TaskDetailData }) {
 /**
  * 優先度と期日（specs/prioritization.spec.ts・task.spec.ts の setDue）。ふだんは「今日中・理由・期日」の 1 行だけを出し、変えるときだけ広げる。
  * ラベル未定のときだけは、決めないと先に進まないので、選択肢を最初から出す。
+ * 期日の確認待ちのときも同じで、急いで着手する（今すぐ・今日中）と「期日を直す」を最初から出す（どれを選ぶかは、相手とのやりとりを知るユーザーにしか決められない）。
  */
 function PriorityAndDue({ data }: { data: TaskDetailData }) {
   const [priority, setPriority] = useState(data.task.priority);
   const [editing, setEditing] = useState(false);
+  const [fixingDue, setFixingDue] = useState(false);
+  if (priority?.status === "期日の確認待ち（過ぎた）" || priority?.status === "期日の確認待ち（過ぎそう）") {
+    return (
+      <Box kind="mine" label={lateHeadingOf(priority.status)}>
+        <p className="wf-sub">{priority.reason}</p>
+        <p>急いで着手するなら、いつまでに手を付けますか</p>
+        <div className="wf-options">
+          <Button onClick={() => setPriority({ status: "ユーザーが決めた", level: "今すぐ", reason: "期日に間に合わないが、今すぐ着手する" })}>今すぐ</Button>
+          <Button onClick={() => setPriority({ status: "ユーザーが決めた", level: "今日中", reason: "期日に間に合わないが、今日中に着手する" })}>今日中</Button>
+        </div>
+        <p>または</p>
+        <div className="wf-options">
+          <Button onClick={() => setFixingDue(true)}>期日を直す</Button>
+        </div>
+        {fixingDue && (
+          <label className="wf-task-top">
+            新しい期日
+            <input defaultValue={data.due ?? ""} placeholder="例: 12 月 4 日まで、来週中" className="wf-inline-input" />
+            {/* 期日を直すと材料が変わるので、アプリが優先度を決め直す（specs/prioritization.spec.ts の basisChanged） */}
+            <Button onClick={() => setPriority({ status: "未判定" })}>直す</Button>
+          </label>
+        )}
+      </Box>
+    );
+  }
   if (priority?.status === "ラベル未定") {
     return (
       <Box kind="mine" label="いつまでに手を付けるか、決めてください">
@@ -361,7 +387,7 @@ function AskAi({ questions }: { questions: TaskDetailData["questions"] }) {
 
 export const DETAIL_NOTES = [
   { n: 1, text: "いちばん使う「完了にする」だけを出し、別の Task にまとめる・やらないことにするは「…」に入れる（まとめると、事実とまだの項目がまとめ先に移り、この Task は完了の列にも出ない）。AI が作業中に完了にするときは「作業を止めますか」と確かめる。AI の作業中はまとめられない" },
-  { n: 2, text: "優先度・理由・期日を 1 行で見せ、変えるときだけ広げる。自分で決めたときだけ「アプリに任せる」が出る。ラベル未定のときだけは、選択肢を最初から出す" },
+  { n: 2, text: "優先度・理由・期日を 1 行で見せ、変えるときだけ広げる。自分で決めたときだけ「アプリに任せる」が出る。ラベル未定のときは段の選択肢を、期日に間に合わないときは急いで着手する段（今すぐ・今日中）と「期日を直す」を最初から出す（期日を直すと、アプリが優先度を決め直す）。過ぎたか過ぎそうかで見出しを分ける" },
   { n: 3, text: "計画は線路で見せる（ワイヤーフレーム/Task の詳細/計画 を参照）。計画を立て直すのは AI だけなので、ここに「考え直してもらう」は置かない" },
   { n: 4, text: "事実は題と「開く」だけ。振り分けを間違えたときの「別の Task に移す」「外す」は「…」に入れる" },
   { n: 5, text: "☑ の付いたものを、完了のボタンで書き込む（押したことが承認）。書き込めなかったものは残り、もう一度頼むか ☑ を外す" },

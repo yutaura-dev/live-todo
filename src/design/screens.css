@@ -294,6 +294,10 @@
   border-inline-start-color: var(--c-ruri-line);
 }
 
+.ui-band--late::before {
+  border-inline-start-color: var(--c-bengara-line);
+}
+
 .ui-ruler {
   position: relative;
   display: flex;
@@ -344,6 +348,15 @@
   box-shadow: 0 0 0 2px var(--c-paper), 0 0 0 3.5px var(--c-ruri);
 }
 
+.ui-band--late .ui-ruler-label {
+  color: var(--c-bengara);
+}
+
+.ui-band--late .ui-ruler::after {
+  background: var(--c-bengara);
+  box-shadow: 0 0 0 2px var(--c-paper), 0 0 0 3.5px var(--c-bengara);
+}
+
 /* いちばん近い段だけ、目盛りを塗りつぶす（今がここ） */
 .ui-band--full .ui-ruler::after {
   background: var(--c-ink);
@@ -365,6 +378,10 @@
 
 .ui-band--decide .ui-band-title {
   color: var(--c-ruri);
+}
+
+.ui-band--late .ui-band-title {
+  color: var(--c-bengara);
 }
 
 .ui-band-empty {
@@ -433,6 +450,17 @@
 .ui-card--decide {
   border-color: var(--c-ruri-line);
   gap: var(--sp-3);
+}
+
+.ui-card--late {
+  border-color: var(--c-bengara-line);
+  gap: var(--sp-3);
+}
+
+.ui-late-reason {
+  color: var(--c-bengara);
+  font-size: var(--fs-13);
+  font-weight: var(--fw-bold);
 }
 
 .ui-card-head {
@@ -723,6 +751,15 @@
 .ui-decide-title {
   color: var(--c-ruri);
   font-weight: var(--fw-bold);
+}
+
+.ui-decide-box--late {
+  border-color: var(--c-bengara-line);
+  background: var(--c-bengara-wash);
+}
+
+.ui-decide-box--late .ui-decide-title {
+  color: var(--c-bengara);
 }
 
 .ui-suggest {

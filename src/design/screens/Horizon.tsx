@@ -1,14 +1,14 @@
 import { useRef, useState, type CSSProperties, type RefObject } from "react";
-import { awaitingDetail, decisionDetail, mergeDetail, undecidedDetail, waitingDetail, workingDetail, type TaskDetailData } from "../../wireframes/detail-fixtures.js";
+import { atRiskDetail, awaitingDetail, decisionDetail, mergeDetail, overdueDetail, undecidedDetail, waitingDetail, workingDetail, type TaskDetailData } from "../../wireframes/detail-fixtures.js";
 import { tasks as sampleTasks, TODAY, writeRequests, writeTroubles } from "../../wireframes/fixtures.js";
-import { attentionOf, densityOf, groupByHorizon, HORIZONS, type HorizonGroup } from "../../wireframes/horizon.js";
+import { attentionOf, densityOf, groupByHorizon, HORIZONS, lateHeadingOf, type HorizonGroup } from "../../wireframes/horizon.js";
 import type { Level, WireTask } from "../../wireframes/model.js";
 import { AppShell, ScreenHead, type SyncView, type View } from "../AppShell.js";
 import { AttentionPill, Button, Icon, Problem, Toast, WorkingPill } from "../components.js";
 import { rulerOf } from "../ruler.js";
 import { TaskDetail } from "./TaskDetail.js";
 
-const DETAILS: TaskDetailData[] = [mergeDetail, decisionDetail, workingDetail, waitingDetail, undecidedDetail, awaitingDetail];
+const DETAILS: TaskDetailData[] = [mergeDetail, decisionDetail, workingDetail, waitingDetail, undecidedDetail, overdueDetail, atRiskDetail, awaitingDetail];
 
 const detailOf = (task: WireTask): TaskDetailData =>
   DETAILS.find((detail) => detail.task.id === task.id) ?? {
@@ -33,6 +33,7 @@ export type HorizonProps = {
 };
 
 const GROUP_TITLES: Partial<Record<HorizonGroup["level"], string>> = {
+  期日の確認待ち: "期日を確かめてください。急いで着手するか、期日を直すかを決めます",
   ラベル未定: "いつまでに手を付けるか、決めてください",
   未判定: "アプリが優先度を決めています",
 };
@@ -56,6 +57,12 @@ export function Horizon(props: HorizonProps) {
 
   const setPriority = (task: WireTask, level: Level) => {
     setList((current) => current.map((candidate) => (candidate.id === task.id ? { ...candidate, priority: { status: "ユーザーが決めた", level, reason: "あなたが決めた" } } : candidate)));
+    setToast({ message: `「${task.title}」を${level}にしました`, undo: task });
+  };
+
+  const hurry = (task: WireTask, level: "今すぐ" | "今日中") => {
+    const reason = level === "今すぐ" ? "期日に間に合わないが、今すぐ着手する" : "期日に間に合わないが、今日中に着手する";
+    setList((current) => current.map((candidate) => (candidate.id === task.id ? { ...candidate, priority: { status: "ユーザーが決めた", level, reason } } : candidate)));
     setToast({ message: `「${task.title}」を${level}にしました`, undo: task });
   };
 
@@ -118,6 +125,7 @@ export function Horizon(props: HorizonProps) {
             onWrite={(id) => (props.onOpenWrite ? props.onOpenWrite(id) : setOpenId(id))}
             onDismiss={dismiss}
             onSetPriority={setPriority}
+            onHurry={hurry}
           />
         ))}
       </div>
@@ -195,6 +203,7 @@ type BandProps = {
   onWrite: (id: number) => void;
   onDismiss: (task: WireTask) => void;
   onSetPriority: (task: WireTask, level: Level) => void;
+  onHurry: (task: WireTask, level: "今すぐ" | "今日中") => void;
 };
 
 /**
@@ -211,7 +220,7 @@ function Band(props: BandProps) {
   const className = `ui-band ui-band--${density} ui-band--${ruler.tone}`;
   const items = group.tasks.map((task) => (
     <li key={task.id}>
-      <TaskItem task={task} density={density} undecided={group.level === "ラベル未定"} current={props.openId === task.id} {...props} />
+      <TaskItem task={task} density={density} undecided={group.level === "ラベル未定"} overdue={group.level === "期日の確認待ち"} current={props.openId === task.id} {...props} />
     </li>
   ));
 
@@ -251,7 +260,8 @@ function Band(props: BandProps) {
         {group.tasks.length === 0 ? (
           <p className="ui-band-empty">{group.level}に手を付けるものはありません</p>
         ) : (
-          <ul className={density === "full" ? "ui-cards" : "ui-rows"}>{items}</ul>
+          // 自分が決める段（期日の確認待ち・ラベル未定）は、1 件ずつ選択肢を持つカードなので、行ではなくカードの間隔で並べる
+          <ul className={density === "full" || ruler.tone === "decide" || ruler.tone === "late" ? "ui-cards" : "ui-rows"}>{items}</ul>
         )}
       </div>
     </section>
@@ -264,7 +274,7 @@ const NEXT_ACTION_LABELS = { human: "済んだ", claude: "Claude Code に頼む"
 type ItemResult = "済んだ" | "頼んだ";
 type NowItem = WireTask["now"][number];
 
-function TaskItem(props: BandProps & { task: WireTask; density: "full" | "row" | "line"; undecided: boolean; current: boolean }) {
+function TaskItem(props: BandProps & { task: WireTask; density: "full" | "row" | "line"; undecided: boolean; overdue: boolean; current: boolean }) {
   const { task, density } = props;
   const [results, setResults] = useState<Record<string, ItemResult>>({});
   const working = task.work === "作業中";
@@ -287,6 +297,34 @@ function TaskItem(props: BandProps & { task: WireTask; density: "full" | "row" |
     return (
       <div className="ui-title-item" aria-current={current}>
         {title}
+      </div>
+    );
+  }
+
+  if (props.overdue) {
+    return (
+      <div className="ui-card ui-card--late" aria-current={current}>
+        <div className="ui-card-head">
+          {marks}
+          {title}
+        </div>
+        {(task.priority?.status === "期日の確認待ち（過ぎた）" || task.priority?.status === "期日の確認待ち（過ぎそう）") && (
+          <p className="ui-late-reason">
+            {lateHeadingOf(task.priority.status)}
+            <span className="ui-sub">　{task.priority.reason}</span>
+          </p>
+        )}
+        <div className="ui-decide-actions" role="group" aria-label={`「${task.title}」をどうするか`}>
+          <Button size="sm" onClick={() => props.onHurry(task, "今すぐ")}>
+            今すぐ着手
+          </Button>
+          <Button size="sm" onClick={() => props.onHurry(task, "今日中")}>
+            今日中に着手
+          </Button>
+          <Button size="sm" onClick={() => props.onOpen(task.id)}>
+            期日を直す
+          </Button>
+        </div>
       </div>
     );
   }

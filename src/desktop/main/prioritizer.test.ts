@@ -6,7 +6,8 @@ import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/q
 import { decisionsTest, probability } from "../../llm/decision/test-double.js";
 import { unanswered } from "../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../llm/shared/errors.js";
-import { complete, create, setDue, type Task } from "../../domain/task/task.js";
+import { fromDrafts } from "../../domain/plan/plan.js";
+import { complete, create, revisePlan, setDue, type Task } from "../../domain/task/task.js";
 import { StoreDatabase } from "../../store/database.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
 import { TaskStore } from "../../store/task-store.js";
@@ -38,6 +39,16 @@ const prioritizationOf = Effect.gen(function* () {
   return Option.getOrThrow(yield* (yield* PrioritizationStore).find("t1"));
 });
 
+const withTediousItem = (task: Task) =>
+  Effect.gen(function* () {
+    const { plan } = fromDrafts({ type: "serial", items: [{ title: "請求書を作る", effort: "tedious", due: null, completes: true, how: { type: "human" } }] }, () => "t1-a1");
+    return yield* saved(yield* revisePlan(task, { kind: "agent" }, plan));
+  });
+const refreshOn = (today: string, task: Task) =>
+  Effect.gen(function* () {
+    return yield* (yield* Prioritizer).refresh(task);
+  }).pipe(Effect.provide(Layer.fresh(Prioritizer.layer).pipe(Layer.provide(calendar(today)), Layer.provide(AiServices.fromContext))));
+
 describe("Prioritizer（Task の優先度を、規則か Decisions で決める）", () => {
   it.effect("期日が分かれば規則で決め、Decisions には聞かない。ラベルが変わったことを Task の出来事に残す", () => {
     const { fake, layer } = withAi({});
@@ -49,10 +60,11 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("期日を過ぎていれば、規則で今すぐにする", () =>
+  it.effect("期日を過ぎていれば、ラベルを決めずに期日の確認待ち（過ぎた）にし、今すぐの段の上に出す", () =>
     Effect.gen(function* () {
       yield* (yield* Prioritizer).refresh(yield* newTask("2026-11-26T03:00:00.000Z"));
-      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "今すぐ", reason: "期日を過ぎている" });
+      const p = yield* prioritizationOf;
+      assert.deepStrictEqual({ status: p.status, priority: p.priority }, { status: "期日の確認待ち（過ぎた）", priority: { level: "今すぐ", reason: "期日を過ぎている" } });
     }).pipe(Effect.provide(withoutAi())));
 
   it.effect("期日がなければ、Decisions の答えのラベルにする", () => {
@@ -156,5 +168,28 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
         yield* (yield* Prioritizer).refresh(task);
       }).pipe(Effect.provide(Layer.fresh(Prioritizer.layer).pipe(Layer.provide(calendar("2026-12-08")), Layer.provide(AiServices.fromContext))));
       assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "3 日以内", reason: "期日まで 2 日" });
+    }).pipe(Effect.provide(withoutAi())));
+
+  it.effect(specOf(Spec.decideByRule) + "（期日まで 1 日で手間が 2 日なら、期日の確認待ち（過ぎそう）にする）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Prioritizer).refresh(yield* withTediousItem(yield* newTask("2026-11-29T03:00:00.000Z")));
+      const p = yield* prioritizationOf;
+      assert.deepStrictEqual({ status: p.status, priority: p.priority }, { status: "期日の確認待ち（過ぎそう）", priority: { level: "今すぐ", reason: "期日まで 1 日で、手間が 2 日" } });
+    }).pipe(Effect.provide(withoutAi())));
+
+  it.effect(specOf(Spec.basisChanged) + "（日が変わって同じ期日の確認待ちに決め直したときは、Task の出来事を増やさない）", () =>
+    Effect.gen(function* () {
+      const first = yield* (yield* Prioritizer).refresh(yield* newTask("2026-11-26T03:00:00.000Z"));
+      const next = yield* refreshOn("2026-11-29", first);
+      assert.strictEqual((yield* prioritizationOf).status, "期日の確認待ち（過ぎた）");
+      assert.strictEqual(next.history.length, first.history.length);
+    }).pipe(Effect.provide(withoutAi())));
+
+  it.effect(specOf(Spec.basisChanged) + "（期日の確認待ちが過ぎそうから過ぎたに移ったら、優先度の出来事を 1 件足す）", () =>
+    Effect.gen(function* () {
+      const first = yield* (yield* Prioritizer).refresh(yield* withTediousItem(yield* newTask("2026-11-29T03:00:00.000Z")));
+      const next = yield* refreshOn("2026-11-30", first);
+      assert.strictEqual(next.history.length, first.history.length + 1);
+      assert.deepStrictEqual(next.history.at(-1)?.changes, [{ field: "優先度", before: "期日の確認待ち（過ぎそう）", after: "期日の確認待ち（過ぎた）", target: null }]);
     }).pipe(Effect.provide(withoutAi())));
 });

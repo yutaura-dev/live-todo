@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { awaitingDetail, awaitingFailedDetail, decisionDetail, mergeDetail, undecidedDetail, waitingDetail, workingDetail } from "../../wireframes/detail-fixtures.js";
+import { atRiskDetail, awaitingDetail, awaitingFailedDetail, decisionDetail, mergeDetail, overdueDetail, undecidedDetail, waitingDetail, workingDetail } from "../../wireframes/detail-fixtures.js";
 import { windowedPanel } from "../frame.js";
 import { TaskDetail } from "./TaskDetail.js";
 
@@ -23,6 +23,10 @@ export const AIが作業中: Story = { name: "AI が作業中", args: { data: wo
 export const 番待ちと定期の提案: Story = { args: { data: waitingDetail } };
 
 export const ラベル未定: Story = { args: { data: undecidedDetail } };
+
+export const 期日を過ぎた: Story = { args: { data: overdueDetail } };
+
+export const 期日に間に合わない: Story = { args: { data: atRiskDetail } };
 
 export const 完了待ち: Story = { args: { data: awaitingDetail } };
 

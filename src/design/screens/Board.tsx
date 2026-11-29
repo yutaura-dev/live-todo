@@ -62,6 +62,8 @@ export function Board(props: { tasks?: WireTask[]; onNavigate?: (view: View) => 
                     <div className="ui-kcard-foot">
                       <SourceMarks sources={card.sources} />
                       {task?.priority?.status === "ラベル未定" && <Pill tone="ruri">優先度を決めてください</Pill>}
+                      {task?.priority?.status === "期日の確認待ち（過ぎた）" && <Pill tone="bengara">期日を過ぎた</Pill>}
+                      {task?.priority?.status === "期日の確認待ち（過ぎそう）" && <Pill tone="bengara">期日に間に合わない</Pill>}
                       {level && <span className="ui-sub">{level}</span>}
                     </div>
                   </li>
