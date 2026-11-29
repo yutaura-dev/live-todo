@@ -11,7 +11,7 @@ import {
 } from "../../../domain/completion-effect/completion-effect.js";
 import { autoRequestWrite, completeByWrite, effectsOf, itemsOf, type PlanGroup, replaceEffect, turnOf } from "../../../domain/plan/plan.js";
 import { confirmCompletion, finishCompletion, noteEffects, receive, type Task } from "../../../domain/task/task.js";
-import { approve, cancel, fail, interrupt, requestWrite, settle, succeed, withdraw, Write } from "../../../domain/write/write.js";
+import { abandon, approve, cancel, fail, interrupt, requestWrite, settle, succeed, withdraw, type Write } from "../../../domain/write/write.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { AutonomyView, Reply, WriteView } from "../../shared/api.js";
@@ -22,10 +22,10 @@ import { PUSH_OPERATION } from "./push-fix.js";
 import { allowed, AutonomyPolicy, clearOperationLimit, type Level, limitOf, setOperationLimit } from "../../../domain/autonomy/autonomy-policy.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { AGENT_OPERATIONS } from "../agent/agent-operations.js";
-import { makeKeyedLock } from "../../../store/keyed-lock.js";
 import { Denied } from "../../../domain/denied.js";
+import { lockWrite, toAccount, withdrawPending, writes } from "./writes.js";
 
-export const writes = documentsOf("write", Write);
+export { writes };
 // PC に 1 つなので、決まった ID で 1 件だけ持つ
 const policies = documentsOf("autonomy-policy", Schema.Struct({ id: Schema.String, policy: AutonomyPolicy }));
 export const currentPolicy = Effect.map(policies.find("current"), (found): AutonomyPolicy => (Option.isSome(found) ? found.value.policy : { limits: [] }));
@@ -47,6 +47,7 @@ const OPEN_STAGES = new Set(["承認待ち", "書き込み中", "書けたか分
 const UNREADABLE_PARAMS = "書き込む中身を読めません";
 const STALE_WRITE = "やらなくなった Action Item・終わった Task の書き込みなので、取りやめました";
 const UNCONFIRMED_EFFECT = "書けたか確かめられませんでした。書き込み先で確かめてください";
+const ACCOUNT_REMOVED_EFFECT = "書き込み先のアカウントを外したので、書き込めませんでした。書き込み先で確かめてください";
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const paramsFromJson = (operation: string, paramsJson: string) => Option.flatMap(decodeJson(paramsJson), (params) => paramsOf(operation, params));
 /** 書けたか確かめられずに失敗にしたものは、やり直すと二重に書き込むかもしれないので、書き込み先で確かめるよう案内する（write.spec） */
@@ -82,6 +83,8 @@ export class WriteService extends Context.Service<
     recover(): Effect.Effect<void, StoreCorrupted>;
     /** やらなくなった書き込みの Action Item の、承認待ちの書き込みを取りやめる（やめた方針の書き込みを、あとから承認して外に出さないため） */
     withdrawSkipped(taskId: string): Effect.Effect<void, StoreCorrupted>;
+    /** アカウントを外した。そのアカウントへの承認待ちの書き込みを取りやめ、書き込み中・書けたか分からないものは失敗にする（外を確かめられないので） */
+    forgetAccount(origin: string): Effect.Effect<void, StoreCorrupted>;
   }
 >()("live-todo/desktop/WriteService") {
   static readonly layer = Layer.effect(
@@ -95,7 +98,7 @@ export class WriteService extends Context.Service<
       const items = yield* SourceItemStore;
       // 外への問い合わせ（inspect）を待つあいだに同じ書き込み・同じ Action Item の処理が追い越すと、確かめが両方で通って二重に書き込むため、
       // 「読み直して確かめ、書き込み中・承認待ちを保存する」までを、書き込みごと・頼む元ごとに 1 本ずつ通す（問い合わせと書き込みそのものは鍵の外で待つ）
-      const lock = yield* makeKeyedLock;
+      const lock = lockWrite;
       const writesOfItem = (itemId: string) => Effect.map(writes.all(), (all) => all.filter((w) => w.requestedBy.type === "actionItem" && w.requestedBy.actionItemId === itemId));
 
       const viewOf = (write: Write) =>
@@ -202,7 +205,7 @@ export class WriteService extends Context.Service<
         });
 
       /** 起動したときに書けたか分からなかった、完了したときにすることの書き込みは、書き込めなかったにして完了待ちに残す */
-      const afterEffectWrite = (write: Write) =>
+      const afterEffectWrite = (write: Write, problem: string) =>
         Effect.gen(function* () {
           if (write.requestedBy.type !== "completionEffect" || write.stage !== "失敗") return;
           const { effectId } = write.requestedBy;
@@ -213,7 +216,7 @@ export class WriteService extends Context.Service<
           const next = yield* failedEffect(effect, app).pipe(Effect.option);
           if (Option.isNone(next)) return;
           yield* recordEffect(write.requestedBy.taskId, next.value);
-          yield* finishEffects(write.requestedBy.taskId, effectId, [UNCONFIRMED_EFFECT]);
+          yield* finishEffects(write.requestedBy.taskId, effectId, [problem]);
         });
 
       const approveOne = (writeId: string) =>
@@ -472,7 +475,7 @@ export class WriteService extends Context.Service<
             const settled = yield* Effect.orDie(settle(unknown, { kind: "sync" }, "確かめられない"));
             yield* writes.save(settled);
             yield* afterWrite(settled);
-            yield* afterEffectWrite(settled);
+            yield* afterEffectWrite(settled, UNCONFIRMED_EFFECT);
           }
         });
 
@@ -496,6 +499,26 @@ export class WriteService extends Context.Service<
           }
         });
 
+      const forgetAccountOf = (origin: string) =>
+        Effect.gen(function* () {
+          const match = toAccount(origin);
+          yield* withdrawPending(match);
+          for (const write of (yield* writes.all()).filter((w) => (w.stage === "書き込み中" || w.stage === "書けたか分からない") && match(w))) {
+            const abandoned = yield* lock(`write:${write.id}`)(
+              Effect.gen(function* () {
+                const latest = yield* writes.find(write.id);
+                if (Option.isNone(latest)) return Option.none<Write>();
+                const next = yield* abandon(latest.value, app).pipe(Effect.option);
+                if (Option.isSome(next)) yield* writes.save(next.value);
+                return next;
+              }),
+            );
+            if (Option.isNone(abandoned)) continue;
+            yield* afterWrite(abandoned.value);
+            yield* afterEffectWrite(abandoned.value, ACCOUNT_REMOVED_EFFECT);
+          }
+        });
+
       const list = () => Effect.gen(function* () {
         const all = (yield* writes.all()).filter((w) => w.stage === "承認待ち" || w.stage === "失敗");
         return yield* Effect.forEach(all, viewOf);
@@ -509,6 +532,7 @@ export class WriteService extends Context.Service<
         cancel: (id) => withDocs(cancelOne(id)),
         recover: () => withDocs(recover()),
         withdrawSkipped: (taskId) => withDocs(withdrawSkippedOf(taskId)),
+        forgetAccount: (origin) => withDocs(forgetAccountOf(origin)),
         autonomy: () => withDocs(autonomyOf()),
         setLimit: (operation, limit) => withDocs(setLimitOf(operation, limit)),
         autoRun: () => withDocs(autoRunOf()),

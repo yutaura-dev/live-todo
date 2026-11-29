@@ -131,7 +131,7 @@ export const handleInbox = (raw: unknown) =>
                 : command._tag === "AddSlackAccount"
                   ? yield* accounts.addSlack({ key: command.key, label: command.label, workspace: command.workspace, userAgent: command.userAgent })
                 : command._tag === "RemoveAccount"
-                  ? yield* accounts.remove(command.id)
+                  ? yield* accounts.remove(command.id).pipe(Effect.tap((reply) => (reply.ok ? writes.forgetAccount(reply.value.origin) : Effect.void)))
                 : command._tag === "ReconnectAccount"
                   ? yield* accounts.reconnect(command.id)
                 : command._tag === "ConfirmRemoval"

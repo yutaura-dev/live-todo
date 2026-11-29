@@ -17,6 +17,8 @@ import { sequentialIds, TaskService } from "../task-service.js";
 import { type Inspection, WriteProvider, type WriteOutcome } from "./write-provider.js";
 import { checklistOf, WriteService, writes } from "./write-service.js";
 import { effectsOf } from "../../../domain/plan/plan.js";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as AccountSpec from "../../../../specs/account.spec.ts";
 
 function layerWith(opts: { inspect?: () => Inspection; inspectWith?: () => Effect.Effect<Inspection>; outcome?: WriteOutcome; outcomeOf?: () => WriteOutcome; executeWith?: () => Effect.Effect<WriteOutcome> } = {}) {
   const executed: string[] = [];
@@ -667,6 +669,40 @@ describe("計画を立て直して外れた書き込みの Action Item（action-
       assert.strictEqual(Option.getOrThrow(yield* writes.find(writeId)).stage, "取りやめた");
       assert.deepStrictEqual(yield* service.approve(writeId), { ok: false, reason: "確認中のときだけ" });
       assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+});
+
+describe(specOf(AccountSpec.remove), () => {
+  it.effect("アカウントを外したら、そのアカウントへの承認待ちの書き込みを取りやめる（ほかのアカウントへの書き込みは残す）", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      const writeId = requested.ok ? requested.value.id : "";
+      const other = Option.getOrThrow(yield* writes.find(writeId));
+      yield* writes.save({ ...other, id: "other", subject: { uri: "github://someone@github.com/acme/app/pull/42" } });
+      yield* service.forgetAccount("github://me@github.com");
+      assert.strictEqual(Option.getOrThrow(yield* writes.find(writeId)).stage, "取りやめた");
+      assert.strictEqual(Option.getOrThrow(yield* writes.find("other")).stage, "承認待ち");
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("書き込み中の書き込みは、アカウントを外したとして失敗にし、Task に書き込めなかったことが届く", () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("t1", "a1");
+      const writeId = requested.ok ? requested.value.id : "";
+      const asked = Option.getOrThrow(yield* writes.find(writeId));
+      yield* writes.save({ ...asked, stage: "書き込み中", approval: { by: "ユーザーが確かめた", at: "2026-11-28T00:00:00Z", policy: null } });
+      yield* service.forgetAccount("github://me@github.com");
+      const failed = Option.getOrThrow(yield* writes.find(writeId));
+      assert.deepStrictEqual([failed.stage, failed.failure?.kind], ["失敗", "アカウントを外した"]);
+      assert.strictEqual((yield* taskOf).brief, "書き込めなかった（アカウントを外した）。直してから、もう一度頼む");
     }).pipe(Effect.provide(layer));
   });
 });
