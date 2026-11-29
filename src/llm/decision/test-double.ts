@@ -1,4 +1,4 @@
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import type { Decision } from "effect/ai";
 import { type Answer, answered } from "../shared/answer.js";
 import type { AiUnreachableError } from "../shared/errors.js";
@@ -18,6 +18,8 @@ export const classified = <L extends string>(probabilities: Record<L, number>) =
 /**
  * テスト用の Decisions（テストから実 API を呼ばないため）。問いの ID ごとに答えを決める。
  * 決めていない問いを聞かれたら die にする（黙って否定を返すと、fail closed のテストが素通りするため）。
+ * 入力が問いの入力の Schema に合わない・答えのキーが問いのキーと合わないときも die にする（本物の decisionsFromModel は入力をエンコードし、問いのキーごとに答えを返すので、
+ * そこがずれたテストは、本物では起きない答えで通ってしまうため）。
  */
 export function decisionsTest(script: Script) {
   const calls: Array<{ purpose: string; input: unknown }> = [];
@@ -29,8 +31,16 @@ export function decisionsTest(script: Script) {
           calls.push({ purpose: question.purpose, input });
           const answer = script[question.purpose];
           if (answer === undefined) return yield* Effect.die(new Error(`テストで答えを決めていない問い: ${question.purpose}`));
+          yield* Schema.encodeUnknownEffect(Schema.toCodecJson(question.input))(input).pipe(
+            Effect.catch((error) => Effect.die(new Error(`問いの入力の形に合わない: ${question.purpose}: ${String(error)}`))),
+          );
           const produced = answer(input);
           const answers = Effect.isEffect(produced) ? yield* produced : produced;
+          const expected = Object.keys(question.decisions(input)).sort();
+          const got = Object.keys(answers).sort();
+          if (expected.join(",") !== got.join(",")) {
+            return yield* Effect.die(new Error(`答えのキーが問いのキーと合わない: ${question.purpose}: 問い [${expected.join(", ")}] / 答え [${got.join(", ")}]`));
+          }
           const record: Record<string, AnswerRecord> = Object.fromEntries(
             Object.entries(answers).map(([key, value]) => [
               key,
