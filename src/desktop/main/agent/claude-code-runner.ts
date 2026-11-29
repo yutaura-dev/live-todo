@@ -62,6 +62,9 @@ export const fixArgs = (
     "none",
     "--tools",
     FIX_TOOLS,
+    // dontAsk と --restricted では、前もって許していない道具は断られる（Edit・Write が使えず、何も直せずに終わる）
+    "--allowedTools",
+    FIX_TOOLS,
     "--settings",
     JSON.stringify({ sandbox }),
     "--disallowedTools",
@@ -183,12 +186,13 @@ export const ClaudeCodeRunner = {
         Effect.acquireRelease(
           Effect.sync(() => {
             if (!fixing) deps.ensureDir(cwd);
-            if (!resume) Queue.offerUnsafe(queue, { type: "始まった", sessionId });
             const child = fixing
               ? deps.spawn("claude", fixArgs({ sessionId, resume }, { workspace, workRoot: deps.workRoot, home: deps.env["HOME"], denyRead: deps.denyRead }), { cwd, env: fixEnv(deps.env, workspace) })
               : deps.spawn("claude", claudeArgs(request, { sessionId, resume }), { cwd, env: agentEnv(deps.env) });
             let buffer = "";
             let finished = false;
+            // 新しい会話は、Claude Code が何か出力してから始まったと知らせる（起動に失敗したのに、ない会話を続けられるものとして残さないため）
+            let started = resume;
             const emit = (event: AgentEvent) => {
               if (finished) return;
               if (event.type === "終わった" || event.type === "やめた") finished = true;
@@ -199,6 +203,10 @@ export const ClaudeCodeRunner = {
               const lines = buffer.split("\n");
               buffer = lines.pop() ?? "";
               for (const line of lines) {
+                if (!started && line.trim() !== "") {
+                  started = true;
+                  emit({ type: "始まった", sessionId });
+                }
                 const event = parseLine(line);
                 // 直した作業の成果は差分（ファイルの一覧は、アプリが commit したあとに分かる）
                 if (event !== null) emit(fixing && event.type === "終わった" && event.outcome.type === "回答" ? { type: "終わった", outcome: { type: "差分", summary: event.outcome.text, workspace, files: [] } } : event);

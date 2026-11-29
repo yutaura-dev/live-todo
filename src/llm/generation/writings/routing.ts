@@ -11,14 +11,19 @@ const TRUST = "入力のうち appLines は live-todo が書いた信頼でき�
  */
 export const extractWorkWriting = defineWriting({
   purpose: "routing.extract-work",
-  version: 1,
+  version: 3,
   objectName: "works",
-  input: Schema.Struct({ fact: FactMaterial, linkedTasks: Schema.Array(TaskMaterial) }),
+  input: Schema.Struct({
+    fact: FactMaterial,
+    linkedTasks: Schema.Array(TaskMaterial),
+    /** 今日（YYYY-MM-DD）。「明日まで」「来週水曜」のような書き方の期日を日付にするため */
+    today: Schema.String,
+  }),
   output: Schema.Struct({ works: Schema.Array(Work) }),
   instructions: () =>
     [
       "この事実（fact）が、ユーザー本人に求めている作業を、1 つずつ切り出してください。",
-      "- 別々に終わる用件は別の作業にする。同じ用件の手順は 1 つにまとめる",
+      "- 1 つの作業は「済めば、その用件が片づく」まとまりにする。同じ用件のために続けてやる手順（下ごしらえ・本体・知らせる・提出する など）は分けずに 1 つにまとめ、別々に済む用件だけを別の作業にする",
       "- すでに紐づいた Task（linkedTasks）の計画にあるものも切り出す（足すかどうかは別に判定する）",
       "- 求められていなければ空にする",
       `- ${TRUST}`,
@@ -28,7 +33,7 @@ export const extractWorkWriting = defineWriting({
 /** 新しい Task の題・今の状況・期日（自動で作る Task と、新しい Task の提案の両方）。他の人を止めているかは Decisions が判定する */
 export const taskDraftWriting = defineWriting({
   purpose: "task.draft",
-  version: 1,
+  version: 2,
   objectName: "task_draft",
   input: Schema.Struct({ work: Work, facts: Schema.Array(FactMaterial) }),
   output: Schema.Struct({ title: Schema.String, brief: Schema.String, due: Schema.NullOr(DueDate) }),
@@ -36,7 +41,7 @@ export const taskDraftWriting = defineWriting({
     [
       "この作業（work）を、ユーザー本人の Task として書いてください。",
       "- title: 何をするか。Source の言葉ではなく、自分がやることの言い方で短く",
-      "- brief: 今の状況と次の一手を 1〜2 文で",
+      "- brief: 今の状況と次の一手を 1〜2 文で。事実（facts）に、この作業に効く事情（期日の変更・材料どうしの食い違い・遅れたときの影響・やるかどうかの条件）が書かれていれば、それも入れる",
       "- due: 事実に期日が書かれているときだけ。元の書き方を text に残す",
       `- ${TRUST}`,
     ].join("\n"),
@@ -45,7 +50,7 @@ export const taskDraftWriting = defineWriting({
 /** 提案の「今の状況と、なぜ提案するか」（Decisions は理由を返さないので、Generation が書く） */
 export const proposalReasonWriting = defineWriting({
   purpose: "proposal.reason",
-  version: 1,
+  version: 2,
   objectName: "proposal_reason",
   input: Schema.Struct({
     kind: Schema.Literals(["新しい Task", "計画に足す"]),
@@ -60,7 +65,7 @@ export const proposalReasonWriting = defineWriting({
       input.kind === "新しい Task"
         ? "この作業（work）を新しい Task にしないか、ユーザーに提案します。"
         : "この作業（work）を Task（target）の計画に足さないか、ユーザーに提案します。",
-      "今の状況と、なぜ提案するか（自動では決めなかった理由がわかるように）を 1〜2 文で書いてください。",
+      "今の状況と、なぜ提案するか（自動では決めなかった理由がわかるように）を 1〜2 文で書いてください。理由は事実（facts）に書かれていることから具体的に書き、事実にない理由は作らないでください。",
       TRUST,
     ].join("\n"),
 });

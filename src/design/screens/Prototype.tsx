@@ -4,6 +4,7 @@ import type { View } from "../AppShell.js";
 import { Approvals } from "./Approvals.js";
 import { Board } from "./Board.js";
 import { Horizon } from "./Horizon.js";
+import { Recurring } from "./Recurring.js";
 import { Settings } from "./Settings.js";
 import { Proposals } from "./Proposals.js";
 
@@ -18,6 +19,7 @@ export function Prototype({ start = "見通し" }: { start?: View }) {
   if (view === "提案") return <Proposals onNavigate={navigate} />;
   if (view === "承認") return <Approvals key={writeSelect ? `${writeSelect.kind}-${writeSelect.id}` : "list"} onNavigate={navigate} {...(writeSelect ? { select: writeSelect } : {})} />;
   if (view === "カンバン") return <Board onNavigate={navigate} />;
+  if (view === "定期") return <Recurring onNavigate={navigate} />;
   if (view === "設定") return <Settings onNavigate={navigate} />;
   return (
     <Horizon
