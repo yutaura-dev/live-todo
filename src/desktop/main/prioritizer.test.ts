@@ -96,7 +96,30 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect(specOf(Spec.judge, "判定に渡した材料が今のものと同じときだけ（判定の間に材料が変わったら、答えを捨てて判定し直す）") + "（答えを待つ間にユーザーが決めたら、答えが返ってもユーザーが決めたまま）", () => {
+  it.effect(specOf(Spec.judge, "判定に渡した材料が今のものと同じときだけ（判定の間に材料が変わったら、答えを捨てて判定し直す）") + "（答えを待つ間に期日が付いたら、古い材料での答えを捨て、今の材料で決めたラベルのままにする）", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer } = withAi({
+      [priorityLevelQuestion.purpose]: () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(reached, undefined);
+          yield* Deferred.await(gate);
+          return { now: probability(0.05), today: probability(0.05), within3: probability(0.05), within10: probability(0.9), within30: probability(0.95) };
+        }),
+    });
+    return Effect.gen(function* () {
+      const prioritizer = yield* Prioritizer;
+      const task = yield* newTask(null);
+      const refreshing = yield* Effect.forkChild(prioritizer.refresh(task));
+      yield* Deferred.await(reached);
+      yield* prioritizer.refresh(yield* saved(yield* setDue(task, user, { text: "11/30", earliest: "2026-11-30T03:00:00.000Z", latest: "2026-11-30T03:00:00.000Z", precision: "日" })));
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(refreshing);
+      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "3 日以内", reason: "期日まで 2 日" });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(Spec.setByUser) + "（Decisions の答えを待つ間にユーザーが決めたら、答えが返ってもユーザーが決めたまま）", () => {
     const reached = Deferred.makeUnsafe<void>();
     const gate = Deferred.makeUnsafe<void>();
     const { layer } = withAi({
@@ -116,6 +139,39 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
       yield* Deferred.succeed(gate, undefined);
       yield* Fiber.join(refreshing);
       assert.deepStrictEqual(yield* prioritizationOf, { status: "ユーザーが決めた", taskId: "t1", priority: { level: "今すぐ", reason: "あなたが決めた" }, basisFingerprint: (yield* prioritizationOf).basisFingerprint, drivenByItemId: null });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(Spec.judge) + "（一部の期限だけ答えが返らなければ、ラベル未定にする。fail closed）", () => {
+    const { layer } = withAi({
+      [priorityLevelQuestion.purpose]: () => ({ now: probability(0.05), today: unanswered("Refused"), within3: probability(0.9), within10: probability(0.9), within30: probability(0.95) }),
+    });
+    return Effect.gen(function* () {
+      yield* (yield* Prioritizer).refresh(yield* newTask(null));
+      assert.deepStrictEqual(yield* Effect.map(prioritizationOf, (p) => ({ status: p.status, priority: p.priority })), { status: "ラベル未定", priority: null });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(Spec.judge) + "（他の人を止めている Task で、今すぐかの問いが AI に届かなければ、ラベル未定にせず今日中にする）", () => {
+    const { layer } = withAi({
+      [blockingNowQuestion.purpose]: () => Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: blockingNowQuestion.purpose, reason: "Network" })),
+    });
+    return Effect.gen(function* () {
+      const task = yield* newTask(null);
+      yield* (yield* Prioritizer).refresh(yield* saved({ ...task, blocksOthers: true }));
+      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "今日中", reason: "他の人を止めている" });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("ラベル未定の Task は、材料も日も変わらなければ、決め直すたびに Decisions を呼び直さない", () => {
+    const { fake, layer } = withAi({ [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }) });
+    return Effect.gen(function* () {
+      const prioritizer = yield* Prioritizer;
+      const task = yield* prioritizer.refresh(yield* newTask(null));
+      yield* prioritizer.refresh(task);
+      yield* prioritizer.refresh(task);
+      assert.strictEqual((yield* prioritizationOf).status, "ラベル未定");
+      assert.strictEqual(fake.calls.length, 1);
     }).pipe(Effect.provide(layer));
   });
 

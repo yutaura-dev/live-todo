@@ -131,6 +131,8 @@ export class Prioritizer extends Context.Service<
           let p = current ?? (yield* orDie(start({ taskId: task.id, basis }, sync)));
           if (p.status === "決めるのをやめた") p = yield* orDie(resume(p, sync, basis));
           else if (p.status !== "ユーザーが決めた" && p.basisFingerprint !== basis) p = yield* orDie(basisChanged(p, sync, basis));
+          // ラベル未定・期日の確認待ちは、材料も日も変わらなければ決め直さない（同じ材料で Decisions を呼び直すと、答えは変わらないのに費用だけかかる）
+          if (p.status !== "未判定" && current !== null && current.basisFingerprint === basis) return task;
           const decided = yield* orDie(decide(p, current, task, today));
           return decided === discarded ? task : yield* recorded(task, current, decided);
         });
