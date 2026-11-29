@@ -129,6 +129,15 @@ export function PlanView(props: {
                       </Button>
                     </div>
                   )}
+                  {row.condition && (
+                    <p className="ui-sub">
+                      {row.condition.observed === "まだ"
+                        ? `「${row.condition.label}」のを見張っています`
+                        : row.condition.observed === "成り立った"
+                          ? `「${row.condition.label}」は成り立ちました。番が来たら済みます`
+                          : `「${row.condition.label}」は、もう成り立ちそうにありません。確かめてください`}
+                    </p>
+                  )}
                   {props.open && row.kind === "item" && row.turn === "番が来ている" && row.how === "write" && props.onRequestWrite && (
                     <Button size="sm" tone="primary" className="ui-self-start" onClick={() => props.onRequestWrite?.(row.id)}>
                       書き込みを頼む

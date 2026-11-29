@@ -57,10 +57,10 @@ export function planRowsOf(plan: PlanGroup): PlanRow[] {
   const walk = (group: PlanGroup, depth: number) => {
     for (const node of group.nodes) {
       if (node.type === "group") {
-        rows.push({ kind: "group", id: `group-${rows.length}`, title: node.group.arrangement === "parallel" ? "同時に進める" : "順に進める", depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false, decision: null });
+        rows.push({ kind: "group", id: `group-${rows.length}`, title: node.group.arrangement === "parallel" ? "同時に進める" : "順に進める", depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false, decision: null, condition: null });
         walk(node.group, depth + 1);
       } else if (node.type === "branch") {
-        rows.push({ kind: "branch", id: `branch-${node.decisionId}`, title: `「${node.option}」を選んだ${node.plan === null ? "（AI が先の計画を考えています）" : ""}`, depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false, decision: null });
+        rows.push({ kind: "branch", id: `branch-${node.decisionId}`, title: `「${node.option}」を選んだ${node.plan === null ? "（AI が先の計画を考えています）" : ""}`, depth, turn: null, completes: false, how: null, options: [], chosen: null, added: false, decision: null, condition: null });
         if (node.plan !== null && node.state === "進めている") walk(node.plan, depth + 1);
       } else if (node.type === "item") {
         const { item } = node;
@@ -85,6 +85,7 @@ export function planRowsOf(plan: PlanGroup): PlanRow[] {
                   options: how.options.map((option) => ({ label: option.label, gains: option.gains ?? [], costs: option.costs ?? [], unclear: option.unclear ?? [], then: thenOf(option) })),
                 }
               : null,
+          condition: how.type === "condition" ? { label: how.label, observed: item.observed ?? "まだ" } : null,
         });
       }
     }

@@ -15,7 +15,7 @@ import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
-import { Planner } from "./planner.js";
+import { catalogOf, Planner } from "./planner.js";
 
 const draft = {
   plan: {
@@ -267,4 +267,15 @@ describe("選ぶ分かれ道の、得るもの・失うものとおすすめ（a
         ),
       ),
     ));
+});
+
+describe("計画に書かせてよい操作と待つ条件", () => {
+  it("GitHub の事実を追う Task には、PR の merge と、merge を待つ条件を渡す", () => {
+    const catalog = catalogOf(["github://me@github.com/acme/app/pull/42"]);
+    assert.deepStrictEqual([catalog.operations.map((o) => o.name), catalog.conditions.map((c) => c.name)], [["github.merge"], ["github.merged"]]);
+  });
+
+  it("つないでいる Source の事実がなければ、どちらも渡さない（人がやる Action Item にさせる）", () => {
+    assert.deepStrictEqual(catalogOf([]), { operations: [], conditions: [] });
+  });
 });

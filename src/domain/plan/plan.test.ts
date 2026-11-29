@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect } from "effect";
 import * as Spec from "../../../specs/action-item.spec.ts";
-import { type Definition, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, completeByWrite, completeItem, completionOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
+import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, completeByWrite, completeItem, completionOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
 
 const user = { kind: "user" } as const;
 const ai = { kind: "agent" } as const;
@@ -386,5 +386,114 @@ describe(specOf(Spec.succeed), () => {
         yield* reasonOf(succeedByAgent(plan, id, app, { ...done, subject: "変わった" })),
         "頼んだときから元の項目（PR の commit など）が変わっていないときだけ（変わっていたら果たさず、もう一度頼むよう見せる）",
       );
+    }));
+});
+
+const sync = { kind: "sync" } as const;
+const waitFor = (title = "merge を待つ"): Definition => ({ title, effort: "easy", due: null, completes: true, how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.merged", label: "PR #42 が merge される" } });
+const waitPlan = (first: "待つのが先" | "人が先" = "待つのが先") =>
+  fromDrafts({ type: "serial", items: first === "待つのが先" ? [waitFor(), human("告知する")] : [human("先にやる"), waitFor()] }, nextId).plan;
+const waitId = (plan: PlanGroup) => ids(plan).find((id) => conditionOf(plan, id) !== null)!;
+
+describe(specOf(Spec.observeCondition), () => {
+  it.effect("待つ条件の結果を持つ（番待ちでも、成り立ったことは持っておく）", () =>
+    Effect.gen(function* () {
+      const plan = waitPlan("人が先");
+      const observed = yield* observeCondition(plan, waitId(plan), sync, "成り立った");
+      assert.deepStrictEqual({ observed: conditionOf(observed, waitId(plan))?.observed, turn: turnOf(observed, waitId(plan)) }, { observed: "成り立った", turn: "番待ち" });
+    }));
+
+  it.effect(specOf(Spec.observeCondition, "同期だけ"), () =>
+    Effect.gen(function* () {
+      const plan = waitPlan();
+      assert.strictEqual(yield* reasonOf(observeCondition(plan, waitId(plan), user, "成り立った")), "同期だけ");
+    }));
+
+  it.effect(specOf(Spec.observeCondition, "まだのときだけ"), () =>
+    Effect.gen(function* () {
+      const plan = waitPlan();
+      const observed = yield* observeCondition(plan, waitId(plan), sync, "成り立った");
+      const done = yield* finishByCondition(observed, waitId(plan), sync, "今も成り立つ");
+      assert.strictEqual(yield* reasonOf(observeCondition(done, waitId(plan), sync, "達成できない")), "まだのときだけ");
+    }));
+
+  it.effect(specOf(Spec.observeCondition, "待つ条件で、まだ結果が出ていないときだけ"), () =>
+    Effect.gen(function* () {
+      const plan = waitPlan();
+      const observed = yield* observeCondition(plan, waitId(plan), sync, "達成できない");
+      assert.strictEqual(yield* reasonOf(observeCondition(observed, waitId(plan), sync, "成り立った")), "待つ条件で、まだ結果が出ていないときだけ");
+      assert.strictEqual(yield* reasonOf(observeCondition(plan, ids(plan)[1]!, sync, "成り立った")), "待つ条件で、まだ結果が出ていないときだけ");
+    }));
+});
+
+describe(specOf(Spec.finishByCondition), () => {
+  it.effect("番が来ていて成り立っていれば果たす", () =>
+    Effect.gen(function* () {
+      const plan = waitPlan();
+      const done = yield* finishByCondition(yield* observeCondition(plan, waitId(plan), sync, "成り立った"), waitId(plan), sync, "今も成り立つ");
+      assert.strictEqual(turnOf(done, waitId(plan)), "済んだ");
+    }));
+
+  it.effect(specOf(Spec.finishByCondition, "同期だけ"), () =>
+    Effect.gen(function* () {
+      const p = waitPlan();
+      const observed = yield* observeCondition(p, waitId(p), sync, "成り立った");
+      assert.strictEqual(yield* reasonOf(finishByCondition(observed, waitId(p), { kind: "app" }, "今も成り立つ")), "同期だけ");
+    }));
+
+  it.effect(specOf(Spec.finishByCondition, "まだのときだけ"), () =>
+    Effect.gen(function* () {
+      const p = waitPlan();
+      const done = yield* finishByCondition(yield* observeCondition(p, waitId(p), sync, "成り立った"), waitId(p), sync, "今も成り立つ");
+      assert.strictEqual(yield* reasonOf(finishByCondition(done, waitId(p), sync, "今も成り立つ")), "まだのときだけ");
+    }));
+
+  it.effect(specOf(Spec.finishByCondition, "番が来ているときだけ"), () =>
+    Effect.gen(function* () {
+      const p = waitPlan("人が先");
+      const observed = yield* observeCondition(p, waitId(p), sync, "成り立った");
+      assert.strictEqual(yield* reasonOf(finishByCondition(observed, waitId(p), sync, "今も成り立つ")), "番が来ているときだけ");
+    }));
+
+  it.effect(specOf(Spec.finishByCondition, "待つ条件が成り立ったときだけ"), () =>
+    Effect.gen(function* () {
+      const p = waitPlan();
+      assert.strictEqual(yield* reasonOf(finishByCondition(p, waitId(p), sync, "今も成り立つ")), "待つ条件が成り立ったときだけ");
+    }));
+
+  it.effect(specOf(Spec.finishByCondition, "今も成り立っているときだけ（番待ちの間に崩れたら、待ち直す）"), () =>
+    Effect.gen(function* () {
+      const p = waitPlan();
+      const observed = yield* observeCondition(p, waitId(p), sync, "成り立った");
+      assert.strictEqual(yield* reasonOf(finishByCondition(observed, waitId(p), sync, "崩れた")), "今も成り立っているときだけ（番待ちの間に崩れたら、待ち直す）");
+    }));
+});
+
+describe(specOf(Spec.resetCondition), () => {
+  it.effect("達成できないを取り消して、また待つ", () =>
+    Effect.gen(function* () {
+      const p = waitPlan();
+      const reset = yield* resetCondition(yield* observeCondition(p, waitId(p), sync, "達成できない"), waitId(p), sync);
+      assert.strictEqual(conditionOf(reset, waitId(p))?.observed, "まだ");
+    }));
+
+  it.effect(specOf(Spec.resetCondition, "同期だけ"), () =>
+    Effect.gen(function* () {
+      const p = waitPlan();
+      const observed = yield* observeCondition(p, waitId(p), sync, "達成できない");
+      assert.strictEqual(yield* reasonOf(resetCondition(observed, waitId(p), user)), "同期だけ");
+    }));
+
+  it.effect(specOf(Spec.resetCondition, "まだのときだけ"), () =>
+    Effect.gen(function* () {
+      const p = waitPlan();
+      const skipped = yield* skipItem(yield* observeCondition(p, waitId(p), sync, "達成できない"), waitId(p), user);
+      assert.strictEqual(yield* reasonOf(resetCondition(skipped, waitId(p), sync)), "まだのときだけ");
+    }));
+
+  it.effect(specOf(Spec.resetCondition, "達成できないになったときだけ"), () =>
+    Effect.gen(function* () {
+      const p = waitPlan();
+      assert.strictEqual(yield* reasonOf(resetCondition(p, waitId(p), sync)), "達成できないになったときだけ");
     }));
 });

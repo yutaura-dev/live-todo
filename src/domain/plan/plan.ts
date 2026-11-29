@@ -52,7 +52,10 @@ export type ActionItem = {
   readonly chosen?: number | null | undefined;
   /** Claude Code に頼んだ作業（Agent Run）の ID。作業の段階と成果は Agent Run が持つ */
   readonly agentRunId?: string | null | undefined;
+  /** 待つ条件を確かめた結果（待つ条件の Action Item だけ。まだ確かめていなければ省く） */
+  readonly observed?: ConditionResult | undefined;
 };
+export type ConditionResult = "まだ" | "成り立った" | "達成できない";
 export type PlanNode =
   | { readonly type: "item"; readonly item: ActionItem }
   | { readonly type: "group"; readonly group: PlanGroup }
@@ -99,6 +102,7 @@ const ActionItemSchema = Schema.Struct({
   addedFrom: Schema.NullOr(Schema.String),
   chosen: Schema.optional(Schema.NullOr(Schema.Number)),
   agentRunId: Schema.optional(Schema.NullOr(Schema.String)),
+  observed: Schema.optional(Schema.Literals(["まだ", "成り立った", "達成できない"])),
 });
 const PlanNodeSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal("item"), item: ActionItemSchema }),
@@ -243,6 +247,42 @@ export const completeByWrite = Effect.fn("Plan.completeByWrite")(function* (plan
   yield* ensure(turnOf(plan, id) === "番が来ている", "番が来ているときだけ");
   yield* ensure(item?.definition.how.type === "write", "書き込みで果たされる Action Item だけ");
   return setStatus(plan, id, "済んだ");
+});
+
+/** 待つ条件の Action Item の、確かめた結果（待つ条件でなければ null） */
+export const conditionOf = (plan: PlanGroup, id: string): { readonly observed: ConditionResult } | null => {
+  const item = findItem(plan, id);
+  return item?.definition.how.type === "condition" ? { observed: item.observed ?? "まだ" } : null;
+};
+const withObserved = (plan: PlanGroup, id: string, observed: ConditionResult) => mapItems(plan, (item) => (item.id === id ? { ...item, observed } : item));
+
+/** 待つ条件を確かめた結果が出る（Watcher が見つける）。番が来ていなくても、成り立ったことは持っておく */
+export const observeCondition = Effect.fn("Plan.observeCondition")(function* (plan: PlanGroup, id: string, actor: PlanActor, verdict: "成り立った" | "達成できない") {
+  const ensure = guard("action-item", "observeCondition");
+  yield* ensure(actor.kind === "sync", "同期だけ");
+  yield* ensure(findItem(plan, id)?.status === "まだ", "まだのときだけ");
+  yield* ensure(conditionOf(plan, id)?.observed === "まだ", "待つ条件で、まだ結果が出ていないときだけ");
+  return withObserved(plan, id, verdict);
+});
+
+/** 待つ条件で果たされる。番が来ていて、確かめ直しても成り立っていれば */
+export const finishByCondition = Effect.fn("Plan.finishByCondition")(function* (plan: PlanGroup, id: string, actor: PlanActor, still: "今も成り立つ" | "崩れた") {
+  const ensure = guard("action-item", "finishByCondition");
+  yield* ensure(actor.kind === "sync", "同期だけ");
+  yield* ensure(findItem(plan, id)?.status === "まだ", "まだのときだけ");
+  yield* ensure(turnOf(plan, id) === "番が来ている", "番が来ているときだけ");
+  yield* ensure(conditionOf(plan, id)?.observed === "成り立った", "待つ条件が成り立ったときだけ");
+  yield* ensure(still === "今も成り立つ", "今も成り立っているときだけ（番待ちの間に崩れたら、待ち直す）");
+  return setStatus(plan, id, "済んだ");
+});
+
+/** 待つ対象がまた現れたので、達成できないを取り消して、また待つ */
+export const resetCondition = Effect.fn("Plan.resetCondition")(function* (plan: PlanGroup, id: string, actor: PlanActor) {
+  const ensure = guard("action-item", "resetCondition");
+  yield* ensure(actor.kind === "sync", "同期だけ");
+  yield* ensure(findItem(plan, id)?.status === "まだ", "まだのときだけ");
+  yield* ensure(conditionOf(plan, id)?.observed === "達成できない", "達成できないになったときだけ");
+  return withObserved(plan, id, "まだ");
 });
 
 export const agentRunOf = (plan: PlanGroup, id: string) => findItem(plan, id)?.agentRunId ?? null;

@@ -8,6 +8,7 @@ import { WriteService } from "./writes/write-service.js";
 import { AiSettingsService } from "./ai/ai-settings-service.js";
 import { TaskService } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
+import { WatchService } from "./watch/watch-service.js";
 
 const decodeCommand = Schema.decodeUnknownEffect(Command);
 const decodeQuery = Schema.decodeUnknownEffect(Query);
@@ -81,12 +82,14 @@ export const syncOnce = Effect.gen(function* () {
   const tasks = yield* TaskService;
   const writes = yield* WriteService;
   const outcomes = yield* runner.runOnce();
+  // 待つ条件が成り立った Action Item を済ませる（済んで番が来た書き込み・Claude Code も、続けて動かす）
+  const watched = yield* (yield* WatchService).runOnce();
   // 取り込みで番が来た「自動でやる」書き込みを、範囲に入るものだけ書き込む
   const written = yield* writes.autoRun().pipe(Effect.orElseSucceed(() => []));
   const agents = yield* AgentService;
   const asked = yield* agents.autoStart().pipe(Effect.orElseSucceed(() => []));
   yield* agents.pump().pipe(Effect.ignore);
-  for (const id of new Set([...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...written, ...asked])) yield* tasks.notify(id);
+  for (const id of new Set([...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written, ...asked])) yield* tasks.notify(id);
   return outcomes;
 });
 

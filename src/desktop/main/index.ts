@@ -11,6 +11,7 @@ import { liveConnector } from "./ai/connector-live.js";
 import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, recurringOnce, syncOnce } from "./ipc.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { WriteProvider } from "./writes/write-provider.js";
+import { ConditionChecker } from "./watch/condition-checker.js";
 import { WriteService } from "./writes/write-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { ClaudeCodeRunner } from "./agent/claude-code-runner.js";
@@ -42,6 +43,7 @@ const runtime = ManagedRuntime.make(
     connector: liveConnector({ env: process.env, commandSucceeds }),
     gateway: SourceGateway.live(process.env),
     writer: (stores) => WriteProvider.live(process.env).pipe(Layer.provide(stores)),
+    checker: (stores) => ConditionChecker.live(process.env).pipe(Layer.provide(stores)),
     agent: ClaudeCodeRunner.live({
       env: process.env,
       // Claude Code の会話は作業場所に結び付くので、Task ごとに決まった場所で動かす

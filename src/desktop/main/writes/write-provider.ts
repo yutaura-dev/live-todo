@@ -1,10 +1,7 @@
-import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import { GitHubClient } from "../../../sources/github/github-adapter.js";
-import { GitHubClientLive } from "../../../sources/github/github-client-live.js";
 import { DocumentStore } from "../../../store/document-store.js";
-import { accounts } from "../sources/account-service.js";
-import { GitHubScope } from "../sources/gateway.js";
+import { githubClient, locatePullRequest } from "../sources/pull-request.js";
 
 /** 書き込む前に確かめた、今の姿（版・書き込める状態・見せる説明） */
 export type Inspection = { ready: "書き込める" | "書き込めない"; version: string | null; summary: string; reason: string | null };
@@ -26,21 +23,8 @@ export class WriteProvider extends Context.Service<
       WriteProvider,
       Effect.gen(function* () {
         const docs = yield* DocumentStore;
-        /** uri（github://login@github.com/owner/repo/pull/N）から、アカウントのトークンと PR を引く */
-        const locate = (uri: string) =>
-          Effect.gen(function* () {
-            const match = /^(github:\/\/[^/]+)\/([^/]+)\/([^/]+)\/pull\/(\d+)$/.exec(uri);
-            if (match === null) return null;
-            const [, origin, owner, repo, number] = match as unknown as [string, string, string, string, string];
-            const account = (yield* accounts.all().pipe(Effect.orElseSucceed(() => []))).find((a) => a.origin === origin && a.status === "つないでいる");
-            if (account === undefined) return null;
-            const scope = yield* Schema.decodeUnknownEffect(GitHubScope)(account.scope).pipe(Effect.option);
-            const token = Option.isSome(scope) ? env[scope.value.secret] : undefined;
-            if (token === undefined) return null;
-            return { repository: `${owner}/${repo}`, number: Number(number), apiUrl: `https://api.github.com/repos/${owner}/${repo}/pulls/${number}`, token };
-          }).pipe(Effect.provideService(DocumentStore, docs));
-
-        const client = (token: string) => GitHubClientLive({ token: Redacted.make(token) }).pipe(Layer.provide(FetchHttpClient.layer));
+        const locate = locatePullRequest(env, docs);
+        const client = githubClient;
         const Pull = Schema.Struct({ state: Schema.String, merged: Schema.optional(Schema.Boolean), head: Schema.Struct({ sha: Schema.String }), title: Schema.String });
 
         const inspect = (subjectUri: string, operation: string, params: unknown): Effect.Effect<Inspection> =>

@@ -37,6 +37,7 @@ import { AiServices } from "../ai/ai-services.js";
 import { factMaterialOf, taskMaterialOf } from "../materials.js";
 import { Prioritizer } from "../prioritizer.js";
 import { effectsFact, TaskIds } from "../task-service.js";
+import { CONDITIONS } from "../watch/condition-checker.js";
 import { WRITE_OPERATIONS } from "../writes/write-provider.js";
 
 export type PlanAction =
@@ -207,6 +208,10 @@ function compareTree(tree: DraftTree, ai: Ai): Effect.Effect<DraftTree | null, A
   });
 }
 
+/** 計画に書かせてよい書き込みの操作と待つ条件（つないでいる Source のものだけ。ないものは人がやる Action Item にさせる） */
+export const catalogOf = (factUris: ReadonlyArray<string>) =>
+  factUris.some((uri) => uri.startsWith("github://")) ? { operations: [...WRITE_OPERATIONS], conditions: [...CONDITIONS] } : { operations: [], conditions: [] };
+
 const summaryOfHow = (how: HowDraft) =>
   how.type === "human" ? "人がやる" : how.type === "claude" ? `Claude Code が${how.tools === "直す" ? "直す" : "調べる"}` : how.type === "write" ? "外へ書き込む" : how.type === "condition" ? "待つ" : "分かれ道";
 
@@ -217,7 +222,7 @@ export class Planner extends Context.Service<
     revise(task: Task): Effect.Effect<Reply<null>, StoreCorrupted>;
     act(taskId: string, action: PlanAction): Effect.Effect<Reply<null>, StoreCorrupted>;
     /** ほかの口（書き込み・Claude Code）が計画を進めたのを反映し、完了条件を満たしたら終える */
-    progressed(task: Task, plan: PlanGroup, actor: { readonly kind: "user" } | { readonly kind: "app" } | { readonly kind: "agent" }, target: string): Effect.Effect<Reply<null>, StoreCorrupted>;
+    progressed(task: Task, plan: PlanGroup, actor: { readonly kind: "user" } | { readonly kind: "app" } | { readonly kind: "agent" } | { readonly kind: "sync" }, target: string): Effect.Effect<Reply<null>, StoreCorrupted>;
   }
 >()("live-todo/desktop/Planner") {
   static readonly layer = Layer.effect(
@@ -240,7 +245,7 @@ export class Planner extends Context.Service<
             task: taskMaterialOf(task, facts),
             facts: facts.map(factMaterialOf),
             // 書き込めるのは、つないでいる Source の操作だけ（ないものは、人がやる Action Item にさせる）
-            catalog: { operations: facts.some((fact) => fact.uri.startsWith("github://")) ? [...WRITE_OPERATIONS] : [], conditions: [] },
+            catalog: catalogOf(facts.map((fact) => fact.uri)),
             direction,
           });
           if (written.answer._tag === "Unanswered") return null;
@@ -319,7 +324,7 @@ export class Planner extends Context.Service<
           return { ok: true, value: null } as const;
         });
 
-      const progressed = (task: Task, plan: PlanGroup, actor: { readonly kind: "user" } | { readonly kind: "app" } | { readonly kind: "agent" }, target: string) =>
+      const progressed = (task: Task, plan: PlanGroup, actor: { readonly kind: "user" } | { readonly kind: "app" } | { readonly kind: "agent" } | { readonly kind: "sync" }, target: string) =>
         Effect.gen(function* () {
           const next = yield* noteProgress(task, actor, plan, target).pipe(Effect.option);
           if (Option.isNone(next)) return { ok: false, reason: "やること のときだけ" } as const;

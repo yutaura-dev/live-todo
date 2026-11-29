@@ -50,7 +50,7 @@ const settingsWith = (status: AiSettingsView["status"], problem: AiSettingsView[
 });
 
 const planRows: NonNullable<TaskView["plan"]> = [
-  { kind: "item", id: "a1", title: "PR を読む", depth: 0, turn: "番が来ている", completes: false, how: "human", options: [], chosen: null, added: false, decision: null },
+  { kind: "item", id: "a1", title: "PR を読む", depth: 0, turn: "番が来ている", completes: false, how: "human", options: [], chosen: null, added: false, decision: null, condition: null },
   {
     kind: "decision",
     id: "a2",
@@ -62,6 +62,7 @@ const planRows: NonNullable<TaskView["plan"]> = [
     options: ["merge する", "調べる"],
     chosen: null,
     added: true,
+    condition: null,
     decision: {
       kind: "選ぶ",
       howToCheck: null,
@@ -72,8 +73,8 @@ const planRows: NonNullable<TaskView["plan"]> = [
       ],
     },
   },
-  { kind: "item", id: "a3", title: "PR を merge する", depth: 0, turn: "番が来ている", completes: true, how: "write", options: [], chosen: null, added: false, decision: null },
-  { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", options: [], chosen: null, added: false, decision: null },
+  { kind: "item", id: "a3", title: "PR を merge する", depth: 0, turn: "番が来ている", completes: true, how: "write", options: [], chosen: null, added: false, decision: null, condition: null },
+  { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", options: [], chosen: null, added: false, decision: null, condition: null },
 ];
 
 const emptyInbox: InboxView = { proposals: [], undecided: [], accounts: [], writes: [], autonomy: [] };
@@ -364,6 +365,17 @@ describe("計画", () => {
     const plan = await openFirst(fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: checkRows } } : undefined)).api);
     assert.isNotNull(within(plan).getByText("PR の CI の結果を見る"));
     assert.isNull(within(plan).queryByText("AI のおすすめ"));
+  });
+
+  it("待つ条件の Action Item は、何を待っているかと、確かめた結果を見せる（押して済ませるボタンは出さない）", async () => {
+    const waitRows: NonNullable<TaskView["plan"]> = [
+      { kind: "item", id: "w1", title: "merge を待つ", depth: 0, turn: "番が来ている", completes: true, how: "condition", options: [], chosen: null, added: false, decision: null, condition: { label: "PR #42 が merge される", observed: "まだ" } },
+      { kind: "item", id: "w2", title: "deploy を待つ", depth: 0, turn: "番待ち", completes: false, how: "condition", options: [], chosen: null, added: false, decision: null, condition: { label: "PR #7 が merge される", observed: "達成できない" } },
+    ];
+    const plan = await openFirst(fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: waitRows } } : undefined)).api);
+    assert.isNotNull(within(plan).getByText("「PR #42 が merge される」のを見張っています"));
+    assert.isNotNull(within(plan).getByText("「PR #7 が merge される」は、もう成り立ちそうにありません。確かめてください"));
+    assert.isNull(within(plan).queryByRole("button", { name: "済んだ" }));
   });
 
   it("事実から足した Action Item には印を付ける", async () => {

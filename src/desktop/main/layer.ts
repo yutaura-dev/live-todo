@@ -23,6 +23,8 @@ import { TaskService, type TaskIds } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { RecurringService } from "./recurring/recurring-service.js";
 import type { AgentRunner } from "../../llm/agent/agent.js";
+import { ConditionChecker } from "./watch/condition-checker.js";
+import { WatchService } from "./watch/watch-service.js";
 
 /** main プロセスの層の組み立て（起動とテストで同じ形にする）。AI につなぐ口（connector）は、起動とテストで差し替える */
 export const desktopLayer = (options: {
@@ -33,6 +35,8 @@ export const desktopLayer = (options: {
   gateway: Layer.Layer<SourceGateway>;
   writer: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<WriteProvider>;
   agent: Layer.Layer<AgentRunner>;
+  /** 待つ条件を確かめる口。渡さなければ、どの条件も「分からない」にする（トークンを持たないので、外に問い合わせない） */
+  checker?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<ConditionChecker>;
 }) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, AiSettingsStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provide(options.database));
   const ai = AiServices.live;
@@ -53,5 +57,6 @@ export const desktopLayer = (options: {
     WriteService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.writer(stores)))),
     AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent))),
     RecurringService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.calendar))),
+    WatchService.layer.pipe(Layer.provide(Layer.mergeAll(base, (options.checker ?? ((s) => ConditionChecker.live({}).pipe(Layer.provide(s))))(stores)))),
   );
 };
