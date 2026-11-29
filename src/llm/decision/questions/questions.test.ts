@@ -4,12 +4,12 @@ import { answered, unanswered } from "../../shared/answer.js";
 import type { FactMaterial, TaskMaterial } from "../../shared/materials.js";
 import { Decisions } from "../decisions.js";
 import { classified, decisionsTest, probability } from "../test-double.js";
-import { interpretOptionAspects, interpretRecommendation, optionAspectsQuestion, recommendationQuestion } from "./decision-point.js";
+import { interpretOptionAspects, interpretRecommendation, optionAspectsQuestion, optionAspectAnswer, recommendationQuestion } from "./decision-point.js";
 import { allQuestions } from "./index.js";
 import { interpretEffort } from "./plan.js";
 import { interpretBlockingNow, interpretPriorityLevel } from "./priority.js";
 import { factBelongsToTaskQuestion, routingBand } from "./routing.js";
-import { interpretArrivalImpact } from "./task.js";
+import { detachNeedsReplanQuestion, interpretArrivalImpact, interpretDetach } from "./task.js";
 
 const task: TaskMaterial = {
   id: "t1",
@@ -53,43 +53,73 @@ describe("判定 1〜3 の確率を、振り分けの判断表が読む区分に
   });
 });
 
-describe("届いた事実が Task に効くか（関係ない・列・終わり方・文章・計画）", () => {
-  it("いちばん確率の高い区分が閾値以上なら、その区分", () => {
-    assert.strictEqual(
-      interpretArrivalImpact(answered({ label: "文章・計画が変わる", probabilities: { 関係ない: 0.1, "列・終わり方が変わる": 0.1, "文章・計画が変わる": 0.8 } })),
-      "文章・計画が変わる",
-    );
+describe("届いた事実が Task に効くか（状態が変わるか・書き直しが要るかの 2 つの答えから決める）", () => {
+  const p = (x: number) => answered({ probability: x });
+
+  it("状態が変わる確率が高ければ、列・終わり方が変わる", () => {
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.9), needsRewrite: p(0.9) }), "列・終わり方が変わる");
   });
 
-  it("閾値に届かなければ迷った（何も変えずに済ませない）", () => {
-    assert.strictEqual(
-      interpretArrivalImpact(answered({ label: "関係ない", probabilities: { 関係ない: 0.45, "列・終わり方が変わる": 0.1, "文章・計画が変わる": 0.45 } })),
-      "迷った",
-    );
+  it("状態は変わらず、書き直しが要る確率が高ければ、文章・計画が変わる", () => {
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.1), needsRewrite: p(0.9) }), "文章・計画が変わる");
+  });
+
+  it("状態も変わらず、書き直しも要らなければ、関係ない", () => {
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.1), needsRewrite: p(0.1) }), "関係ない");
+  });
+
+  it("どちらかが閾値の間なら迷った（何も変えずに済ませない）", () => {
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.5), needsRewrite: p(0.1) }), "迷った");
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.1), needsRewrite: p(0.5) }), "迷った");
   });
 
   it("断られたら迷った", () => {
-    assert.strictEqual(interpretArrivalImpact(unanswered("Refused")), "迷った");
+    assert.strictEqual(interpretArrivalImpact({ stateChanges: unanswered("Refused"), needsRewrite: p(0.9) }), "迷った");
   });
 });
 
-describe("優先度のラベル", () => {
-  it("いちばん確率の高いラベルが閾値以上なら、そのラベル", () => {
-    assert.strictEqual(
-      interpretPriorityLevel(
-        answered({ rating: 2, label: "10 日以内", probabilities: { それより先でよい: 0.05, "30 日以内": 0.1, "10 日以内": 0.7, "3 日以内": 0.1, 今日中: 0.05, 今すぐ: 0 } }),
-      ),
-      "10 日以内",
-    );
+describe("事実を外したあと、計画を見直すか（まだの手順ごとに、外した事実から来ているかを聞く）", () => {
+  const p = (x: number) => answered({ probability: x });
+  const plan = (statuses: ReadonlyArray<"まだ" | "済んだ" | "やらなくなった">) =>
+    statuses.map((status, i) => ({ title: `手順 ${i}`, status, completes: i === statuses.length - 1, effort: null, due: null, depth: 0 }));
+
+  it("まだの手順ごとに問いを作り、済んだ・やらなくなった手順には聞かない", () => {
+    const decisions = detachNeedsReplanQuestion.decisions({ task: { ...task, plan: plan(["済んだ", "まだ", "やらなくなった", "まだ"]) }, detached: fact });
+    assert.deepStrictEqual(Object.keys(decisions), ["step1", "step3"]);
   });
 
-  it("閾値に届かなければラベル未定（低い優先度とは扱わない）", () => {
-    assert.strictEqual(
-      interpretPriorityLevel(
-        answered({ rating: 2, label: "10 日以内", probabilities: { それより先でよい: 0.2, "30 日以内": 0.2, "10 日以内": 0.3, "3 日以内": 0.2, 今日中: 0.1, 今すぐ: 0 } }),
-      ),
-      "ラベル未定",
-    );
+  it("まだの手順がなければ、計画全体について 1 問だけ聞く", () => {
+    const decisions = detachNeedsReplanQuestion.decisions({ task: { ...task, plan: plan(["済んだ"]) }, detached: fact });
+    assert.deepStrictEqual(Object.keys(decisions), ["needsReplan"]);
+  });
+
+  it("どれかの手順が外した事実から来ていれば見直す、どれも来ていなければそのまま、それ以外は迷った", () => {
+    assert.strictEqual(interpretDetach({ step1: p(0.9), step3: p(0.1) }), "見直す");
+    assert.strictEqual(interpretDetach({ step1: p(0.1), step3: p(0.1) }), "そのまま");
+    assert.strictEqual(interpretDetach({ step1: p(0.45), step3: p(0.1) }), "迷った");
+    assert.strictEqual(interpretDetach({ step1: unanswered("Refused"), step3: p(0.1) }), "迷った");
+  });
+});
+
+describe("優先度のラベル（期限ごとに、そこまで待つと間に合わないかを聞いて決める）", () => {
+  const p = (x: number) => answered({ probability: x });
+  const by = (now: number, today: number, within3: number, within10: number, within30: number) => ({ now: p(now), today: p(today), within3: p(within3), within10: p(within10), within30: p(within30) });
+
+  it("早い方から見て、最初に高くなった期限をラベルにする（それより早い期限はすべて低い）", () => {
+    assert.strictEqual(interpretPriorityLevel(by(0.05, 0.1, 0.2, 0.9, 0.95)), "10 日以内");
+    assert.strictEqual(interpretPriorityLevel(by(0.9, 0.95, 0.95, 0.95, 0.95)), "今すぐ");
+  });
+
+  it("どの期限も低ければ、それより先でよい", () => {
+    assert.strictEqual(interpretPriorityLevel(by(0.01, 0.02, 0.05, 0.1, 0.2)), "それより先でよい");
+  });
+
+  it("最初に高くなる期限の手前に間の期限があれば、ラベル未定（低い優先度とは扱わない）", () => {
+    assert.strictEqual(interpretPriorityLevel(by(0.05, 0.45, 0.9, 0.95, 0.95)), "ラベル未定");
+  });
+
+  it("答えなかった期限があれば、ラベル未定", () => {
+    assert.strictEqual(interpretPriorityLevel({ ...by(0.05, 0.1, 0.2, 0.9, 0.95), today: unanswered("Refused") }), "ラベル未定");
   });
 
   it("他の人を止めている Task は、今すぐと判定できなければ今日中（今日中より下げない）", () => {
@@ -103,9 +133,9 @@ describe("分かれ道の得るもの・失うもの", () => {
   const aspects = ["期日", "確実さ", "手間", "お金"] as const;
   const classify = (good: number, same: number, bad: number) => classified({ 良い: good, 差がない: same, 悪い: bad });
 
-  it("選択肢と観点の組ごとに問いを作る（1 回のリクエストにまとめる）", () => {
+  it("観点ごとの差があるかと、選択肢と観点の組ごとの良いかを、1 回のリクエストにまとめる", () => {
     const decisions = optionAspectsQuestion.decisions({ task, question: "merge するか", options, aspects: [...aspects] });
-    assert.strictEqual(Object.keys(decisions).length, options.length * aspects.length);
+    assert.strictEqual(Object.keys(decisions).length, aspects.length + options.length * aspects.length);
   });
 
   it("問い・選択肢の名前（外の文が混ざりうる）は、問いの文と criteria に埋め込まない", () => {
@@ -151,7 +181,7 @@ describe("Action Item の手間", () => {
   });
 
   it("決まらなければ判断できなかった（すぐ済むとは扱わない）", () => {
-    assert.strictEqual(interpretEffort(answered({ label: "easy", probabilities: { easy: 0.4, normal: 0.4, hard: 0.1, tedious: 0.1 } })), "判断できなかった");
+    assert.strictEqual(interpretEffort(answered({ label: "easy", probabilities: { easy: 0.3, normal: 0.3, hard: 0.2, tedious: 0.2 } })), "判断できなかった");
   });
 });
 
@@ -164,5 +194,23 @@ describe("テスト用の Decisions", () => {
       assert.strictEqual(result.record.purpose, factBelongsToTaskQuestion.purpose);
       assert.deepStrictEqual(fake.calls.map((call) => call.purpose), [factBelongsToTaskQuestion.purpose]);
     }).pipe(Effect.provide(fake.layer));
+  });
+});
+
+describe("選択肢の観点の問い", () => {
+  it("観点ごとに差があるかを聞き、選択肢ごとにほかより良いかを聞く（3 択を 1 問で聞くと確率が割れるため）", () => {
+    const decisions = optionAspectsQuestion.decisions({ task: {} as never, question: "q", options: [{ label: "a", then: "x" }, { label: "b", then: "y" }], aspects: ["期日"] });
+    assert.deepStrictEqual(Object.keys(decisions), ["aspect0_differs", "option0_aspect0_better", "option1_aspect0_better"]);
+  });
+
+  it("差がない見込みが高ければ差がない、差があればほかより良いかで良い・悪いにする", () => {
+    const of = (differs: number, better: number) => optionAspectAnswer({ aspect0_differs: probability(differs), option0_aspect0_better: probability(better) })(0, 0);
+    const label = (a: ReturnType<typeof of>) => (a._tag === "Answered" ? a.value.label : null);
+    assert.deepStrictEqual([label(of(0.1, 0.5)), label(of(0.9, 0.9)), label(of(0.9, 0.1))], ["差がない", "良い", "悪い"]);
+  });
+
+  it("観点の語に、spec の観点の意味を添えて聞く（重なる観点の境目で迷わないため）", () => {
+    const decisions = optionAspectsQuestion.decisions({ task: {} as never, question: "q", options: [{ label: "a", then: "x" }, { label: "b", then: "y" }], aspects: ["あとの負担"] });
+    assert.include(JSON.stringify(decisions), "あとで払う手間（保守・やり直し・手入れ）");
   });
 });

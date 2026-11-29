@@ -29,7 +29,7 @@ export function generationTest(script: Script) {
               version: writing.version,
               modelId: "test",
               answers: { output: answer._tag === "Answered" ? { _tag: "Answered", probabilities: {} } : { _tag: "Unanswered", reason: answer.reason } },
-              usage: { inputTokens: null, outputTokens: null },
+              usage: { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null },
             },
           } as GenerationResult<never>;
         }),
