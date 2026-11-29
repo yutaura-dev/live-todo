@@ -20,8 +20,8 @@ const PROGRESS_CHARS = 300;
 const FIX_TOOLS = "Read,Edit,Write,Grep,Glob,Bash";
 const FIX_DISALLOWED = ["Bash(git push:*)", "Bash(git commit:*)", "Bash(git reset:*)", "Bash(git checkout:*)", "Bash(git switch:*)", "Bash(git rebase:*)", "Bash(git remote:*)", "Bash(git config:*)", "Bash(gh:*)"];
 const PACKAGE_REGISTRIES = ["registry.npmjs.org", "registry.yarnpkg.com"];
-const CREDENTIAL_PATHS = [".ssh", ".config", ".aws", ".npmrc", ".yarnrc.yml", ".netrc", ".git-credentials", ".docker", ".kube", ".gnupg", ".pypirc", ".claude", ".claude.json"];
-const CREDENTIAL_KEYS = new Set(["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK"]);
+// 渡してよいものだけを並べる（外すものを並べると、名前を挙げ忘れたトークン（NPM_TOKEN・ANTHROPIC_API_KEY など）が Bash に渡るため）
+const FIX_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"];
 
 const parentOf = (path: string) => path.replace(/\/[^/]+\/?$/, "");
 
@@ -40,8 +40,9 @@ export const fixArgs = (
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
     filesystem: {
-      // アプリのデータ（DB・ほかの Task の作業場所）を塞いだうえで、この Task の作業場所とキャッシュだけを読ませる
-      denyRead: [...(where.home === undefined ? [] : CREDENTIAL_PATHS.map((path) => `${where.home}/${path}`)), parentOf(where.workRoot), ...(where.denyRead ?? [])],
+      // ホーム全体（認証情報の置き場）とアプリのデータ（DB・ほかの Task の作業場所）を塞いだうえで、この Task の作業場所とキャッシュだけを読ませる。
+      // 名前で挙げた置き場だけを塞ぐと、挙げ忘れた場所の秘密を読んで、直したファイルに書き込ませて push で持ち出させる余地が残るため
+      denyRead: [...(where.home === undefined ? [] : [where.home]), parentOf(where.workRoot), ...(where.denyRead ?? [])],
       allowRead: [where.workspace, cacheDir],
       allowWrite: [cacheDir],
     },
@@ -72,7 +73,7 @@ export const fixArgs = (
 export const fixEnv = (env: Readonly<Record<string, string | undefined>>, workspace: string): Record<string, string> => {
   const { isolationDir, cacheDir } = fixPaths(workspace);
   return {
-    ...Object.fromEntries(Object.entries(agentEnv(env)).filter(([key]) => !CREDENTIAL_KEYS.has(key))),
+    ...Object.fromEntries(FIX_ENV_KEYS.flatMap((key) => (env[key] === undefined ? [] : [[key, env[key]!]]))),
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",

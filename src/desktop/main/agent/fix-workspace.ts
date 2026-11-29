@@ -10,6 +10,9 @@ export type CommittedFix = { readonly commitSha: string; readonly diff: string; 
 
 export const filesOfDiff = (diff: string) => diff.split("\n").flatMap((line) => /^diff --git a\/.+ b\/(.+)$/.exec(line)?.[1] ?? []);
 
+/** バイナリのファイルを変えた差分か（中身を見て確かめられないので commit しない。読んだものを埋め込んで持ち出させないため） */
+export const hasBinaryChange = (diff: string) => diff.split("\n").some((line) => /^Binary files .* differ$/.test(line) || line === "GIT binary patch");
+
 /** パスに使う Task の ID（.. や / で作業場所の外を指させない） */
 export const isSafeTaskId = (id: string) => /^[A-Za-z0-9-]+$/.test(id);
 
@@ -43,8 +46,12 @@ export class FixWorkspace extends Context.Service<
             conflict
               .commit(prepared.cwd, [], { anyChanges: true, message, repository: prepared.repository, headRef: prepared.headRef, headSha: prepared.headSha })
               .pipe(
-                Effect.map((c) => ({ commitSha: c.commitSha, diff: c.diff, files: filesOfDiff(c.diff) })),
                 Effect.mapError(failed),
+                Effect.flatMap((c) =>
+                  hasBinaryChange(c.diff)
+                    ? Effect.fail(new FixWorkspaceError({ message: "バイナリのファイルを変えたので、push する候補にしない" }))
+                    : Effect.succeed({ commitSha: c.commitSha, diff: c.diff, files: filesOfDiff(c.diff) }),
+                ),
               ),
         });
       }),

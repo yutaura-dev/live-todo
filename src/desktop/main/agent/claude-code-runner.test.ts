@@ -176,15 +176,21 @@ describe("直す作業の Claude Code の起動のしかた（ADR-0012）", () =
     assert.deepStrictEqual(sandbox.filesystem.allowWrite, ["/data/agent-work/task-t1/package-cache"]);
   });
 
-  it("認証情報の置き場とアプリのデータは読ませず、この Task の作業場所とキャッシュだけ読ませる", () => {
+  it("ホームのフォルダ全体とアプリのデータは読ませず、この Task の作業場所とキャッシュだけ読ませる", () => {
     const { sandbox } = settingsOf(args);
-    assert.includeMembers(sandbox.filesystem.denyRead!, ["/home/me/.ssh", "/home/me/.config", "/home/me/.npmrc", "/data"]);
+    assert.includeMembers(sandbox.filesystem.denyRead!, ["/home/me", "/data"]);
     assert.deepStrictEqual(sandbox.filesystem.allowRead, [WORKSPACE, "/data/agent-work/task-t1/package-cache"]);
   });
 
   it("起動側が挙げた場所（アプリのソースと .env.local など）も読ませない", () => {
     const withSource = fixArgs({ sessionId: "n", resume: false }, { workspace: WORKSPACE, workRoot: "/data/agent-work", home: "/home/me", denyRead: ["/repo/live-todo"] });
     assert.include(settingsOf(withSource).sandbox.filesystem.denyRead!, "/repo/live-todo");
+  });
+
+  it("環境は、渡してよいものだけを並べて作る（名前を挙げ忘れたトークンを渡さないように）", () => {
+    const env = fixEnv({ PATH: "/bin", HOME: "/home/me", LANG: "ja_JP.UTF-8", NPM_TOKEN: "n", NODE_AUTH_TOKEN: "a", ANTHROPIC_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "s", SOME_NEW_TOKEN: "t" }, WORKSPACE);
+    assert.deepStrictEqual([env.PATH, env.HOME, env.LANG], ["/bin", "/home/me", "ja_JP.UTF-8"]);
+    assert.deepStrictEqual([env.NPM_TOKEN, env.NODE_AUTH_TOKEN, env.ANTHROPIC_API_KEY, env.AWS_SECRET_ACCESS_KEY, env.SOME_NEW_TOKEN], [undefined, undefined, undefined, undefined, undefined]);
   });
 
   it("git・gh・npm の認証を渡さない環境で動かす", () => {
