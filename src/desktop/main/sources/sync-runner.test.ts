@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DateTime, Duration, Effect, Layer, Option } from "effect";
+import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as AccountSpec from "../../../../specs/account.spec.ts";
 import * as RoutingSpec from "../../../../specs/routing.spec.ts";
@@ -578,4 +578,112 @@ describe("つなぎ直す（account.spec の connect と、sync.spec の resume�
       assert.deepStrictEqual(yield* (yield* AccountService).reconnect("github-work"), { ok: false, reason: `トークンが通りません。.env.local の ${githubSecretOf("work")} を確かめてください` });
       assert.strictEqual(Option.getOrThrow(yield* accounts.find("github-work")).status, "つなぎ直しが要る");
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("つなぎ直しを確かめているあいだに外したアカウントは、確かめ終わってもつながない", () => {
+    const world: { gate: Deferred.Deferred<void> | null } = { gate: null };
+    const viewer = Effect.suspend(() => (world.gate === null ? Effect.void : Deferred.await(world.gate))).pipe(Effect.as(Option.some({ login: "me", teams: [] as string[] })));
+    return Effect.gen(function* () {
+      yield* start;
+      const service = yield* AccountService;
+      const account = Option.getOrThrow(yield* accounts.find("github-work"));
+      yield* accounts.save({ ...account, status: "つなぎ直しが要る", problem: "トークンが切れた" });
+      const gate = yield* Deferred.make<void>();
+      world.gate = gate;
+      const reconnecting = yield* Effect.forkChild(service.reconnect("github-work"));
+      yield* Effect.yieldNow;
+      yield* service.remove("github-work");
+      yield* Deferred.succeed(gate, undefined);
+      const reply = yield* Fiber.join(reconnecting);
+      assert.deepStrictEqual([reply.ok, Option.getOrThrow(yield* accounts.find("github-work")).status], [false, "外した"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), viewer)));
+  });
+});
+
+describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Slack をつなぎ直す。足したときと同じ人のセッションのときだけ）", () => {
+  const needsReconnect = Effect.gen(function* () {
+    const account = Option.getOrThrow(yield* accounts.find("slack-acme"));
+    yield* accounts.save({ ...account, status: "つなぎ直しが要る", problem: "トークンが切れた" });
+  });
+  const addSlack = Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    yield* (yield* AccountService).addSlack({ key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" });
+    yield* needsReconnect;
+  });
+  const statusOfSlack = Effect.map(accounts.find("slack-acme"), (found) => Option.getOrThrow(found).status);
+
+  it.effect("足したときと同じ人・同じワークスペースのセッションなら、つないでいるに戻す", () => {
+    return Effect.gen(function* () {
+      yield* addSlack;
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply.ok, yield* statusOfSlack], [true, "つないでいる"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }))));
+  });
+
+  it.effect("同じワークスペースの別の人のセッションなら、つながず、つなぎ直しが要るのままにする", () => {
+    const world = { me: { userId: "U0", team: "acme" } };
+    return Effect.gen(function* () {
+      yield* addSlack;
+      world.me = { userId: "U9", team: "acme" };
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply.ok, yield* statusOfSlack], [false, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, () => Option.some(world.me))));
+  });
+
+  it.effect("別のワークスペースのセッションなら、同じユーザー ID でもつながない", () => {
+    const world = { me: { userId: "U0", team: "acme" } };
+    return Effect.gen(function* () {
+      yield* addSlack;
+      world.me = { userId: "U0", team: "other" };
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply.ok, yield* statusOfSlack], [false, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, () => Option.some(world.me))));
+  });
+
+  it.effect("足したときの持ち主を覚えていないアカウントは、誰のセッションか確かめられないのでつながない", () => {
+    return Effect.gen(function* () {
+      yield* addSlack;
+      const account = Option.getOrThrow(yield* accounts.find("slack-acme"));
+      const { userId: _userId, team: _team, ...legacy } = account.scope as Record<string, unknown>;
+      yield* accounts.save({ ...account, scope: legacy });
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply.ok, yield* statusOfSlack], [false, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }))));
+  });
+
+  it.effect("セッションが通らなければ、つながず、確かめる名前を返す（セッションの中身は出さない）", () => {
+    const world = { ok: true };
+    return Effect.gen(function* () {
+      yield* addSlack;
+      world.ok = false;
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply, yield* statusOfSlack], [{ ok: false, reason: "Slack のセッションが通りません。.env.local の LIVE_TODO_SECRET_SLACK_ACME_TOKEN と LIVE_TODO_SECRET_SLACK_ACME_COOKIE を確かめてください" }, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, () => (world.ok ? Option.some({ userId: "U0", team: "acme" }) : Option.none()))));
+  });
+});
+
+describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Gmail をつなぎ直す。足したときと同じアドレスのときだけ）", () => {
+  const needsReconnect = Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    yield* (yield* AccountService).addGmail({ key: "private", label: "私用の Gmail" });
+    const account = Option.getOrThrow(yield* accounts.find("gmail-private"));
+    yield* accounts.save({ ...account, status: "つなぎ直しが要る", problem: "トークンが切れた" });
+  });
+  const statusOfGmail = Effect.map(accounts.find("gmail-private"), (found) => Option.getOrThrow(found).status);
+
+  it.effect("足したときと同じアドレスでログインしていれば、つないでいるに戻す", () =>
+    Effect.gen(function* () {
+      yield* needsReconnect;
+      const reply = yield* (yield* AccountService).reconnect("gmail-private");
+      assert.deepStrictEqual([reply.ok, yield* statusOfGmail], [true, "つないでいる"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("別のアドレスでログインしていれば、つながず、つなぎ直しが要るのままにする", () => {
+    const world = { email: "me@example.com" };
+    return Effect.gen(function* () {
+      yield* needsReconnect;
+      world.email = "someone@example.com";
+      const reply = yield* (yield* AccountService).reconnect("gmail-private");
+      assert.deepStrictEqual([reply.ok, yield* statusOfGmail], [false, "つなぎ直しが要る"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, () => Option.some(world.email))));
+  });
 });
