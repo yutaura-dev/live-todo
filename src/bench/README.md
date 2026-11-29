@@ -86,7 +86,7 @@ pnpm bench --difficulty easy --split dev --trials 1 --max-usd 0.2 --config basel
 | decision-point.recommendation-reason | 30/30 | 30/30 | 27/27 | 達成 | なし |
 | routing.extract-work | 30/30 | 26/30 | 23/27 | medium・hard 未達 | 版 2: 済めば用件が片づくまとまりを 1 つの作業にする |
 | decision-point.point-details | 29/30 | 23/30 | 22/27 | 未達 | なし |
-| recurring.draft | 28/30 | 22/30 | 19/27 | 未達 | なし |
+| recurring.draft | 30/30 | 30/30 | 26/27 | 達成 | 数の条件をコードで判定（採点）・版 2: 決まりの日を spec の範囲の整数にする |
 | task.rewrite | 23/30 | 18/30 | 22/27 | 未達 | なし |
 | plan.draft | 24/30 | 14/30 | 20/27 | 未達 | 2 段で書く案（`plan.draft.steps`）が easy 26/30・medium 18/30・hard 18/27（3 試行換算）。下に記録 |
 
@@ -218,3 +218,11 @@ recurring.draft の失敗の多くは採点役の読み違いだった（`dueAft
 
 - 間違った出力の見本は、変更後もすべて落とせた（`--judge-bad true`）
 - task.draft（`due が null でない`）・task.rewrite（`title が null である` など）の条件の一部もコードで判定するようになる。到達状況の表の数字はこの変更の前のもの
+
+### 定期の Task の決まりの日を spec の範囲の整数にする（recurring.draft 版 2、2026-11-29、採った）
+
+h-04（月末の決まり）は `day` を null にして形に合わず、書き直しに合わなかった欄を添えると `"Infinity"` を書いた（`Schema.Number` は JSON の "Infinity" を数として通す）。出力の Schema を recurring-task.spec の不変条件にそろえた: 日は 1〜31・月は 1〜12 の整数、前倒しと期日の日数は 0 以上の整数。指示の文は変えていない。
+
+- 同じ時期に、指示に「その月にない日は月末（月末は 31）」を足す案も試したが、h-04 は直る一方で m-01（ひな形が 1 つにまとまる）・m-10・h-02 が過半数で落ち、採らなかった
+- dev 3 試行（新しい採点）: 30/30・30/30・23/27 → 30/30・30/30・26/27。勝ち 2（h-04 0/3 → 3/3、h-09 2/3 → 3/3）/ 負け 0
+- heldout 3 試行: easy 15/15 → 15/15、medium 14/15 → 15/15、hard 11/12 → 12/12（欠測は 1 → 2 回。API に届かなかった）
