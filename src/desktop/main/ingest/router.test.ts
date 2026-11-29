@@ -247,10 +247,10 @@ describe("Router（届いた事実を振り分ける）", () => {
       ),
     ));
 
-  it.effect("ほかの作業から Task ができても、AI が決められなかった作業があれば、事実をユーザー待ちにする", () =>
+  it.effect(specOf(RoutingSpec, { scenario: "AI が決められなかった事実は、ユーザーが決めるまでどこにも入れない" }) + ": ほかの作業から Task を作れそうでも、決められなかった作業があれば何も作らない", () =>
     Effect.gen(function* () {
       yield* (yield* Router).route(yield* arrive);
-      assert.strictEqual((yield* allTasks).length, 1);
+      assert.deepStrictEqual(yield* allTasks, []);
       assert.deepStrictEqual(yield* routingStatus, Option.some("ユーザー待ち"));
     }).pipe(
       Effect.provide(
@@ -351,4 +351,96 @@ describe("Router（届いた事実を振り分ける）", () => {
       );
     }).pipe(Effect.provide(layer));
   });
+});
+
+const noPriority = { [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }) };
+const easy = { [itemEffortQuestion.purpose]: () => ({ effort: classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }) }) };
+/** 完了条件が決まっている計画を持つ Task（判定 2 で「寄せ先の完了条件: 決まっている」になる） */
+const plannedTask = Effect.gen(function* () {
+  const task = yield* existingTask;
+  let n = 0;
+  const { plan } = fromDrafts({ type: "serial", items: [{ title: "直す", effort: "easy", due: null, completes: true, how: { type: "human" } }] }, () => `p${++n}`);
+  yield* (yield* TaskStore).save(yield* revisePlan(task, { kind: "agent" }, plan));
+});
+const nothingWritten = Effect.gen(function* () {
+  const task = Option.getOrUndefined(yield* (yield* TaskStore).find("t1"));
+  return { status: Option.getOrNull(yield* routingStatus), tasks: (yield* allTasks).map((t) => t.id), facts: task?.sourceItemIds ?? null, proposals: (yield* proposals.all()).length };
+});
+
+describe(specOf(RoutingSpec, { scenario: "AI が決められなかった事実は、ユーザーが決めるまでどこにも入れない" }), () => {
+  it.effect("判定 1 を AI が答えなかったら、ほかの判定が決まっても、紐づけずにユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      yield* existingTask;
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* nothingWritten, { status: "ユーザー待ち", tasks: ["t1"], facts: [], proposals: 0 });
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factBelongsToTaskQuestion.purpose]: () => ({ belongs: unanswered("Refused") }),
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+            [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }),
+            ...noPriority,
+          },
+          generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [taskDraftWriting.purpose]: () => answered({ title: "x", brief: "x", due: null }) },
+        }).layer,
+      ),
+    ));
+
+  it.effect("作業を求めるかを AI が答えなかったら、切り出しに進まず、対象外にもせずにユーザー待ちにする", () => {
+    const { decisions, layer } = layerWith({ decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: unanswered("Refused") }) } });
+    return Effect.gen(function* () {
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* nothingWritten, { status: "ユーザー待ち", tasks: [], facts: null, proposals: 0 });
+      assert.deepStrictEqual(decisions.calls.map((call) => call.purpose), [factRequestsWorkQuestion.purpose]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("Task の題と今の状況を書けなかったら、外の文の題のまま Task を作らず、ユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* nothingWritten, { status: "ユーザー待ち", tasks: [], facts: null, proposals: 0 });
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }) },
+          generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [taskDraftWriting.purpose]: () => unanswered("Invalid") },
+        }).layer,
+      ),
+    ));
+
+  it.effect("提案の理由を書けなかったら、外の文のまま提案せず、ユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* nothingWritten, { status: "ユーザー待ち", tasks: [], facts: null, proposals: 0 });
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.6) }) },
+          generation: {
+            [extractWorkWriting.purpose]: () => answered({ works: [work] }),
+            [taskDraftWriting.purpose]: () => answered({ title: "PR #42 をレビューする", brief: "x", due: null }),
+            [proposalReasonWriting.purpose]: () => unanswered("Refused"),
+          },
+        }).layer,
+      ),
+    ));
+
+  it.effect("足す提案の理由を書けなかったら、紐づけもせずにユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      yield* existingTask;
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* nothingWritten, { status: "ユーザー待ち", tasks: ["t1"], facts: [], proposals: 0 });
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+            [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.1) }),
+          },
+          generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [proposalReasonWriting.purpose]: () => unanswered("Invalid") },
+        }).layer,
+      ),
+    ));
 });
