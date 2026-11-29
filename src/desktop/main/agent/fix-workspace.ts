@@ -8,8 +8,10 @@ export class FixWorkspaceError extends Schema.TaggedError<FixWorkspaceError>()("
 export type PreparedFix = { readonly cwd: string; readonly repository: string; readonly headRef: string; readonly headSha: string };
 export type CommittedFix = { readonly commitSha: string; readonly diff: string; readonly files: ReadonlyArray<string> };
 
-/** push する候補にしない理由（なければ null）。バイナリと .gitattributes の変更は、中身を確かめられない・確かめをすり抜けられるので断る */
-export const refusalOf = (changed: ReadonlyArray<{ path: string; binary: boolean }>): string | null => {
+/** push する候補にしない理由（なければ null）。中身を確かめられない項目・バイナリ・.gitattributes の変更は、確かめられない・確かめをすり抜けられるので断る */
+export const refusalOf = (changed: ReadonlyArray<{ path: string; binary: boolean; verified: boolean }>): string | null => {
+  const unverified = changed.filter((file) => !file.verified).map((file) => file.path);
+  if (unverified.length > 0) return `中身を確かめられない項目（${unverified.join(", ")}）があるので、push する候補にしない`;
   if (changed.some((file) => file.path === ".gitattributes" || file.path.endsWith("/.gitattributes"))) return ".gitattributes を変えたので、push する候補にしない";
   const binary = changed.filter((file) => file.binary).map((file) => file.path);
   return binary.length > 0 ? `バイナリのファイル（${binary.join(", ")}）を変えたので、push する候補にしない` : null;
@@ -22,7 +24,7 @@ export const isSafeTaskId = (id: string) => /^[A-Za-z0-9-]+$/.test(id);
 export class FixWorkspace extends Context.Service<
   FixWorkspace,
   {
-    prepare(taskId: string, pullUrl: string): Effect.Effect<PreparedFix, FixWorkspaceError>;
+    prepare(taskId: string, pullUrl: string, runId: string): Effect.Effect<PreparedFix, FixWorkspaceError>;
     commit(prepared: PreparedFix, message: string): Effect.Effect<CommittedFix, FixWorkspaceError>;
   }
 >()("live-todo/desktop/FixWorkspace") {
@@ -37,13 +39,13 @@ export class FixWorkspace extends Context.Service<
         const conflict = yield* ConflictWorkspace;
         const failed = (error: { message: string }) => new FixWorkspaceError({ message: error.message });
         return FixWorkspace.of({
-          prepare: (taskId, pullUrl) =>
-            isSafeTaskId(taskId)
-              ? conflict.prepare(taskId, pullUrl, { purpose: "fix" }).pipe(
+          prepare: (taskId, pullUrl, runId) =>
+            isSafeTaskId(taskId) && isSafeTaskId(runId)
+              ? conflict.prepare(taskId, pullUrl, { purpose: "fix", runId }).pipe(
                   Effect.map((p) => ({ cwd: p.cwd, repository: p.repository, headRef: p.headRef, headSha: p.headSha })),
                   Effect.mapError(failed),
                 )
-              : Effect.fail(new FixWorkspaceError({ message: `Task の ID が不正: ${taskId}` })),
+              : Effect.fail(new FixWorkspaceError({ message: `Task か作業の ID が不正: ${taskId} / ${runId}` })),
           commit: (prepared, message) =>
             conflict
               .commit(prepared.cwd, [], { anyChanges: true, message, repository: prepared.repository, headRef: prepared.headRef, headSha: prepared.headSha })

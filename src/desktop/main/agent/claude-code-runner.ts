@@ -62,6 +62,9 @@ export const fixArgs = (
     "none",
     "--tools",
     FIX_TOOLS,
+    // dontAsk と --restricted では、前もって許していない道具は断られる（Edit・Write が使えず、何も直せずに終わる）
+    "--allowedTools",
+    FIX_TOOLS,
     "--settings",
     JSON.stringify({ sandbox }),
     "--disallowedTools",

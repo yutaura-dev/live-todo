@@ -185,6 +185,10 @@ describe("直す作業の Claude Code の起動のしかた（ADR-0012）", () =
     assert.notInclude(args.join(" "), "WebFetch");
   });
 
+  it("直す道具を前もって許しておく（dontAsk と --restricted では、許していない道具は断られ、ファイルを直せないため）", () => {
+    assert.strictEqual(args[args.indexOf("--allowedTools") + 1], "Read,Edit,Write,Grep,Glob,Bash");
+  });
+
   it("Bash を sandbox に閉じ込め、起動できなければ止め、sandbox の外では動かさない", () => {
     const { sandbox } = settingsOf(args);
     assert.deepStrictEqual([sandbox.enabled, sandbox.failIfUnavailable, sandbox.allowUnsandboxedCommands], [true, true, false]);
