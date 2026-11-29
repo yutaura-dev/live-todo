@@ -24,7 +24,7 @@ export type Option = {
 };
 export type How =
   | { readonly type: "human" }
-  | { readonly type: "claude"; readonly tools: "読むだけ" | "直す"; readonly trigger: "on_request" | "auto" }
+  | { readonly type: "claude"; readonly tools: "読むだけ" | "直す"; readonly trigger: "on_request" | "auto"; readonly subjectUri?: string | null | undefined }
   | { readonly type: "condition"; readonly subjectUri: string; readonly name: string; readonly label: string }
   | { readonly type: "write"; readonly subjectUri: string; readonly operation: string; readonly paramsJson: string; readonly trigger: "on_request" | "auto" }
   | {
@@ -72,7 +72,8 @@ const Trigger = Schema.Literals(["on_request", "auto"]);
 const PointSchema = Schema.Struct({ aspect: Aspect, detail: Schema.String });
 const HowSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal("human") }),
-  Schema.Struct({ type: Schema.Literal("claude"), tools: Schema.Literals(["読むだけ", "直す"]), trigger: Trigger }),
+  // 直す対象（PR の uri）。対象を持つ前に保存した計画も読めるよう、なくてもよい
+  Schema.Struct({ type: Schema.Literal("claude"), tools: Schema.Literals(["読むだけ", "直す"]), trigger: Trigger, subjectUri: Schema.optional(Schema.NullOr(Schema.String)) }),
   Schema.Struct({ type: Schema.Literal("condition"), subjectUri: Schema.String, name: Schema.String, label: Schema.String }),
   Schema.Struct({ type: Schema.Literal("write"), subjectUri: Schema.String, operation: Schema.String, paramsJson: Schema.String, trigger: Trigger }),
   Schema.Struct({
@@ -466,6 +467,22 @@ export const insertAtTurn = (plan: PlanGroup, item: ActionItem): PlanGroup => {
   const at = plan.arrangement === "serial" ? plan.nodes.findIndex((node) => !finished(node)) : -1;
   if (at === -1) return appendItem(plan, item);
   return { ...plan, nodes: [...plan.nodes.slice(0, at), { type: "item", item }, ...plan.nodes.slice(at)] };
+};
+
+/** id の Action Item のすぐ後ろに足す（その Action Item の作業から生まれた続きを、その Action Item の番を奪わずに並べる）。見つからなければ最後に足す */
+export const insertAfter = (plan: PlanGroup, id: string, item: ActionItem): PlanGroup => {
+  const inserted = insertAfterIn(plan, id, item);
+  return inserted ?? appendItem(plan, item);
+};
+
+const insertAfterIn = (plan: PlanGroup, id: string, item: ActionItem): PlanGroup | null => {
+  for (const [i, node] of plan.nodes.entries()) {
+    if (node.type === "item" && node.item.id === id) return { ...plan, nodes: [...plan.nodes.slice(0, i + 1), { type: "item", item }, ...plan.nodes.slice(i + 1)] };
+    const inner = node.type === "group" ? node.group : node.type === "branch" ? node.plan : null;
+    const replaced = inner === null ? null : insertAfterIn(inner, id, item);
+    if (replaced !== null) return { ...plan, nodes: plan.nodes.map((other, j) => (j !== i ? other : other.type === "group" ? { ...other, group: replaced } : { ...(other as Extract<PlanNode, { type: "branch" }>), plan: replaced })) };
+  }
+  return null;
 };
 
 /** 計画を立て直すときに、前の計画のまだの Action Item をやらなくする（済んだものは消さない） */
