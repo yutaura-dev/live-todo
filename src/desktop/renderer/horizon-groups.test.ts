@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { BoardCard } from "../shared/api.js";
-import { groupForHorizon } from "./horizon-groups.js";
+import { groupForHorizon, lateHeadingOf } from "./horizon-groups.js";
 
 const card = (id: string, priority: BoardCard["priority"], extra: Partial<BoardCard> = {}): BoardCard => ({
   id,
@@ -56,5 +56,26 @@ describe("見通しのまとまり", () => {
       card("new", app("今日中"), { mark: "新着" }),
     ]);
     assert.deepStrictEqual(groups.find((group) => group.key === "今日中")?.cards.map((c) => c.id), ["new", "blocking", "plain"]);
+  });
+
+  it("期日の確認待ちは、ラベル未定より上にまとめ、期日を過ぎたものを過ぎそうなものより先にする（今すぐの段には置かない）", () => {
+    const groups = groupForHorizon([
+      card("atRisk", { status: "期日の確認待ち（過ぎそう）", level: "今すぐ", reason: "期日まで 1 日で、手間が 2 日" }),
+      card("undecided", { status: "ラベル未定", level: null, reason: null }),
+      card("overdue", { status: "期日の確認待ち（過ぎた）", level: "今すぐ", reason: "期日を過ぎている" }),
+    ]);
+    assert.deepStrictEqual(
+      groups.map((group) => [group.key, group.cards.map((c) => c.id)]),
+      [
+        ["期日の確認待ち", ["overdue", "atRisk"]],
+        ["ラベル未定", ["undecided"]],
+        ["今すぐ", []],
+        ["今日中", []],
+      ],
+    );
+  });
+
+  it("期日の確認待ちの見出しは、過ぎたか過ぎそうかで分ける", () => {
+    assert.deepStrictEqual((["期日の確認待ち（過ぎた）", "期日の確認待ち（過ぎそう）"] as const).map(lateHeadingOf), ["期日を過ぎています", "このままだと期日に間に合いません"]);
   });
 });

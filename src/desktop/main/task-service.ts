@@ -271,6 +271,8 @@ export class TaskService extends Context.Service<
               return yield* applyPriority(input.id, (task) => prioritizer.setByUser(task, input.level));
             case "ClearPriority":
               return yield* applyPriority(input.id, (task) => prioritizer.clearByUser(task));
+            case "Hurry":
+              return yield* applyPriority(input.id, (task) => prioritizer.hurry(task, input.level));
           }
         }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed(failed("保存した Task を読めませんでした"))));
 

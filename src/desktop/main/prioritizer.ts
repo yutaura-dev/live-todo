@@ -6,6 +6,7 @@ import {
   basisChanged,
   clearByUser,
   decideByRule,
+  hurry,
   isConfirmingDue,
   judge,
   type JudgeResult,
@@ -71,6 +72,8 @@ export class Prioritizer extends Context.Service<
     refresh(task: Task): Effect.Effect<Task, StoreCorrupted>;
     setByUser(task: Task, level: PriorityLevel): Effect.Effect<Task, StoreCorrupted | { readonly _tag: "PrioritizationDenied"; readonly reason: string }>;
     clearByUser(task: Task): Effect.Effect<Task, StoreCorrupted | { readonly _tag: "PrioritizationDenied"; readonly reason: string }>;
+    /** 期日の確認待ちの Task を、期日を直さずに今すぐか今日中に急いで着手する */
+    hurry(task: Task, level: "今すぐ" | "今日中"): Effect.Effect<Task, StoreCorrupted | { readonly _tag: "PrioritizationDenied"; readonly reason: string }>;
   }
 >()("live-todo/desktop/Prioritizer") {
   static readonly layer = Layer.effect(
@@ -219,6 +222,7 @@ export class Prioritizer extends Context.Service<
         refresh,
         setByUser: (task, level) => userChange(task, (p) => setByUser(p, { kind: "user" }, level)),
         clearByUser: (task) => userChange(task, (p) => clearByUser(p, { kind: "user" })),
+        hurry: (task, level) => userChange(task, (p) => hurry(p, { kind: "user" }, level)),
       });
     }),
   );
