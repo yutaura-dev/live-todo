@@ -1,7 +1,7 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { GitHubClient, type GitHubClientError } from "../../../sources/github/github-adapter.js";
 import { DocumentStore } from "../../../store/document-store.js";
-import { githubClient, locatePullRequest } from "../sources/pull-request.js";
+import { githubClient, isTokenRejected, locatePullRequest, rejectTokenOf } from "../sources/pull-request.js";
 import { agentRuns } from "../agent/agent-runs.js";
 import { FixWorkspace } from "../agent/fix-workspace.js";
 import { inspectPush, PUSH_OPERATION } from "./push-fix.js";
@@ -44,6 +44,7 @@ export class WriteProvider extends Context.Service<
         const docs = yield* DocumentStore;
         const workspace = yield* FixWorkspace;
         const locate = locatePullRequest(env, docs);
+        const rejectToken = rejectTokenOf(docs);
         const RunRef = Schema.Struct({ runId: Schema.String });
         /** push する直した結果。頼んだ PR を直した、終わった作業のものだけ（ほかの PR を直した結果を push させない） */
         const fixOf = (subjectUri: string, params: unknown) =>
@@ -106,6 +107,7 @@ export class WriteProvider extends Context.Service<
               return yield* (yield* GitHubClient).mergePullRequest({ repository: target.repository, number: target.number, sha: version, method });
             }).pipe(
               Effect.as({ ok: true } as WriteOutcome),
+              Effect.tapError((error) => (isTokenRejected(error) ? rejectToken(subjectUri) : Effect.void)),
               Effect.catch((error) => Effect.succeed(mergeOutcomeOf(error))),
               Effect.provide(client(target.token)),
             );
