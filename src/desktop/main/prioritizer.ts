@@ -14,8 +14,9 @@ import {
   start,
   stop,
 } from "../../domain/priority/prioritization.js";
-import { daysUntil, effortDays, ruleLevel, type RuleResult } from "../../domain/priority/rule.js";
-import { itemsOf } from "../../domain/plan/plan.js";
+import { type Deadline, dueDaysUntil, effortDays, ruleLevel, type RuleResult, tightestDeadline } from "../../domain/priority/rule.js";
+import { type ActionItem, itemsOf } from "../../domain/plan/plan.js";
+import { waitCalendarDays } from "../../llm/shared/priority-rule.js";
 import { notePriority, type Task } from "../../domain/task/task.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
 import { AiServices } from "./ai/ai-services.js";
@@ -33,6 +34,14 @@ export class Calendar extends Context.Service<Calendar, { readonly today: Effect
 }
 
 const sync = { kind: "sync" } as const;
+const TASK_DUE = "Task の期日";
+
+const reasonOf = (deadline: Deadline & { item: ActionItem | null }) => {
+  if (deadline.期日まで < 0) return deadline.item === null ? "期日を過ぎている" : `「${deadline.item.definition.title}」の期日を過ぎている`;
+  const head = `${deadline.item === null ? "" : `「${deadline.item.definition.title}」の`}期日まで ${deadline.期日まで} 日`;
+  const rest = [deadline.手間 > 0 ? `手間が ${deadline.手間} 日` : null, typeof deadline.待ち === "number" && deadline.待ち > 0 ? `待つ見込みが ${deadline.待ち} 日` : null].filter((part) => part !== null);
+  return rest.length === 0 ? head : `${head}で、${rest.join("、")}`;
+};
 const decisionsActor = { kind: "decisions" } as const;
 
 const canDecide = (p: Prioritization) => p.status === "未判定" || p.status === "ラベル未定" || isConfirmingDue(p);
@@ -48,7 +57,6 @@ const discarded = Symbol("discarded");
 /**
  * Task の優先度を決める。規則で決まればそれで決め、決まらなければ Decisions に聞く（prioritization.spec）。
  * Decisions がない（AI 設定がまだ）ときは、未判定のまま置く（次の機会にやり直す）。届かなかったときは、低い優先度ではなくラベル未定に倒す（fail closed）。
- * 計画（Action Item の期日・手間・待つ見込み）はまだないので、Task の期日と止めているかだけで決める。
  */
 export class Prioritizer extends Context.Service<
   Prioritizer,
@@ -65,15 +73,39 @@ export class Prioritizer extends Context.Service<
       const calendar = yield* Calendar;
       const ai = yield* AiServices;
 
-      /** まだの Action Item の手間の合計と、期日のいちばん早いもの（Task の期日と Action Item の期日）。分かれ道と待つ条件は手間を数えない */
-      const workOf = (task: Task) => {
-        const remaining = task.plan === null ? [] : itemsOf(task.plan, { activeOnly: true }).filter((item) => item.status === "まだ");
-        const effort = remaining.filter((item) => item.definition.how.type !== "decision" && item.definition.how.type !== "condition").reduce((sum, item) => sum + effortDays(item.definition.effort), 0);
-        const dues = [task.due?.earliest, ...remaining.map((item) => item.definition.due?.earliest)].filter((due): due is string => due !== undefined);
-        return { effort, earliest: dues.length === 0 ? null : dues.reduce((a, b) => (a < b ? a : b)) };
+      const effortOf = (item: ActionItem) => (item.definition.how.type === "decision" || item.definition.how.type === "condition" ? 0 : effortDays(item.definition.effort));
+      const waitOf = (item: ActionItem, today: string): number | "分からない" => {
+        const how = item.definition.how;
+        if (how.type !== "condition") return 0;
+        return how.expectedWait == null ? "分からない" : waitCalendarDays(how.expectedWait, today);
+      };
+      const load = (items: ReadonlyArray<ActionItem>, today: string) => {
+        const waits = items.map((item) => waitOf(item, today));
+        return {
+          手間: items.reduce((sum, item) => sum + effortOf(item), 0),
+          待ち: waits.includes("分からない") ? ("分からない" as const) : waits.reduce<number>((sum, wait) => sum + (wait as number), 0),
+        };
       };
 
-      const basisOf = (task: Task, today: string) => JSON.stringify({ ...workOf(task), blocksOthers: task.blocksOthers, today });
+      /**
+       * 期日ごとの余裕の材料（priority.value.ts の判断表「どの期日で決まるか」）。Task の期日にはまだの Action Item すべてを、
+       * Action Item の期日にはそれまでに並ぶまだの Action Item を数える
+       */
+      const deadlinesOf = (task: Task, today: string) => {
+        const remaining = task.plan === null ? [] : itemsOf(task.plan, { activeOnly: true }).filter((item) => item.status === "まだ");
+        const deadlines: Array<Deadline & { item: ActionItem | null }> = [];
+        if (task.due !== null) deadlines.push({ 名前: TASK_DUE, 期日まで: dueDaysUntil(today, task.due, calendar.timeZone), ...load(remaining, today), item: null });
+        remaining.forEach((item, index) => {
+          const due = item.definition.due;
+          if (due !== null) deadlines.push({ 名前: item.id, 期日まで: dueDaysUntil(today, due, calendar.timeZone), ...load(remaining.slice(0, index + 1), today), item });
+        });
+        return { deadlines, whole: load(remaining, today) };
+      };
+
+      const basisOf = (task: Task, today: string) => {
+        const { deadlines, whole } = deadlinesOf(task, today);
+        return JSON.stringify({ deadlines: deadlines.map(({ item: _item, ...deadline }) => deadline), whole, blocksOthers: task.blocksOthers, today });
+      };
 
       /** read は判定の前にストアから読んだもの。答えが返ったら読み直し、違っていれば答えを捨てる（spec の judge: 判定の間に材料が変わったら古い答えは捨てる） */
       const askDecisions = (p: Prioritization, read: Prioritization | null, rule: RuleResult, task: Task, today: string) =>
@@ -99,11 +131,14 @@ export class Prioritizer extends Context.Service<
       const decide = (p: Prioritization, read: Prioritization | null, task: Task, today: string) =>
         Effect.gen(function* () {
           if (!canDecide(p)) return p;
-          const work = workOf(task);
-          const days = work.earliest === null ? null : daysUntil(today, work.earliest, calendar.timeZone);
-          const rule = ruleLevel({ 期日まで: days ?? "期日なし", 手間: work.effort, 待ち: 0, 他の人を止めている: task.blocksOthers });
-          const reason = days !== null && days < 0 ? "期日を過ぎている" : work.effort > 0 ? `期日まで ${days} 日で、手間が ${work.effort} 日` : `期日まで ${days} 日`;
-          if (decidedByRule(rule)) return yield* decideByRule(p, sync, rule, reason);
+          const { deadlines, whole } = deadlinesOf(task, today);
+          const name = tightestDeadline(deadlines);
+          const deadline = deadlines.find((d) => d.名前 === name);
+          const rule = ruleLevel(deadline === undefined ? { 期日まで: "期日なし", ...whole, 他の人を止めている: task.blocksOthers } : { ...deadline, 他の人を止めている: task.blocksOthers });
+          if (decidedByRule(rule) && deadline !== undefined) {
+            const decided = yield* decideByRule(p, sync, rule, reasonOf(deadline));
+            return { ...decided, drivenByItemId: deadline.item?.id ?? null };
+          }
           return yield* askDecisions(p, read, rule, task, today);
         });
 

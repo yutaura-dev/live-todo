@@ -16,7 +16,7 @@ import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
-import { catalogOf, keepOwnEffects, Planner } from "./planner.js";
+import { catalogOf, keepOwnEffects, Planner, treeOf } from "./planner.js";
 
 const draft = {
   plan: {
@@ -522,5 +522,30 @@ describe("待つ条件は、その Task が追っている事実の、一覧に�
     );
     const kept = tree.items[0]!;
     assert.isTrue("how" in kept && kept.how.type === "condition");
+  });
+});
+
+describe("下書きの how を計画の how にする（action-definition.value.ts の How）", () => {
+  it("待つ条件の、待ち始めたより後だけを見るかと待つ見込み、人がやる場所、書き込みの作る場所を落とさない", () => {
+    const wait = { text: "2〜3 営業日", minDays: 2, maxDays: 3, businessDays: true };
+    const tree = treeOf(
+      {
+        type: "serial",
+        items: [
+          { type: "item", title: "レビューを待つ", due: null, completes: false, how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.review_submitted", label: "レビューが付く", afterStart: true, expectedWait: wait } },
+          { type: "item", title: "書類を出す", due: null, completes: false, how: { type: "human", place: { url: "https://www.nta.go.jp/", label: "国税庁のサイト" } } },
+          { type: "item", title: "issue を作る", due: null, completes: true, how: { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.comment", paramsJson: "{}", trigger: "on_request", placeUri: "github://me@github.com/acme/app" } },
+        ],
+      },
+      () => "easy",
+    );
+    assert.deepStrictEqual(
+      tree.items.map((entry) => ("how" in entry ? entry.how : null)),
+      [
+        { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.review_submitted", label: "レビューが付く", afterStart: true, expectedWait: wait },
+        { type: "human", place: { url: "https://www.nta.go.jp/", label: "国税庁のサイト" } },
+        { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.comment", paramsJson: "{}", trigger: "on_request", placeUri: "github://me@github.com/acme/app" },
+      ],
+    );
   });
 });

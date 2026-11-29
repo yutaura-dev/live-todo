@@ -6,7 +6,7 @@ import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/q
 import { decisionsTest, probability } from "../../llm/decision/test-double.js";
 import { unanswered } from "../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../llm/shared/errors.js";
-import { fromDrafts } from "../../domain/plan/plan.js";
+import { type Definition, fromDrafts } from "../../domain/plan/plan.js";
 import { complete, create, revisePlan, setDue, type Task } from "../../domain/task/task.js";
 import { StoreDatabase } from "../../store/database.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
@@ -44,6 +44,21 @@ const withTediousItem = (task: Task) =>
     const { plan } = fromDrafts({ type: "serial", items: [{ title: "請求書を作る", effort: "tedious", due: null, completes: true, how: { type: "human" } }] }, () => "t1-a1");
     return yield* saved(yield* revisePlan(task, { kind: "agent" }, plan));
   });
+const withPlan = (task: Task, items: ReadonlyArray<Definition>) =>
+  Effect.gen(function* () {
+    let n = 0;
+    const { plan } = fromDrafts({ type: "serial", items }, () => `t1-a${++n}`);
+    return yield* saved(yield* revisePlan(task, { kind: "agent" }, plan));
+  });
+const waitFor = (expectedWait: { text: string; minDays: number; maxDays: number; businessDays: boolean } | null): Definition => ({
+  title: "承認を待つ",
+  effort: "easy",
+  due: null,
+  completes: false,
+  how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.review_submitted", label: "レビューが付く", afterStart: true, expectedWait },
+});
+const due = (earliest: string, latest = earliest) => ({ text: earliest, earliest, latest, precision: "日" as const });
+
 const refreshOn = (today: string, task: Task) =>
   Effect.gen(function* () {
     return yield* (yield* Prioritizer).refresh(task);
@@ -247,5 +262,44 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
       const next = yield* refreshOn("2026-11-30", first);
       assert.strictEqual(next.history.length, first.history.length + 1);
       assert.deepStrictEqual(next.history.at(-1)?.changes, [{ field: "優先度", before: "期日の確認待ち（過ぎそう）", after: "期日の確認待ち（過ぎた）", target: null }]);
+    }).pipe(Effect.provide(withoutAi())));
+
+  it.effect(specOf(Spec.decideByRule) + "（幅のある期日は、いちばん早い日ではなく真ん中を期日とみなす）", () =>
+    Effect.gen(function* () {
+      const task = yield* newTask(null);
+      yield* (yield* Prioritizer).refresh(yield* saved(yield* setDue(task, user, { text: "来週中", earliest: "2026-11-29T03:00:00.000Z", latest: "2026-12-09T03:00:00.000Z", precision: "週" })));
+      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "10 日以内", reason: "期日まで 6 日" });
+    }).pipe(Effect.provide(withoutAi())));
+
+  it.effect(specOf(Spec.decideByRule) + "（待つ条件の見込みを、期日までの余裕から引く）", () =>
+    Effect.gen(function* () {
+      const task = yield* newTask("2026-12-04T03:00:00.000Z");
+      yield* (yield* Prioritizer).refresh(yield* withPlan(task, [waitFor({ text: "5 日ほど", minDays: 3, maxDays: 5, businessDays: false })]));
+      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "3 日以内", reason: "期日まで 6 日で、待つ見込みが 5 日" });
+    }).pipe(Effect.provide(withoutAi())));
+
+  it.effect(specOf(Spec.judge) + "（見込みの分からない待ちがあれば、期日があっても規則では決めず Decisions が判定する）", () => {
+    const { fake, layer } = withAi({
+      [priorityLevelQuestion.purpose]: () => ({ now: probability(0.05), today: probability(0.05), within3: probability(0.9), within10: probability(0.9), within30: probability(0.95) }),
+    });
+    return Effect.gen(function* () {
+      const task = yield* newTask("2026-12-04T03:00:00.000Z");
+      yield* (yield* Prioritizer).refresh(yield* withPlan(task, [waitFor(null)]));
+      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "3 日以内", reason: "判定した" });
+      assert.deepStrictEqual(fake.calls.map((call) => call.purpose), [priorityLevelQuestion.purpose]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(Spec.decideByRule) + "（まだの Action Item の期日のほうが余裕がなければ、その期日で決め、どの Action Item で決まったかを持つ）", () =>
+    Effect.gen(function* () {
+      const task = yield* newTask("2026-12-18T03:00:00.000Z");
+      yield* (yield* Prioritizer).refresh(
+        yield* withPlan(task, [
+          { title: "申請を出す", effort: "normal", due: due("2026-11-30T03:00:00.000Z"), completes: false, how: { type: "human" } },
+          { title: "報告する", effort: "easy", due: null, completes: true, how: { type: "human" } },
+        ]),
+      );
+      const p = yield* prioritizationOf;
+      assert.deepStrictEqual({ priority: p.priority, drivenByItemId: p.drivenByItemId }, { priority: { level: "3 日以内", reason: "「申請を出す」の期日まで 2 日で、手間が 1 日" }, drivenByItemId: "t1-a1" });
     }).pipe(Effect.provide(withoutAi())));
 });

@@ -45,5 +45,12 @@ const dayNumber = (date: string) => {
   return Date.UTC(y, m - 1, d) / 86_400_000;
 };
 
-/** 今日（その地域の日付）から、期日のいちばん早い日時を同じ地域の日付に直した日までの日数 */
+/** 判断表「期日とみなす日」。いちばん早い日・いちばん遅い日までの日数の真ん中（割り切れなければ早いほう） */
+export const dueDayOf = (earliestDays: number, latestDays: number): number => Math.floor((earliestDays + latestDays) / 2);
+
+/** 今日から、幅のある期日の真ん中までの日数（いちばん早い日では急がせすぎ、いちばん遅い日では間に合わないことがあるため。priority.value.ts） */
+export const dueDaysUntil = (today: string, due: { readonly earliest: string; readonly latest: string }, timeZone: string): number =>
+  dueDayOf(daysUntil(today, due.earliest, timeZone), daysUntil(today, due.latest, timeZone));
+
+/** 今日（その地域の日付）から、日時を同じ地域の日付に直した日までの日数 */
 export const daysUntil = (today: string, earliestIso: string, timeZone: string): number => dayNumber(localDate(earliestIso, timeZone)) - dayNumber(today);

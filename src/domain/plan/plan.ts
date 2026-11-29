@@ -22,11 +22,21 @@ export type Option = {
   readonly unclear?: ReadonlyArray<Aspect> | undefined;
   readonly then: { readonly type: "planned"; readonly plan: DraftTree } | { readonly type: "planLater"; readonly direction: string };
 };
+/** 待つ見込み（長いほうの日数で優先度の余裕から引く。分からなければ null） */
+export type WaitEstimate = { readonly text: string; readonly minDays: number; readonly maxDays: number; readonly businessDays: boolean };
+// 場所・待つ見込みなどを省けるのは、これらを持つ前に保存した計画を読めるようにするため
 export type How =
-  | { readonly type: "human" }
+  | { readonly type: "human"; readonly place?: { readonly url: string; readonly label: string } | null | undefined }
   | { readonly type: "claude"; readonly tools: "読むだけ" | "直す"; readonly trigger: "on_request" | "auto"; readonly subjectUri?: string | null | undefined }
-  | { readonly type: "condition"; readonly subjectUri: string; readonly name: string; readonly label: string }
-  | { readonly type: "write"; readonly subjectUri: string; readonly operation: string; readonly paramsJson: string; readonly trigger: "on_request" | "auto" }
+  | {
+      readonly type: "condition";
+      readonly subjectUri: string;
+      readonly name: string;
+      readonly label: string;
+      readonly afterStart?: boolean | undefined;
+      readonly expectedWait?: WaitEstimate | null | undefined;
+    }
+  | { readonly type: "write"; readonly subjectUri: string; readonly operation: string; readonly paramsJson: string; readonly trigger: "on_request" | "auto"; readonly placeUri?: string | null | undefined }
   | {
       readonly type: "decision";
       readonly kind: "確かめる" | "選ぶ";
@@ -71,11 +81,18 @@ const suspendedGroup = Schema.suspend((): Schema.Codec<PlanGroup> => PlanGroupSc
 const Trigger = Schema.Literals(["on_request", "auto"]);
 const PointSchema = Schema.Struct({ aspect: Aspect, detail: Schema.String });
 const HowSchema = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("human") }),
+  Schema.Struct({ type: Schema.Literal("human"), place: Schema.optional(Schema.NullOr(Schema.Struct({ url: Schema.String, label: Schema.String }))) }),
   // 直す対象（PR の uri）。対象を持つ前に保存した計画も読めるよう、なくてもよい
   Schema.Struct({ type: Schema.Literal("claude"), tools: Schema.Literals(["読むだけ", "直す"]), trigger: Trigger, subjectUri: Schema.optional(Schema.NullOr(Schema.String)) }),
-  Schema.Struct({ type: Schema.Literal("condition"), subjectUri: Schema.String, name: Schema.String, label: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("write"), subjectUri: Schema.String, operation: Schema.String, paramsJson: Schema.String, trigger: Trigger }),
+  Schema.Struct({
+    type: Schema.Literal("condition"),
+    subjectUri: Schema.String,
+    name: Schema.String,
+    label: Schema.String,
+    afterStart: Schema.optional(Schema.Boolean),
+    expectedWait: Schema.optional(Schema.NullOr(Schema.Struct({ text: Schema.String, minDays: Schema.Number, maxDays: Schema.Number, businessDays: Schema.Boolean }))),
+  }),
+  Schema.Struct({ type: Schema.Literal("write"), subjectUri: Schema.String, operation: Schema.String, paramsJson: Schema.String, trigger: Trigger, placeUri: Schema.optional(Schema.NullOr(Schema.String)) }),
   Schema.Struct({
     type: Schema.Literal("decision"),
     kind: Schema.Literals(["確かめる", "選ぶ"]),

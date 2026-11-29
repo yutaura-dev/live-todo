@@ -62,17 +62,16 @@ const PLAN_FAILED_NOTE = "計画を立てられなかった。確かめる";
 const briefWithFailure = (brief: string | null) =>
   brief === null || brief.trim() === "" ? PLAN_FAILED_NOTE : brief.endsWith(PLAN_FAILED_NOTE) ? brief : `${brief}\n${PLAN_FAILED_NOTE}`;
 
-/** 下書きの how を、計画の how にする（場所・待つ見込みは、それぞれの縦の一本で足す） */
 const howOf = (how: HowDraft, effortOf: (item: ItemDraft) => Effort): How => {
   switch (how.type) {
     case "human":
-      return { type: "human" };
+      return { type: "human", place: how.place };
     case "claude":
       return { type: "claude", tools: how.tools, trigger: how.trigger, subjectUri: how.subjectUri };
     case "condition":
-      return { type: "condition", subjectUri: how.subjectUri, name: how.name, label: how.label };
+      return { type: "condition", subjectUri: how.subjectUri, name: how.name, label: how.label, afterStart: how.afterStart, expectedWait: how.expectedWait };
     case "write":
-      return { type: "write", subjectUri: how.subjectUri, operation: how.operation, paramsJson: how.paramsJson, trigger: how.trigger };
+      return { type: "write", subjectUri: how.subjectUri, operation: how.operation, paramsJson: how.paramsJson, trigger: how.trigger, placeUri: how.placeUri };
     case "decision":
       return {
         type: "decision",
@@ -90,7 +89,7 @@ const howOf = (how: HowDraft, effortOf: (item: ItemDraft) => Effort): How => {
 const isItem = (entry: PlanDraft["items"][number]): entry is ItemDraft => entry.type === "item";
 const isGroup = (entry: PlanDraft["items"][number]): entry is PlanDraft => entry.type === "serial" || entry.type === "parallel";
 
-function treeOf(draft: PlanDraft, effortOf: (item: ItemDraft) => Effort): DraftTree {
+export function treeOf(draft: PlanDraft, effortOf: (item: ItemDraft) => Effort): DraftTree {
   return {
     type: draft.type,
     items: draft.items.flatMap((entry): DraftTree["items"][number][] => {
