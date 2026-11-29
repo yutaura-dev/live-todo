@@ -2,6 +2,7 @@ import { Context, Effect, Layer, Option } from "effect";
 import {
   type ActionItem,
   chooseOption,
+  rechooseOption,
   completeItem,
   type Definition,
   type DraftTree,
@@ -44,7 +45,8 @@ export type PlanAction =
   | { readonly _tag: "CompleteItem"; readonly itemId: string }
   | { readonly _tag: "ReopenItem"; readonly itemId: string }
   | { readonly _tag: "SkipItem"; readonly itemId: string }
-  | { readonly _tag: "ChooseOption"; readonly itemId: string; readonly option: number };
+  | { readonly _tag: "ChooseOption"; readonly itemId: string; readonly option: number }
+  | { readonly _tag: "RechooseOption"; readonly itemId: string; readonly option: number };
 
 const agent = { kind: "agent" } as const;
 const user = { kind: "user" } as const;
@@ -310,12 +312,14 @@ export class Planner extends Context.Service<
                 ? reopenItem(plan, action.itemId, user)
                 : action._tag === "SkipItem"
                   ? skipItem(plan, action.itemId, user)
-                  : chooseOption(plan, action.itemId, action.option, user, nextId)
+                  : action._tag === "ChooseOption"
+                    ? chooseOption(plan, action.itemId, action.option, user, nextId)
+                    : rechooseOption(plan, action.itemId, action.option, user, nextId)
           ).pipe(Effect.result);
           if (changed._tag === "Failure") return { ok: false, reason: changed.failure.reason } as const;
           let next = changed.success;
           // 選んでから考える選択肢なら、その方針で先の計画を書いて枝に入れる（書けなければ、枝は空のまま完了条件は未定）
-          if (action._tag === "ChooseOption") {
+          if (action._tag === "ChooseOption" || action._tag === "RechooseOption") {
             const how = itemsOf(plan).find((item) => item.id === action.itemId)?.definition.how;
             const option = how?.type === "decision" ? how.options[action.option] : undefined;
             if (option?.then.type === "planLater") {

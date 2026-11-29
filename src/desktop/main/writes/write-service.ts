@@ -9,7 +9,7 @@ import {
   uncheck as uncheckEffect,
   written as writtenEffect,
 } from "../../../domain/completion-effect/completion-effect.js";
-import { completeByWrite, effectsOf, itemsOf, type PlanGroup, replaceEffect, turnOf } from "../../../domain/plan/plan.js";
+import { autoRequestWrite, completeByWrite, effectsOf, itemsOf, type PlanGroup, replaceEffect, turnOf } from "../../../domain/plan/plan.js";
 import { confirmCompletion, finishCompletion, noteEffects, receive, type Task } from "../../../domain/task/task.js";
 import { approve, cancel, fail, interrupt, requestWrite, settle, succeed, Write } from "../../../domain/write/write.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
@@ -288,7 +288,8 @@ export class WriteService extends Context.Service<
             const own = new Set((yield* items.findMany(task.sourceItemIds)).map((fact) => fact.uri));
             for (const item of itemsOf(task.plan!)) {
               const how = item.definition.how;
-              if (how.type !== "write" || how.trigger !== "auto" || item.status !== "まだ" || turnOf(task.plan!, item.id) !== "番が来ている") continue;
+              if (how.type !== "write") continue;
+              if (Option.isNone(yield* autoRequestWrite(task.plan!, item.id, app).pipe(Effect.option))) continue;
               const level = WRITE_OPERATIONS.find((op) => op.name === how.operation)?.level ?? "外への書き込み（本番）";
               const limit = limitOf(policy, how.operation);
               const decision = allowed(level, limit, own.has(how.subjectUri) ? "その Task の事実そのもの" : "ほかの対象（同じアカウントでも）");

@@ -369,6 +369,16 @@ describe("計画", () => {
     await waitFor(() => assert.deepStrictEqual(sent.at(-1), { _tag: "PlanAction", id: "t1", action: { _tag: "CompleteItem", itemId: "a1" } }));
   });
 
+  it("選んだあとの分かれ道は、ほかの選択肢を押すと選び直すよう送る", async () => {
+    const chosenRows = planRows.map((row) => (row.id === "a2" ? { ...row, turn: "済んだ" as const, chosen: 0 } : row));
+    const fake = fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: chosenRows } } : undefined));
+    const plan = await openFirst(fake.api);
+    fireEvent.click(within(plan).getByRole("button", { name: "調べる" }));
+    await waitFor(() => assert.isNotNull(within(plan).getByText(/選び直すと/)));
+    fireEvent.click(within(plan).getByRole("button", { name: "「調べる」に選び直す" }));
+    await waitFor(() => assert.deepStrictEqual(fake.sent.at(-1), { _tag: "PlanAction", id: "t1", action: { _tag: "RechooseOption", itemId: "a2", option: 1 } }));
+  });
+
   it("番待ちの分かれ道は、選択肢を見せるが選べない", async () => {
     const plan = await openFirst(fakeApi(cards).api);
     assert.isTrue((within(plan).getByRole("button", { name: "merge する" }) as HTMLButtonElement).disabled);

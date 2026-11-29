@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Button, Pill } from "../../design/components.js";
 import type { PlanRow } from "../shared/api.js";
 import type { PanelCommand } from "./TaskPanel.js";
@@ -10,8 +11,9 @@ const HOW_LABELS = { human: null, claude: "Claude Code", condition: "待つ", wr
  * 分かれ道で選ぶための材料。選ぶ分かれ道は選択肢ごとの得るもの・失うものと AI のおすすめ、確かめる分かれ道は確かめ方を見せる。
  * おすすめがあっても選ぶのはユーザーなので、どの選択肢にも同じ形のボタンを置く（おすすめだけを押しやすくしない）。
  */
-function DecisionBody(props: { row: PlanRow; canChoose: boolean; onChoose: (index: number) => void }) {
+function DecisionBody(props: { row: PlanRow; canChoose: boolean; canRechoose: boolean; onChoose: (index: number) => void; onRechoose: (index: number) => void }) {
   const { row } = props;
+  const [rechoosing, setRechoosing] = useState<number | null>(null);
   const decision = row.decision;
   const options = decision?.options ?? row.options.map((label) => ({ label, gains: [], costs: [], unclear: [], then: "" }));
   return (
@@ -66,9 +68,28 @@ function DecisionBody(props: { row: PlanRow; canChoose: boolean; onChoose: (inde
               )}
               {option.unclear.length > 0 && <p className="ui-sub">判断できなかった観点: {option.unclear.join("、")}</p>}
               {option.then && <p className="ui-option-then">{option.then}</p>}
-              <Button size="sm" tone={row.chosen === index ? "primary" : "secondary"} className="ui-self-start" disabled={!props.canChoose} onClick={() => props.onChoose(index)}>
+              <Button
+                size="sm"
+                tone={row.chosen === index ? "primary" : "secondary"}
+                className="ui-self-start"
+                disabled={!(props.canChoose || (props.canRechoose && row.chosen !== index))}
+                onClick={() => (props.canChoose ? props.onChoose(index) : setRechoosing(index))}
+              >
                 {option.label}
               </Button>
+              {rechoosing === index && (
+                <div className="ui-stack-4" role="alert">
+                  <p className="ui-sub">選び直すと、前に選んだ枝のまだの項目はやらなくなります（AI が作業中なら止めます）。済んだ項目は残ります</p>
+                  <div className="ui-row">
+                    <Button size="sm" tone="primary" onClick={() => (setRechoosing(null), props.onRechoose(index))}>
+                      「{option.label}」に選び直す
+                    </Button>
+                    <Button size="sm" tone="quiet" onClick={() => setRechoosing(null)}>
+                      やめる
+                    </Button>
+                  </div>
+                </div>
+              )}
             </li>
           );
         })}
@@ -158,7 +179,9 @@ export function PlanView(props: {
                     <DecisionBody
                       row={row}
                       canChoose={props.open && row.turn === "番が来ている"}
+                      canRechoose={props.open && row.chosen !== null}
                       onChoose={(index) => props.onCommand({ _tag: "PlanAction", action: { _tag: "ChooseOption", itemId: row.id, option: index } })}
+                      onRechoose={(index) => props.onCommand({ _tag: "PlanAction", action: { _tag: "RechooseOption", itemId: row.id, option: index } })}
                     />
                   )}
                 </div>
