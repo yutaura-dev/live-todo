@@ -18,7 +18,8 @@ export type PanelCommand =
   | { _tag: "SetPriority"; level: PriorityLevel }
   | { _tag: "SetDue"; due: DueDate | null }
   | { _tag: "SplitOut"; itemIds: ReadonlyArray<string>; title: string }
-  | { _tag: "MergeInto"; into: string };
+  | { _tag: "MergeInto"; into: string }
+  | { _tag: "DetachFact"; sourceItemId: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const localDateOf = (iso: string) => {
@@ -205,6 +206,9 @@ export function TaskPanel(props: {
                   <span className="ui-sub">{fact.lines.join("・")}</span>
                   {!fact.present && <span className="ui-sub">（元の項目は見えなくなりました）</span>}
                 </span>
+                <Button tone="quiet" size="sm" aria-label="この Task から外す" onClick={() => props.onCommand({ _tag: "DetachFact", sourceItemId: fact.id })}>
+                  外す
+                </Button>
               </li>
             ))}
           </ul>
