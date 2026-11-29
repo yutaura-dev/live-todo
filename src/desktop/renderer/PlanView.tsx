@@ -14,6 +14,8 @@ function DecisionBody(props: { row: PlanRow; canChoose: boolean; onChoose: (inde
   const { row } = props;
   const decision = row.decision;
   const options = decision?.options ?? row.options.map((label) => ({ label, gains: [], costs: [], unclear: [], then: "" }));
+  // 名前の重なる選択肢を前の形で保存した計画もあるので、名前が合う最初の 1 つにだけ印を付ける
+  const recommendedIndex = decision?.recommendation ? options.findIndex((option) => option.label === decision.recommendation?.label) : -1;
   return (
     <div className="ui-decision-body">
       {decision?.kind === "確かめる" && decision.howToCheck && (
@@ -23,6 +25,7 @@ function DecisionBody(props: { row: PlanRow; canChoose: boolean; onChoose: (inde
         </div>
       )}
       {decision?.kind === "選ぶ" &&
+        decision.compared &&
         (decision.recommendation ? (
           <div className="ui-ai">
             <p className="ui-ai-label">AI のおすすめ</p>
@@ -35,9 +38,9 @@ function DecisionBody(props: { row: PlanRow; canChoose: boolean; onChoose: (inde
         ))}
       <ul className="ui-options" aria-label={row.title}>
         {options.map((option, index) => {
-          const recommended = decision?.recommendation?.label === option.label;
+          const recommended = index === recommendedIndex;
           return (
-            <li key={option.label} className={`ui-option${recommended ? " ui-option--recommended" : ""}`}>
+            <li key={index} className={`ui-option${recommended ? " ui-option--recommended" : ""}`}>
               <p className="ui-option-head">
                 <strong>{option.label}</strong>
                 {recommended && <Pill tone="seiji">おすすめ</Pill>}

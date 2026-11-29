@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { Effect, Layer } from "effect";
+import { Deferred, Effect, Fiber, Layer, Option } from "effect";
 import * as Spec from "../../../../specs/recurring-task.spec.ts";
 import { StoreDatabase } from "../../../store/database.js";
 import { agentTest } from "../../../llm/agent/test-double.js";
@@ -11,7 +11,15 @@ import { Calendar } from "../prioritizer.js";
 import { SourceGateway } from "../sources/gateway.js";
 import { sequentialIds, TaskService } from "../task-service.js";
 import { WriteProvider } from "../writes/write-provider.js";
-import { RecurringService, type RecurringInput } from "./recurring-service.js";
+import { RecurringService, recurringTasks, type RecurringInput } from "./recurring-service.js";
+import { blockingNowQuestion, priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
+import { decisionsTest } from "../../../llm/decision/test-double.js";
+import { DocumentStore } from "../../../store/document-store.js";
+import { PrioritizationStore } from "../../../store/prioritization-store.js";
+import { SourceItemStore } from "../../../store/source-item-store.js";
+import { TaskStore } from "../../../store/task-store.js";
+import { AiServices } from "../ai/ai-services.js";
+import { Prioritizer } from "../prioritizer.js";
 
 const clock = { today: "2026-11-29" };
 const calendar = Layer.succeed(Calendar, Calendar.of({ today: Effect.sync(() => clock.today), timeZone: "Asia/Tokyo" }));
@@ -159,4 +167,41 @@ describe("RecurringService（定期の Task の決まりを持ち、回が来た
       assert.deepStrictEqual(yield* recurring.define({ ...invoice, title: " " }, "作る"), { ok: false, reason: "タイトルが要る" });
       assert.deepStrictEqual(yield* recurring.pause("missing"), { ok: false, reason: "定期の Task が見つかりません" });
     }).pipe(Effect.provide(layer)));
+
+  it.effect("回を作っている途中で消した決まりは、消したまま残り、その回の Task も作らない", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const refused = { now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") };
+    const waitThenRefuse = () =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(reached, undefined);
+        yield* Deferred.await(gate);
+        return refused;
+      });
+    const d = decisionsTest({ [priorityLevelQuestion.purpose]: waitThenRefuse, [blockingNowQuestion.purpose]: () => Effect.map(waitThenRefuse(), () => ({ now: unanswered("Refused") })) });
+    const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+    const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(AiServices.fromContext.pipe(Layer.provide(d.layer))), Layer.provideMerge(calendar));
+    const blocking = RecurringService.layer.pipe(Layer.provideMerge(Layer.mergeAll(prioritizer, sequentialIds("t")).pipe(Layer.provideMerge(stores))));
+    const weekly: RecurringInput = { title: "週報を書く", note: "", steps: [], schedule: { rule: { type: "毎月", day: 1 }, advanceDays: 0, dueAfterDays: null } };
+    return Effect.gen(function* () {
+      yield* on("2026-11-29");
+      const recurring = yield* RecurringService;
+      const store = yield* TaskStore;
+      const a = yield* recurring.define(weekly, "見送る");
+      const b = yield* recurring.define({ ...weekly, title: "請求書を送る" }, "見送る");
+      if (!a.ok || !b.ok) return assert.fail("決まりを登録できなかった");
+      yield* on("2026-12-01");
+      const checking = yield* Effect.forkChild(recurring.check());
+      yield* Deferred.await(reached);
+      const first = (yield* store.listForBoard())[0]?.recurrence?.recurringTaskId;
+      const other = first === a.value.id ? b.value.id : a.value.id;
+      assert.isTrue((yield* recurring.remove(other)).ok);
+      yield* Deferred.succeed(gate, undefined);
+      const created = yield* Fiber.join(checking);
+      assert.deepStrictEqual(
+        { created: created.length, status: Option.map(yield* recurringTasks.find(other), (rule) => rule.status), fromOther: (yield* store.listForBoard()).filter((task) => task.recurrence?.recurringTaskId === other).length },
+        { created: 1, status: Option.some("消した"), fromOther: 0 },
+      );
+    }).pipe(Effect.provide(blocking));
+  });
 });

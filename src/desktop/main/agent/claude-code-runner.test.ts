@@ -122,6 +122,26 @@ describe("ClaudeCodeRunner", () => {
       assert.deepStrictEqual(fresh.at(-1), { type: "やめた", reason: "うまくいかなかった" });
     }));
 
+  it.effect("新しい会話で Claude Code が起動できなかったら、会話が始まったとは知らせない（ない会話を続けようとしないように）", () =>
+    Effect.gen(function* () {
+      const handlers: Array<(error: Error) => void> = [];
+      const child: ChildLike = {
+        stdin: { end: () => undefined },
+        stdout: { on: () => undefined },
+        on: (event: string, cb: (value: never) => void) => void (event === "error" && handlers.push(cb as (error: Error) => void)),
+        kill: () => undefined,
+      };
+      const runner = ClaudeCodeRunner.make({
+        env: {},
+        workRoot: "/work",
+        newSessionId: () => "new-1",
+        ensureDir: () => undefined,
+        spawn: () => (setTimeout(() => handlers.forEach((cb) => cb(new Error("spawn claude ENOENT"))), 0), child),
+      });
+      const events = yield* Stream.runCollect(runner.run(request));
+      assert.deepStrictEqual(events, [{ type: "やめた", reason: "うまくいかなかった" }]);
+    }));
+
   it.effect("作業場所のない直す作業は、起動しない（fail closed）", () =>
     Effect.gen(function* () {
       let spawned = false;

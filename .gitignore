@@ -19,6 +19,13 @@ node_modules/
 /mail-eval-personal.json
 /mail-eval-results-*.json
 /plan-eval-results-*.json
+# ベンチマークで AI を呼んだ費用の台帳（src/bench/cost-ledger.ts）
+/bench-costs.jsonl
+# ベンチマークで呼んだ結果のキャッシュ（src/bench/replay-cache.ts）
+/bench-cache.jsonl
+# ベンチマークの実データのケースと、走らせた結果（実データを含むのでコミットしない）
+/bench-data/
+/bench-results/
 /.mail-eval-work/
 /spike/*/data/
 

@@ -27,7 +27,13 @@ export const backoffAfter = (failures: number) => Duration.min(Duration.times(IN
 export type SyncOutcome = { accountId: string; result: "取り込めた" | "まだ" | "取り込めなかった"; changedTaskIds: ReadonlyArray<string> };
 
 /** つないでいるアカウントのうち、時刻が来たものを取り込み、届いた事実を振り分ける */
-export class SyncRunner extends Context.Service<SyncRunner, { runOnce(): Effect.Effect<ReadonlyArray<SyncOutcome>, StoreCorrupted> }>()("live-todo/desktop/SyncRunner") {
+export class SyncRunner extends Context.Service<
+  SyncRunner,
+  {
+    runOnce(): Effect.Effect<ReadonlyArray<SyncOutcome>, StoreCorrupted>;
+    retryPending(): Effect.Effect<ReadonlyArray<string>, StoreCorrupted>;
+  }
+>()("live-todo/desktop/SyncRunner") {
   static readonly layer = Layer.effect(
     SyncRunner,
     Effect.gen(function* () {
@@ -61,7 +67,7 @@ export class SyncRunner extends Context.Service<SyncRunner, { runOnce(): Effect.
           return yield* Effect.forEach(connected, runAccount);
         }).pipe(Effect.provideService(DocumentStore, docs));
 
-      return SyncRunner.of({ runOnce });
+      return SyncRunner.of({ runOnce, retryPending: () => delivery.retryPending() });
     }),
   );
 }

@@ -50,7 +50,7 @@ describe("Decisions（確率付きの判定を、問いの定義から 1 回の�
         version: 3,
         modelId: "decisions-test",
         answers: { urgent: { _tag: "Answered", probabilities: { true: 0.9 } }, kind: { _tag: "Answered", probabilities: { a: 0.7, b: 0.3 } } },
-        usage: { inputTokens: 12, outputTokens: 2 },
+        usage: { inputTokens: 12, outputTokens: 2, cacheReadTokens: null, cacheWriteTokens: null },
       });
       assert.deepStrictEqual(fake.calls[0]?.state, { text: "今日中に返事がほしい" });
     }).pipe(Effect.provide(fake.layer));

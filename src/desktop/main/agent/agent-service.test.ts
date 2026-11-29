@@ -1,11 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { DateTime, Effect, Fiber, Layer, Option, Stream } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import * as RunSpec from "../../../../specs/agent-run.spec.ts";
 import * as ItemSpec from "../../../../specs/action-item.spec.ts";
 import { type Definition, fromDrafts, turnOf } from "../../../domain/plan/plan.js";
-import { complete, create, revisePlan } from "../../../domain/task/task.js";
+import { complete, create, receive, revisePlan } from "../../../domain/task/task.js";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
@@ -30,7 +30,7 @@ type WorkspaceScript = { prepare?: () => Effect.Effect<PreparedFix, FixWorkspace
 const PREPARED: PreparedFix = { cwd: "/work/task-t1/fix", repository: "acme/app", headRef: "fix-login", headSha: "head1" };
 
 function layerWith(
-  opts: { events?: (request: AgentRunRequest) => Stream.Stream<AgentEvent>; rewrite?: () => ReturnType<typeof answered> | ReturnType<typeof unanswered>; inactive?: boolean; workspace?: WorkspaceScript } = {},
+  opts: { events?: (request: AgentRunRequest) => Stream.Stream<AgentEvent>; rewrite?: () => ReturnType<typeof answered> | ReturnType<typeof unanswered> | Effect.Effect<ReturnType<typeof answered>>; inactive?: boolean; workspace?: WorkspaceScript } = {},
 ) {
   const prepared: Array<{ taskId: string; pullUrl: string }> = [];
   const workspace = Layer.succeed(
@@ -343,6 +343,36 @@ describe("AgentService（計画の Claude Code の Action Item）", () => {
       yield* (yield* Planner).act("t1", { _tag: "CompleteItem", itemId: "a1" });
       yield* service.settleFinished("t1");
       assert.deepStrictEqual((yield* service.runsOf("t1")).map((r) => [r.status, r.stopReason]), [["取り消した", "ユーザーが済ませた"]]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("成果を Task の言葉にしているあいだに入った Task の変更は、成果を届けたあとも残る", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer } = layerWith({
+      rewrite: () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(reached, undefined);
+          yield* Deferred.await(gate);
+          return answered({ title: null, brief: "CI は型エラーで落ちている。直すか決める", plan: null });
+        }),
+    });
+    return Effect.gen(function* () {
+      yield* seed();
+      const service = yield* AgentService;
+      yield* service.ask("t1", "なぜ CI が落ちている？");
+      const draining = yield* Effect.forkChild(drain);
+      yield* Deferred.await(reached);
+      yield* (yield* TaskStore).save(yield* receive(yield* taskOf, { kind: "agent" }, "事実", { title: "CI の型エラーを直す" }, "fact:s1"));
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(draining);
+      const task = yield* taskOf;
+      const [run] = yield* service.runsOf("t1");
+      const result = `agent-result:${run?.id}`;
+      assert.deepStrictEqual(
+        { title: task.title, brief: task.brief, causes: task.history.map((activity) => activity.cause).filter((cause) => cause === "fact:s1" || cause === result) },
+        { title: "CI の型エラーを直す", brief: "CI は型エラーで落ちている。直すか決める", causes: ["fact:s1", result] },
+      );
     }).pipe(Effect.provide(layer));
   });
 });
