@@ -204,6 +204,14 @@ describe("追う項目が片付いたときに、やめるか続けるかを聞�
       assert.include(stdin, "PR が merge されました");
     }));
 
+  it.effect("聞くときも、直す作業と同じ sandbox に閉じ込め、作業場所の設定のフックを動かさない（AI が書き換えた作業場所で再開するため）", () =>
+    Effect.gen(function* () {
+      const { calls } = yield* ask("やめる");
+      const { sandbox, disableAllHooks } = settingsOf(calls[0]!.args) as ReturnType<typeof settingsOf> & { disableAllHooks?: boolean };
+      assert.deepStrictEqual([sandbox.enabled, sandbox.failIfUnavailable, sandbox.allowUnsandboxedCommands, disableAllHooks], [true, true, false, true]);
+      assert.include(sandbox.filesystem.denyRead!, "/data");
+    }));
+
   it.effect("決まった形でない答えは、答えが返らないにする（fail closed）", () =>
     Effect.gen(function* () {
       assert.strictEqual((yield* ask("たぶん続けるのがよい")).answer._tag, "Unanswered");
@@ -245,9 +253,9 @@ describe("直す作業の Claude Code の起動のしかた（ADR-0012）", () =
     assert.isFalse(allowed.some((rule) => rule.includes(",")), allowed.join(" "));
   });
 
-  it("Bash を sandbox に閉じ込め、起動できなければ止め、sandbox の外では動かさない", () => {
-    const { sandbox } = settingsOf(args);
-    assert.deepStrictEqual([sandbox.enabled, sandbox.failIfUnavailable, sandbox.allowUnsandboxedCommands], [true, true, false]);
+  it("Bash を sandbox に閉じ込め、起動できなければ止め、sandbox の外では動かさない。フックも動かさない", () => {
+    const { sandbox, disableAllHooks } = settingsOf(args) as ReturnType<typeof settingsOf> & { disableAllHooks?: boolean };
+    assert.deepStrictEqual([sandbox.enabled, sandbox.failIfUnavailable, sandbox.allowUnsandboxedCommands, disableAllHooks], [true, true, false, true]);
   });
 
   it("通信は npm・yarn のレジストリだけ、書けるのはパッケージのキャッシュだけにする", () => {

@@ -63,6 +63,11 @@ export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onComman
                 </span>
               )}
             </span>
+            {account.status === "つなぎ直しが要る" && (
+              <Button size="sm" onClick={() => void props.onCommand({ _tag: "ReconnectAccount", id: account.id })}>
+                つなぎ直す
+              </Button>
+            )}
             {account.status !== "外した" && (
               <Button size="sm" tone="quiet" onClick={() => void props.onCommand({ _tag: "RemoveAccount", id: account.id })}>
                 外す

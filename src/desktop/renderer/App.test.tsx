@@ -340,6 +340,15 @@ describe("アカウント", () => {
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddGitHubAccount", key: "work", label: "会社の GitHub" }]));
   });
 
+  it("つなぎ直しが要るアカウントは、確かめてからつなぎ直せる", async () => {
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る", problem: "トークンが切れた", secrets: ["LIVE_TODO_SECRET_GITHUB_WORK_TOKEN"] }] };
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, inbox);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    fireEvent.click(await screen.findByRole("button", { name: "つなぎ直す" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ReconnectAccount", id: "github-work" }]));
+  });
+
   it("つないでいるのに取り込みを止めているアカウントは、止めていることと、再開のしかたを出す", async () => {
     const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "止めている" }] };
     const { api } = fakeApi(cards, undefined, {}, inbox);

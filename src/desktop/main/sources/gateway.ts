@@ -29,7 +29,7 @@ export type GitHubScope = typeof GitHubScope.Type;
 export const GmailScope = Schema.Struct({ kind: Schema.Literal("gmail"), email: Schema.String });
 
 /** Slack はブラウザのセッション（xoxc- のトークンと d の Cookie）で読む（ADR-0010）。秘密は .env.local の名前だけを持つ。User-Agent はセッションを取ったブラウザのもの */
-export const SlackScope = Schema.Struct({ kind: Schema.Literal("slack"), workspace: Schema.String, userAgent: Schema.String, secret: Schema.String, cookieSecret: Schema.String });
+export const SlackScope = Schema.Struct({ kind: Schema.Literal("slack"), workspace: Schema.String, userAgent: Schema.String, secret: Schema.String, cookieSecret: Schema.String, userId: Schema.optional(Schema.String), team: Schema.optional(Schema.String) });
 export type SlackScope = typeof SlackScope.Type;
 
 /** セッションを送る口。セッションか User-Agent が欠けていれば作らない（違う User-Agent で送ると全端末のログアウトを招くことがあるので、空のまま送らない。ADR-0010） */
