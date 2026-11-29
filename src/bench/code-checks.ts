@@ -9,6 +9,15 @@ const DUE_DATE = new RegExp(`^(?:works の )?(?:due の latest|due\\.latest) (?:
 const DUE_NULL = new RegExp(`^(?:works の )?due が null である${NOTE}$`);
 const COUNT = new RegExp(`^([A-Za-z_]+) がちょうど (\\d+) 件ある${NOTE}$`);
 const EMPTY = new RegExp(`^([A-Za-z_]+) が空配列である${NOTE}$`);
+const FIELD = String.raw`([A-Za-z_]+(?:\.[A-Za-z_]+)?)`;
+const NUM = String.raw`(\d+)`;
+const LITERALS = new RegExp(`^${FIELD} が((?:「[^」]+」(?: ?または ?)?)+)である${NOTE}$`);
+const IS_NULL = new RegExp(`^${FIELD} が null (である|でない)${NOTE}$`);
+/** 数の条件: N である・N または M である・N〜M のどれかである・N 以上でない・N 以下である・N 以上である・N でない */
+const NUMBER_CONDITION = String.raw`が (?:${NUM}(?: または ${NUM})? である|${NUM}〜${NUM} 日?のどれかである|${NUM} (以上でない|以下である|以上である|でない))`;
+const NUMBER = new RegExp(`^${FIELD} ${NUMBER_CONDITION}${NOTE}$`);
+const DAY_PLUS_DUE = new RegExp(`^rule\\.day に dueAfterDays(（null なら 0）)? ?を足した日${NOTE} ?${NUMBER_CONDITION}${NOTE}$`);
+const DAY_MINUS_ADVANCE = new RegExp(`^rule\\.day から advanceDays を引いた日${NOTE} ?${NUMBER_CONDITION}${NOTE}$`);
 
 /**
  * 決まった書き方の合否の条件だけをコードで判定する。一致しなければ null（採点役に回す）。
@@ -39,7 +48,51 @@ export function codeCheck(assertion: string, output: unknown): boolean | null {
     const expected = count[2] === undefined ? 0 : Number(count[2]);
     return arrays.length === 1 && Array.isArray(arrays[0]) && arrays[0].length === expected;
   }
+  const literals = assertion.match(LITERALS);
+  if (literals) {
+    const allowed = [...literals[2]!.matchAll(/「([^」]+)」/g)].map((m) => m[1]);
+    const value = fieldAt(output, literals[1]!);
+    return typeof value === "string" && allowed.includes(value);
+  }
+  const isNull = assertion.match(IS_NULL);
+  if (isNull) {
+    const value = fieldAt(output, isNull[1]!);
+    return isNull[2] === "である" ? value === null : value !== null && value !== undefined;
+  }
+  const number = assertion.match(NUMBER);
+  if (number) return satisfies(fieldAt(output, number[1]!), number.slice(2));
+  const plusDue = assertion.match(DAY_PLUS_DUE);
+  if (plusDue) {
+    const day = fieldAt(output, "rule.day");
+    const due = fieldAt(output, "dueAfterDays");
+    const days = due === null && plusDue[1] !== undefined ? 0 : due;
+    return typeof day === "number" && typeof days === "number" && satisfies(day + days, plusDue.slice(2));
+  }
+  const minusAdvance = assertion.match(DAY_MINUS_ADVANCE);
+  if (minusAdvance) {
+    const day = fieldAt(output, "rule.day");
+    const advance = fieldAt(output, "advanceDays");
+    return typeof day === "number" && typeof advance === "number" && satisfies(day - advance, minusAdvance.slice(1));
+  }
   return null;
+}
+
+/** 最上位からたどった欄の値（valuesAt と違い、入れ子の同じ名前の欄は拾わない。ない欄は undefined） */
+function fieldAt(output: unknown, path: string): unknown {
+  return path.split(".").reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), output);
+}
+
+/** NUMBER_CONDITION の捕まえた組（N・M・範囲の N・範囲の M・比べる N・比べ方）で数を判定する */
+function satisfies(value: unknown, groups: ReadonlyArray<string | undefined>): boolean {
+  if (typeof value !== "number") return false;
+  const [one, orOther, from, to, bound, comparison] = groups;
+  if (one !== undefined) return value === Number(one) || (orOther !== undefined && value === Number(orOther));
+  if (from !== undefined && to !== undefined) return value >= Number(from) && value <= Number(to);
+  const limit = Number(bound);
+  if (comparison === "以上でない") return value < limit;
+  if (comparison === "以下である") return value <= limit;
+  if (comparison === "以上である") return value >= limit;
+  return value !== limit;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

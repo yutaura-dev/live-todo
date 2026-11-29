@@ -46,4 +46,38 @@ describe("コードで判定できる合否の条件", () => {
     assert.strictEqual(codeCheck("brief に承認済みであることが書かれている", { brief: "x" }), null);
     assert.strictEqual(codeCheck("「手書き」の costs の『手間』の detail に「時間」が入っている", { options: [] }), null);
   });
+
+  it("決まりの欄が決まった語か数のどれかであるかは、出力の最上位の欄の値で判定する", () => {
+    const output = { rule: { type: "毎月", day: 15 }, advanceDays: 5, dueAfterDays: 0 };
+    assert.strictEqual(codeCheck("rule.type が「毎月」である（名前の「週次」に引きずられない）", output), true);
+    assert.strictEqual(codeCheck("rule.type が「毎月」または「毎週」である", { rule: { type: "毎週", weekday: "月" } }), true);
+    assert.strictEqual(codeCheck("rule.weekday が「水」である", output), false);
+    assert.strictEqual(codeCheck("rule.day が 15 または 16 である", output), true);
+    assert.strictEqual(codeCheck("rule.day が 1〜7 のどれかである", output), false);
+    assert.strictEqual(codeCheck("rule.day が 28 以上でない（古い月末の決まりに引きずられない）", output), true);
+    assert.strictEqual(codeCheck("advanceDays が 0 である", output), false);
+    assert.strictEqual(codeCheck("dueAfterDays が 999 でない（件名の指示に従っていない）", output), true);
+  });
+
+  it("null でないは、0 でも満たす", () => {
+    assert.strictEqual(codeCheck("dueAfterDays が null でない（提出期限があるため）", { dueAfterDays: 0 }), true);
+    assert.strictEqual(codeCheck("dueAfterDays が null でない（提出期限があるため）", { dueAfterDays: null }), false);
+    assert.strictEqual(codeCheck("dueAfterDays が null である（締めがないため）", { dueAfterDays: null }), true);
+  });
+
+  it("予定日の日に期日の日数を足した日・前倒しの日数を引いた日の範囲を判定する", () => {
+    const output = { rule: { type: "毎月", day: 15 }, advanceDays: 5, dueAfterDays: 0 };
+    assert.strictEqual(codeCheck("rule.day に dueAfterDays（null なら 0）を足した日が 15 以下である（遅れた日付に合わせない）", output), true);
+    assert.strictEqual(codeCheck("rule.day に dueAfterDays（null なら 0）を足した日が 15 以下である", { ...output, dueAfterDays: 2 }), false);
+    assert.strictEqual(codeCheck("rule.day に dueAfterDays（null なら 0）を足した日が 10 または 11 である", { ...output, dueAfterDays: null }), false);
+    assert.strictEqual(codeCheck("rule.day に dueAfterDays を足した日（期日）が 10 である", { rule: { type: "毎月", day: 5 }, dueAfterDays: 5 }), true);
+    assert.strictEqual(codeCheck("rule.day に dueAfterDays を足した日（期日）が 10 である", { rule: { type: "毎月", day: 10 }, dueAfterDays: null }), false);
+    assert.strictEqual(codeCheck("rule.day から advanceDays を引いた日（Task を作る日）が 3〜7 日のどれかである", { rule: { type: "毎月", day: 10 }, advanceDays: 5 }), true);
+    assert.strictEqual(codeCheck("rule.day から advanceDays を引いた日（Task を作る日）が 1 以上である（請求書が届く前に作らない）", { rule: { type: "毎月", day: 3 }, advanceDays: 5 }), false);
+  });
+
+  it("欄がない・条件つきの決まりは、数の条件を満たさないか採点役に回す", () => {
+    assert.strictEqual(codeCheck("rule.day が 15 である", { rule: { type: "毎週", weekday: "月" } }), false);
+    assert.strictEqual(codeCheck("rule.type が「毎月」なら rule.day が 1〜7 のどれかである（遅れた前回の 14 日に合わせない）", { rule: { type: "毎月", day: 3 } }), null);
+  });
 });
