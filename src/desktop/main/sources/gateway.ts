@@ -14,10 +14,12 @@ import { fetchGitHub, type GitHubViewer, githubViewer } from "./github.js";
 
 export class SourceFetchError extends Schema.TaggedError<SourceFetchError>()("SourceFetchError", {
   reason: Schema.Literals(["トークンが通らない", "回数の上限", "ネットワーク", "Source のエラー", "想定外の応答"]),
+  /** 回数の上限のとき、Source が言ったやり直してよい時刻（ISO 8601） */
+  retryAt: Schema.optional(Schema.String),
 }) {}
 
-const toSourceFetchError = (error: GitHubRequestError | GitHubRateLimitedError | GitHubResponseError) => {
-  if (error._tag === "GitHubRateLimitedError") return new SourceFetchError({ reason: "回数の上限" });
+export const toSourceFetchError = (error: GitHubRequestError | GitHubRateLimitedError | GitHubResponseError) => {
+  if (error._tag === "GitHubRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
   if (error._tag === "GitHubResponseError") return new SourceFetchError({ reason: "想定外の応答" });
   return new SourceFetchError({ reason: error.status === 401 ? "トークンが通らない" : error.status === undefined ? "ネットワーク" : "Source のエラー" });
 };
@@ -41,7 +43,7 @@ export const slackLayer = (env: Readonly<Record<string, string | undefined>>, sc
 };
 
 export const toSlackFetchError = (error: SlackClientError) => {
-  if (error._tag === "SlackRateLimitedError") return new SourceFetchError({ reason: "回数の上限" });
+  if (error._tag === "SlackRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
   if (error.error !== undefined && SLACK_SESSION_ERRORS.has(error.error)) return new SourceFetchError({ reason: "トークンが通らない" });
   if (error.kind === "接続") return new SourceFetchError({ reason: "ネットワーク" });
   if (error.kind === "応答の形") return new SourceFetchError({ reason: "想定外の応答" });

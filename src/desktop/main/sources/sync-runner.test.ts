@@ -248,6 +248,14 @@ describe("SyncRunner（時刻が来たアカウントを取り込み、届いた
       });
     }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
 
+  it.effect(specOf(SyncSpec.fail) + "：回数の上限なら、Source が言った時刻まで待つ（倍ずつ延ばした間隔では決めない）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual({ lastError: record.lastError, nextRunAt: record.nextRunAt }, { lastError: "回数の上限", nextRunAt: "2026-11-28T00:15:00.000Z" });
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "回数の上限", retryAt: "2026-11-28T00:15:00.000Z" }))))));
+
   it("延ばす間隔は 30 分で頭打ちにする", () => {
     assert.deepStrictEqual([1, 2, 3, 10].map((n) => Duration.toMinutes(backoffAfter(n))), [2, 4, 8, 30]);
   });

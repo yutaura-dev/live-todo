@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { SlackRateLimitedError, SlackRequestError } from "../../../sources/slack/slack-client.js";
-import { slackLayer, toSlackFetchError } from "./gateway.js";
+import { GitHubRateLimitedError } from "../../../sources/github/github-adapter.js";
+import { slackLayer, toSlackFetchError, toSourceFetchError } from "./gateway.js";
 
 const env = { LIVE_TODO_SECRET_SLACK_ACME_TOKEN: "xoxc-test", LIVE_TODO_SECRET_SLACK_ACME_COOKIE: "xoxd-test" };
 const scope = (userAgent: string) =>
@@ -13,6 +14,18 @@ describe("Slack のセッションを送る前に確かめる（ADR-0010）", ()
 
   it("User-Agent とセッションがそろっていれば、送る口を作る", () => {
     assert.isNotNull(slackLayer(env, scope("Mozilla/5.0")));
+  });
+});
+
+describe("回数の上限は、Source が言った時刻を持ったまま取り込みに返す（その時刻まで待つため。sync.spec）", () => {
+  it("GitHub のレート制限の解ける時刻を、やり直す時刻にする", () => {
+    const error = toSourceFetchError(new GitHubRateLimitedError({ resetAt: "2026-11-28T00:15:00.000Z" }));
+    assert.deepStrictEqual([error.reason, error.retryAt], ["回数の上限", "2026-11-28T00:15:00.000Z"]);
+  });
+
+  it("Slack の Retry-After から決めた時刻を、やり直す時刻にする", () => {
+    const error = toSlackFetchError(new SlackRateLimitedError({ resetAt: "2026-11-28T00:05:00.000Z" }));
+    assert.deepStrictEqual([error.reason, error.retryAt], ["回数の上限", "2026-11-28T00:05:00.000Z"]);
   });
 });
 

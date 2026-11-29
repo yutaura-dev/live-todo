@@ -102,7 +102,9 @@ export class SyncRunner extends Context.Service<
               yield* updateRunning(account.id, (latest) => Effect.orDie(reject(latest, source)));
               yield* rejectStillConnected(account);
             } else {
-              const retryAt = yield* after(backoffAfter(started.failures + 1));
+              // 回数の上限で Source が時刻を言ったなら、それより前に取りに行っても断られるだけなので、その時刻まで待つ（sync.spec の fail）
+              const told = reason === "回数の上限" ? fetched.failure.retryAt : undefined;
+              const retryAt = told ?? (yield* after(backoffAfter(started.failures + 1)));
               yield* updateRunning(account.id, (latest) => Effect.orDie(fail(latest, source, reason as SyncError, retryAt)));
             }
             return { accountId: account.id, result: "取り込めなかった", changedTaskIds: [] } as SyncOutcome;
