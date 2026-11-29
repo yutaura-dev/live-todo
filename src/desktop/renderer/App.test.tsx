@@ -416,8 +416,8 @@ describe("承認", () => {
   const writesInbox: InboxView = {
     ...emptyInbox,
     writes: [
-      { id: "w1", taskId: "t1", taskTitle: "請求書を送る", summary: "「axios を上げる」（acme/app#42）を squash で merge する", stage: "承認待ち", failure: null },
-      { id: "w2", taskId: "t1", taskTitle: "請求書を送る", summary: "「README」（acme/app#7）を squash で merge する", stage: "失敗", failure: "merge する権限がありません" },
+      { id: "w1", taskId: "t1", taskTitle: "請求書を送る", summary: "「axios を上げる」（acme/app#42）を squash で merge する", stage: "承認待ち", failure: null, nextStep: null },
+      { id: "w2", taskId: "t1", taskTitle: "請求書を送る", summary: "「README」（acme/app#7）を squash で merge する", stage: "失敗", failure: "merge する権限がありません", nextStep: "直したら、Task の計画からもう一度頼んでください" },
     ],
   };
 

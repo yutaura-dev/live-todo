@@ -188,6 +188,8 @@ export const WriteView = Schema.Struct({
   summary: Schema.String,
   stage: Schema.Literals(["承認待ち", "書き込み中", "書けたか分からない", "書き込んだ", "失敗", "取りやめた"]),
   failure: Schema.NullOr(Schema.String),
+  /** 書き込めなかったとき、次に何をすればよいか（書けたか確かめられないなら、やり直さずに書き込み先で確かめる） */
+  nextStep: Schema.NullOr(Schema.String),
 });
 export type WriteView = typeof WriteView.Type;
 

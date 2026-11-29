@@ -1,14 +1,30 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
-import { GitHubClient } from "../../../sources/github/github-adapter.js";
+import { GitHubClient, type GitHubClientError } from "../../../sources/github/github-adapter.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { githubClient, locatePullRequest } from "../sources/pull-request.js";
 
 /** 書き込む前に確かめた、今の姿（版・書き込める状態・見せる説明） */
 export type Inspection = { ready: "書き込める" | "書き込めない"; version: string | null; summary: string; reason: string | null };
-export type WriteOutcome = { ok: true } | { ok: false; kind: "権限が足りない" | "書き込み先のエラー"; message: string };
+/** 書けたか分からない: 書き込み先に届いたかもしれないが、応答を受け取れなかった・読めなかった（断られたとは分からないので、やり直さずに外を確かめる。write.spec） */
+export type WriteOutcome = { ok: true } | { ok: false; kind: "権限が足りない" | "書き込み先のエラー" | "書けたか分からない"; message: string };
 
 /** 書き込める操作（Generation の計画の catalog に渡す。ここにないものは計画に書かせない） */
 export const WRITE_OPERATIONS = [{ name: "github.merge", label: "PR を merge する", level: "外への書き込み（本番）", description: 'PR を merge する。subjectUri は PR の uri、paramsJson は {"method":"squash"|"merge"|"rebase"}' }] as const;
+
+const MergeParams = Schema.Struct({ method: Schema.Literals(["squash", "merge", "rebase"]) });
+const decodeMergeParams = Schema.decodeUnknownOption(MergeParams);
+const PARAMS: Record<string, (params: unknown) => Option.Option<unknown>> = { "github.merge": decodeMergeParams };
+
+/** 操作ごとの中身を、その操作の形で読む（計画は LLM の出力なので、形に合わなければ書き込まない。知らない操作も読めない） */
+export const paramsOf = (operation: string, params: unknown): Option.Option<unknown> => PARAMS[operation]?.(params) ?? Option.none();
+
+/** merge のリクエストで起きたエラーを読む。GitHub が 4xx で答えたときだけ断られたとし、それ以外は merge できたか分からないとする */
+export const mergeOutcomeOf = (error: GitHubClientError): WriteOutcome => {
+  if (error._tag === "GitHubRateLimitedError") return { ok: false, kind: "書き込み先のエラー", message: "GitHub のレート制限で merge できませんでした。時間をおいてから、もう一度頼んでください" };
+  if (error.status === 401 || error.status === 403) return { ok: false, kind: "権限が足りない", message: "merge する権限がありません。リポジトリの権限を確かめてください" };
+  if (error.status !== undefined && error.status >= 400 && error.status < 500) return { ok: false, kind: "書き込み先のエラー", message: "GitHub が merge を断りました。GitHub の画面から確かめてください" };
+  return { ok: false, kind: "書けたか分からない", message: "GitHub からの応答を受け取れず、merge できたか分かりません。GitHub の画面で確かめてください" };
+};
 
 /** 外へ書き込む口（Source ごとの provider）。承認されたものだけを渡す（呼ぶのは WriteService だけ） */
 export class WriteProvider extends Context.Service<
@@ -32,7 +48,9 @@ export class WriteProvider extends Context.Service<
             if (operation !== "github.merge") return { ready: "書き込めない", version: null, summary: operation, reason: "この操作には、まだ対応していません" } as Inspection;
             const target = yield* locate(subjectUri);
             if (target === null) return { ready: "書き込めない", version: null, summary: "merge する", reason: "この PR のアカウントがつながっていません" } as Inspection;
-            const method = (params as { method?: string } | null)?.method ?? "squash";
+            const decoded = decodeMergeParams(params);
+            if (Option.isNone(decoded)) return { ready: "書き込めない", version: null, summary: "merge する", reason: "書き込む中身を読めません" } as Inspection;
+            const { method } = decoded.value;
             return yield* Effect.gen(function* () {
               const raw = yield* (yield* GitHubClient).getPullRequest(target.apiUrl);
               if (Option.isNone(raw)) return { ready: "書き込めない", version: null, summary: "merge する", reason: "PR が見つかりません" } as Inspection;
@@ -51,18 +69,14 @@ export class WriteProvider extends Context.Service<
           Effect.gen(function* () {
             const target = yield* locate(subjectUri);
             if (operation !== "github.merge" || target === null || version === null) return { ok: false, kind: "書き込み先のエラー", message: "書き込み先が見つかりません" } as WriteOutcome;
-            const method = ((params as { method?: string } | null)?.method ?? "squash") as "squash" | "merge" | "rebase";
+            const decoded = decodeMergeParams(params);
+            if (Option.isNone(decoded)) return { ok: false, kind: "書き込み先のエラー", message: "書き込む中身を読めません" } as WriteOutcome;
+            const { method } = decoded.value;
             return yield* Effect.gen(function* () {
               return yield* (yield* GitHubClient).mergePullRequest({ repository: target.repository, number: target.number, sha: version, method });
             }).pipe(
               Effect.as({ ok: true } as WriteOutcome),
-              Effect.catch((error) =>
-                Effect.succeed(
-                  "status" in error && (error.status === 403 || error.status === 401)
-                    ? ({ ok: false, kind: "権限が足りない", message: "merge する権限がありません。リポジトリの権限を確かめてください" } as WriteOutcome)
-                    : ({ ok: false, kind: "書き込み先のエラー", message: "GitHub が merge を断りました。GitHub の画面から確かめてください" } as WriteOutcome),
-                ),
-              ),
+              Effect.catch((error) => Effect.succeed(mergeOutcomeOf(error))),
               Effect.provide(client(target.token)),
             );
           });

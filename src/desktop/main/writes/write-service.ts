@@ -9,15 +9,15 @@ import {
   uncheck as uncheckEffect,
   written as writtenEffect,
 } from "../../../domain/completion-effect/completion-effect.js";
-import { completeByWrite, effectsOf, itemsOf, type PlanGroup, replaceEffect, turnOf } from "../../../domain/plan/plan.js";
-import { confirmCompletion, finishCompletion, noteEffects, receive, type Task } from "../../../domain/task/task.js";
+import { completeByWrite, effectsOf, itemsOf, replaceEffect, turnOf } from "../../../domain/plan/plan.js";
+import { confirmCompletion, finishCompletion, noteEffects, receive } from "../../../domain/task/task.js";
 import { approve, cancel, fail, interrupt, requestWrite, settle, succeed, Write } from "../../../domain/write/write.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { AutonomyView, Reply, WriteView } from "../../shared/api.js";
 import { Planner } from "../plan/planner.js";
 import { TaskIds } from "../task-service.js";
-import { WRITE_OPERATIONS, WriteProvider } from "./write-provider.js";
+import { paramsOf, WRITE_OPERATIONS, WriteProvider, type WriteOutcome } from "./write-provider.js";
 import { allowed, AutonomyPolicy, clearOperationLimit, type Level, limitOf, setOperationLimit } from "../../../domain/autonomy/autonomy-policy.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { AGENT_OPERATIONS } from "../agent/agent-operations.js";
@@ -43,6 +43,21 @@ const sameChecklist = (current: ReadonlyArray<ShownEffect>, shown: ReadonlyArray
 const user = { kind: "user" } as const;
 const app = { kind: "app" } as const;
 const OPEN_STAGES = new Set(["承認待ち", "書き込み中", "書けたか分からない"]);
+const UNREADABLE_PARAMS = "書き込む中身を読めません";
+const UNCONFIRMED_EFFECT = "書けたか確かめられませんでした。書き込み先で確かめてください";
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const paramsFromJson = (operation: string, paramsJson: string) => Option.flatMap(decodeJson(paramsJson), (params) => paramsOf(operation, params));
+/** 書けたか確かめられずに失敗にしたものは、やり直すと二重に書き込むかもしれないので、書き込み先で確かめるよう案内する（write.spec） */
+const unconfirmed = (write: Write) => write.failure?.kind === "書けたか確かめられない";
+const nextStepOf = (write: Write) =>
+  write.stage !== "失敗" ? null : unconfirmed(write) ? "もう一度頼む前に、書き込み先（GitHub の画面など）で書けたかを確かめてください" : "直したら、Task の計画からもう一度頼んでください";
+const finishWrite = (write: Write, outcome: WriteOutcome) =>
+  outcome.ok
+    ? Effect.orDie(succeed(write, { kind: "target" }))
+    : outcome.kind === "書けたか分からない"
+      ? // 届いたかもしれないので断られたにはしない。外を確かめる口がまだないので、起動したときと同じく確かめられないとして失敗にする（やり直さない）
+        Effect.orDie(Effect.flatMap(interrupt(write, app), (unknown) => settle(unknown, { kind: "sync" }, "確かめられない")))
+      : Effect.orDie(fail(write, { kind: "target" }, outcome.kind, outcome.message));
 
 /** 外への書き込み。承認がなければ書き込まない（charter）。書き込み先を呼ぶのは、承認した書き込みだけ */
 export class WriteService extends Context.Service<
@@ -89,6 +104,7 @@ export class WriteService extends Context.Service<
             summary: write.summary,
             stage: write.stage,
             failure: write.failure?.message || write.failure?.kind || null,
+            nextStep: nextStepOf(write),
           } as WriteView;
         });
 
@@ -100,7 +116,9 @@ export class WriteService extends Context.Service<
           const item = itemsOf(plan).find((entry) => entry.id === itemId);
           const how = item?.definition.how;
           if (item === undefined || how?.type !== "write") return { ok: false, reason: "書き込みで果たされる Action Item だけ" } as const;
-          const params = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(how.paramsJson).pipe(Effect.orElseSucceed(() => ({})));
+          const decoded = paramsFromJson(how.operation, how.paramsJson);
+          if (Option.isNone(decoded)) return { ok: false, reason: UNREADABLE_PARAMS } as const;
+          const params = decoded.value;
           const inspection = yield* provider.inspect(how.subjectUri, how.operation, params);
           if (inspection.ready === "書き込めない") return { ok: false, reason: inspection.reason ?? "書き込める状態のときだけ" } as const;
           const turn = turnOf(plan, itemId);
@@ -151,7 +169,7 @@ export class WriteService extends Context.Service<
             return;
           }
           if (write.stage === "失敗") {
-            const brief = `書き込めなかった（${write.failure?.message || write.failure?.kind}）。直してから、もう一度頼む`;
+            const brief = unconfirmed(write) ? "書けたか確かめられなかった。もう一度頼む前に、書き込み先で書けたかを確かめる" : `書き込めなかった（${write.failure?.message || write.failure?.kind}）。直してから、もう一度頼む`;
             const next = yield* receive(task.value, app, "書き込めなかった", { brief }, `write:${write.id}`).pipe(Effect.option);
             if (Option.isSome(next)) yield* tasks.save(next.value);
           }
@@ -167,7 +185,9 @@ export class WriteService extends Context.Service<
           const effect = effectsOf(task.value.plan).find((e) => e.id === effectId);
           if (effect === undefined) return;
           const next = yield* failedEffect(effect, app).pipe(Effect.option);
-          if (Option.isSome(next)) yield* settleEffects(task.value, replaceEffect(task.value.plan, next.value), effectId, ["書けたか確かめられませんでした。書き込み先で確かめてください"]);
+          if (Option.isNone(next)) return;
+          yield* recordEffect(write.requestedBy.taskId, next.value);
+          yield* finishEffects(write.requestedBy.taskId, effectId, [UNCONFIRMED_EFFECT]);
         });
 
       const approveOne = (writeId: string) =>
@@ -187,7 +207,7 @@ export class WriteService extends Context.Service<
           );
           if (approved._tag === "Failure") return { ok: false, reason: approved.failure.reason } as const;
           const outcome = yield* provider.execute(approved.success.subject.uri, approved.success.operation, approved.success.params, approved.success.version);
-          const done = outcome.ok ? yield* Effect.orDie(succeed(approved.success, { kind: "target" })) : yield* Effect.orDie(fail(approved.success, { kind: "target" }, outcome.kind, outcome.message));
+          const done = yield* finishWrite(approved.success, outcome);
           yield* writes.save(done);
           yield* afterWrite(done);
           return { ok: true, value: yield* viewOf(done) } as const;
@@ -203,9 +223,14 @@ export class WriteService extends Context.Service<
           return { ok: true, value: yield* viewOf(cancelled.success) } as const;
         });
 
-      const deliver = (task: Task, effect: CompletionEffect) =>
+      const taskLock = (taskId: string) => lock(`task:${taskId}`);
+
+      const deliver = (taskId: string, effect: CompletionEffect) =>
         Effect.gen(function* () {
+          if (Option.isNone(paramsOf(effect.operation, effect.params))) return { effect: yield* Effect.orDie(failedEffect(effect, app)), problem: UNREADABLE_PARAMS };
           const inspection = yield* provider.inspect(effect.subject.uri, effect.operation, effect.params);
+          // 見せたときの版を持たない（計画から作った）ものは、書き込み先が版を持つなら、見せたあとに変わったかを確かめられないので、変わったとして書き込まない（fail closed）
+          const version = effect.version === inspection.version ? (effect.version === null ? "版を持たない" : "見せた版のまま") : "変わった";
           const asked = yield* lock(`effect:${effect.id}`)(
             Effect.gen(function* () {
               const open = (yield* writes.all()).some((w) => w.requestedBy.type === "completionEffect" && w.requestedBy.effectId === effect.id && OPEN_STAGES.has(w.stage));
@@ -218,10 +243,10 @@ export class WriteService extends Context.Service<
                   params: effect.params,
                   version: inspection.version,
                   summary: inspection.summary,
-                  requestedBy: { type: "completionEffect", taskId: task.id, effectId: effect.id },
+                  requestedBy: { type: "completionEffect", taskId, effectId: effect.id },
                 },
                 app,
-                { way: "完了したときにすること", confirmed: true, openWrite: open, version: effect.version === null ? "版を持たない" : effect.version === inspection.version ? "見せた版のまま" : "変わった" },
+                { way: "完了したときにすること", confirmed: true, openWrite: open, version },
                 inspection.ready,
               ).pipe(Effect.result);
               // 書き込む前に「書き込み中」を保存する（途中で止まっても、やり直さずに確かめられるように）
@@ -229,59 +254,96 @@ export class WriteService extends Context.Service<
               return result;
             }),
           );
-          if (asked._tag === "Failure") return { effect: yield* Effect.orDie(failedEffect(effect, app)), problem: inspection.reason ?? asked.failure.reason };
+          if (asked._tag === "Failure") {
+            const problem = inspection.reason ?? (effect.version === null && version === "変わった" ? "見せたときの版がないので、版を確かめられません。書き込み先で操作して ☑ を外してください" : asked.failure.reason);
+            return { effect: yield* Effect.orDie(failedEffect(effect, app)), problem };
+          }
           const outcome = yield* provider.execute(asked.success.subject.uri, asked.success.operation, asked.success.params, asked.success.version);
-          const done = outcome.ok ? yield* Effect.orDie(succeed(asked.success, { kind: "target" })) : yield* Effect.orDie(fail(asked.success, { kind: "target" }, outcome.kind, outcome.message));
+          const done = yield* finishWrite(asked.success, outcome);
           yield* writes.save(done);
           return outcome.ok ? { effect: yield* Effect.orDie(writtenEffect(effect, app)), problem: null } : { effect: yield* Effect.orDie(failedEffect(effect, app)), problem: outcome.message };
         });
 
-      const settleEffects = (task: Task, plan: PlanGroup, target: string, problems: ReadonlyArray<string>) =>
-        Effect.gen(function* () {
-          let next = yield* noteEffects(task, app, plan, target);
-          if (problems.length > 0) {
-            const brief = `完了したときにすることを書き込めなかった（${problems.join("・")}）。直してもう一度頼むか、☑ を外す`;
-            next = yield* receive(next, app, "書き込めなかった", { brief }, `effects:${target}:${next.history.length}`).pipe(Effect.orElseSucceed(() => next));
-          }
-          if (next.status === "完了待ち" && allSettled(effectsOf(plan))) next = yield* Effect.orDie(finishCompletion(next, app, "すべて済んだ"));
-          yield* tasks.save(next);
-        });
+      /** 完了したときにすることの進みを、読み直した Task に 1 件ずつ残す（書き込みを待つあいだに Task が変わっていても、上書きしないように） */
+      const recordEffect = (taskId: string, effect: CompletionEffect) =>
+        taskLock(taskId)(
+          Effect.gen(function* () {
+            const latest = yield* tasks.find(taskId);
+            if (Option.isNone(latest) || latest.value.plan === null) return;
+            yield* tasks.save(yield* noteEffects(latest.value, app, replaceEffect(latest.value.plan, effect), effect.id));
+          }),
+        );
+
+      const finishEffects = (taskId: string, target: string, problems: ReadonlyArray<string>) =>
+        taskLock(taskId)(
+          Effect.gen(function* () {
+            const latest = yield* tasks.find(taskId);
+            if (Option.isNone(latest)) return;
+            let next = latest.value;
+            if (problems.length > 0) {
+              const brief = `完了したときにすることを書き込めなかった（${problems.join("・")}）。直してもう一度頼むか、☑ を外す`;
+              next = yield* receive(next, app, "書き込めなかった", { brief }, `effects:${target}:${next.history.length}`).pipe(Effect.orElseSucceed(() => next));
+            }
+            if (next.status === "完了待ち" && next.plan !== null && allSettled(effectsOf(next.plan))) next = yield* Effect.orDie(finishCompletion(next, app, "すべて済んだ"));
+            if (next !== latest.value) yield* tasks.save(next);
+          }),
+        );
 
       const confirmCompletionOf = (taskId: string, shown: ReadonlyArray<ShownEffect>) =>
         Effect.gen(function* () {
-          const found = yield* tasks.find(taskId);
-          if (Option.isNone(found)) return { ok: false, reason: "Task が見つかりません" } as const;
-          const current = found.value.plan === null ? [] : checklistOf(effectsOf(found.value.plan));
-          const confirmed = yield* confirmCompletion(found.value, user, sameChecklist(current, shown) ? "見せたとおり" : "変わった").pipe(Effect.result);
-          if (confirmed._tag === "Failure") return { ok: false, reason: confirmed.failure.reason } as const;
-          let plan = found.value.plan!;
+          const fired = yield* taskLock(taskId)(
+            Effect.gen(function* () {
+              const found = yield* tasks.find(taskId);
+              if (Option.isNone(found)) return { ok: false, reason: "Task が見つかりません" } as const;
+              const current = found.value.plan === null ? [] : checklistOf(effectsOf(found.value.plan));
+              const confirmed = yield* confirmCompletion(found.value, user, sameChecklist(current, shown) ? "見せたとおり" : "変わった").pipe(Effect.result);
+              if (confirmed._tag === "Failure") return { ok: false, reason: confirmed.failure.reason } as const;
+              if (found.value.plan === null) return { ok: true, requested: [] } as const;
+              let plan = found.value.plan;
+              const requested: CompletionEffect[] = [];
+              for (const effect of effectsOf(plan).filter((e) => e.checked && e.delivery === "まだ")) {
+                const next = yield* Effect.orDie(fireEffect(effect, app, yield* ids.next));
+                plan = replaceEffect(plan, next);
+                requested.push(next);
+              }
+              // 書き込み先を呼ぶ前に、頼んだことを保存する（書いている途中で止まっても起動したときに確かめられ、待つあいだの、やらない・やり直す・もう一度の完了を断れるように）
+              if (requested.length > 0) yield* tasks.save(yield* noteEffects(found.value, app, plan, "完了のボタン"));
+              return { ok: true, requested } as const;
+            }),
+          );
+          if (!fired.ok) return { ok: false, reason: fired.reason } as const;
           const problems: string[] = [];
-          for (const effect of effectsOf(plan).filter((e) => e.checked && e.delivery === "まだ")) {
-            const requested = yield* Effect.orDie(fireEffect(effect, app, yield* ids.next));
-            const result = yield* deliver(found.value, requested);
-            plan = replaceEffect(plan, result.effect);
+          for (const effect of fired.requested) {
+            const result = yield* deliver(taskId, effect);
+            yield* recordEffect(taskId, result.effect);
             if (result.problem !== null) problems.push(result.problem);
           }
-          yield* settleEffects(found.value, plan, "完了のボタン", problems);
+          yield* finishEffects(taskId, "完了のボタン", problems);
           return { ok: true, value: null } as const;
         });
 
       const effectActionOf = (taskId: string, effectId: string, action: "check" | "uncheck" | "retry") =>
         Effect.gen(function* () {
-          const found = yield* tasks.find(taskId);
-          if (Option.isNone(found) || found.value.plan === null) return { ok: false, reason: "Task が見つかりません" } as const;
-          const effect = effectsOf(found.value.plan).find((e) => e.id === effectId);
-          if (effect === undefined) return { ok: false, reason: "完了したときにすることが見つかりません" } as const;
-          const changed = yield* (action === "check" ? checkEffect(effect, user) : action === "uncheck" ? uncheckEffect(effect, user) : retryEffect(effect, user, yield* ids.next)).pipe(Effect.result);
-          if (changed._tag === "Failure") return { ok: false, reason: changed.failure.reason } as const;
+          const changed = yield* taskLock(taskId)(
+            Effect.gen(function* () {
+              const found = yield* tasks.find(taskId);
+              if (Option.isNone(found) || found.value.plan === null) return { ok: false, reason: "Task が見つかりません" } as const;
+              const effect = effectsOf(found.value.plan).find((e) => e.id === effectId);
+              if (effect === undefined) return { ok: false, reason: "完了したときにすることが見つかりません" } as const;
+              const result = yield* (action === "check" ? checkEffect(effect, user) : action === "uncheck" ? uncheckEffect(effect, user) : retryEffect(effect, user, yield* ids.next)).pipe(Effect.result);
+              if (result._tag === "Failure") return { ok: false, reason: result.failure.reason } as const;
+              yield* tasks.save(yield* noteEffects(found.value, app, replaceEffect(found.value.plan, result.success), effectId));
+              return { ok: true, effect: result.success } as const;
+            }),
+          );
+          if (!changed.ok) return { ok: false, reason: changed.reason } as const;
           const problems: string[] = [];
-          let next = changed.success;
           if (action === "retry") {
-            const result = yield* deliver(found.value, next);
-            next = result.effect;
+            const result = yield* deliver(taskId, changed.effect);
+            yield* recordEffect(taskId, result.effect);
             if (result.problem !== null) problems.push(result.problem);
           }
-          yield* settleEffects(found.value, replaceEffect(found.value.plan, next), effectId, problems);
+          yield* finishEffects(taskId, effectId, problems);
           return { ok: true, value: null } as const;
         });
 
@@ -315,7 +377,9 @@ export class WriteService extends Context.Service<
               const limit = limitOf(policy, how.operation);
               const decision = allowed(level, limit, own.has(how.subjectUri) ? "その Task の事実そのもの" : "ほかの対象（同じアカウントでも）");
               if (decision !== "自動でやる") continue;
-              const params = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(how.paramsJson).pipe(Effect.orElseSucceed(() => ({})));
+              const decoded = paramsFromJson(how.operation, how.paramsJson);
+              if (Option.isNone(decoded)) continue;
+              const params = decoded.value;
               const inspection = yield* provider.inspect(how.subjectUri, how.operation, params);
               const reserved = yield* lock(`item:${item.id}`)(
                 Effect.gen(function* () {
@@ -357,7 +421,7 @@ export class WriteService extends Context.Service<
               if (Option.isNone(reserved)) continue;
               const approved = reserved.value;
               const outcome = yield* provider.execute(approved.subject.uri, approved.operation, approved.params, approved.version);
-              const done = outcome.ok ? yield* Effect.orDie(succeed(approved, { kind: "target" })) : yield* Effect.orDie(fail(approved, { kind: "target" }, outcome.kind, outcome.message));
+              const done = yield* finishWrite(approved, outcome);
               yield* writes.save(done);
               yield* afterWrite(done);
               touched.push(task.id);
