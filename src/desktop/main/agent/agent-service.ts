@@ -604,6 +604,11 @@ export class AgentService extends Context.Service<
             const run = runs.find((entry) => entry.id === agentRunOf(plan!, item.id));
             if (run !== undefined && item.status !== "まだ" && isOpenRun(run)) yield* withdrawOne(run, item.status === "済んだ" ? "ユーザーが済ませた" : "やらなくなった");
           }
+          // 計画を立て直すと前の計画の Action Item は今の計画から外れる（action-item.spec の skip）。残すと、もう計画にない項目のために作業が動き続ける
+          const current = new Set(plan === null ? [] : itemsOf(plan).map((item) => item.id));
+          const outside = runs.filter((run) => run.actionItemId != null && !current.has(run.actionItemId) && isOpenRun(run));
+          // やっている作業を先に止めると、その Task の待ち行列が空いて、外れた項目の作業が次に動き出すので、待ち行列から取り消す
+          for (const run of [...outside].sort((a, b) => Number(isActiveRun(a)) - Number(isActiveRun(b)))) yield* withdrawOne(run, "やらなくなった");
           if (found.value.status !== "やること") {
             for (const run of (yield* agentRuns.all()).filter((entry) => entry.taskId === taskId && isOpenRun(entry))) yield* withdrawOne(run, "やらなくなった");
             return;

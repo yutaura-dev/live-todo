@@ -386,6 +386,23 @@ describe("AgentService（計画の Claude Code の Action Item）", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect(specOf(RunSpec.withdraw) + "（計画を立て直して今の計画から外れた Action Item の作業は、待ち行列なら取り消し、やっているなら止める）", () => {
+    const { layer } = layerWith({ events: (request) => (request.item?.id === "a2" ? Stream.never : Stream.empty) });
+    return Effect.gen(function* () {
+      yield* seed([claude("CI のログを読む"), claude("変更点を読む")]);
+      const service = yield* AgentService;
+      yield* service.requestFromItem("t1", "a2");
+      yield* service.pump();
+      yield* runningNow(1);
+      yield* service.requestFromItem("t1", "a1");
+      const replanned = yield* revisePlan(yield* taskOf, { kind: "agent" }, fromDrafts({ type: "serial", items: [human("返事する")] }, () => "b1").plan);
+      yield* (yield* TaskStore).save(replanned);
+      yield* service.settleFinished("t1");
+      const runs = (yield* service.runsOf("t1")).map((r) => [r.actionItemId, r.status, r.stopReason]);
+      assert.sameDeepMembers(runs, [["a2", "止まった", "やらなくなった"], ["a1", "取り消した", "やらなくなった"]]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("成果を Task の言葉にしているあいだに入った Task の変更は、成果を届けたあとも残る", () => {
     const reached = Deferred.makeUnsafe<void>();
     const gate = Deferred.makeUnsafe<void>();
