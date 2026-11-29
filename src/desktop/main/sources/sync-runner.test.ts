@@ -429,6 +429,17 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
       assert.deepStrictEqual(world.cursors, [null, { n: 1 }, { n: 1 }]);
     }).pipe(Effect.provide(scripted())));
 
+  it.effect(specOf(AccountSpec.connect, "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ") + "：間違いだとして止めた取り込みは、つないでいるままつなぎ直したら、続きのカーソルから再開する", () =>
+    Effect.gen(function* () {
+      const runner = yield* holdMassRemoval;
+      yield* runner.rejectRemoval("github-work");
+      const reply = yield* (yield* AccountService).reconnect("github-work");
+      assert.isTrue(reply.ok);
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).status, "待っている");
+      yield* runner.runOnce();
+      assert.deepStrictEqual(world.cursors, [null, { n: 1 }, { n: 1 }]);
+    }).pipe(Effect.provide(scripted())));
+
   it.effect(specOf(SyncSpec.end) + "：アカウントを外したら、次の回を待たずに取り込みを止める", () =>
     Effect.gen(function* () {
       reset([]);

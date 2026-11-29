@@ -42,6 +42,13 @@ describe(specOf(Spec.configure), () => {
       assert.deepStrictEqual({ status: fixed.status, problem: fixed.problem }, { status: "使える", problem: null });
     }));
 
+  it.effect(specOf(Spec, { scenario: "どれかの認証が通らなくなったら、直すまでアプリ全体を使えない" }) + "：通らなかったのとは別の使い道だけを設定し直しても、使えないのまま", () =>
+    Effect.gen(function* () {
+      const broken = yield* reject(yield* ready, app, { use: "Decisions", reason: "API キーが切れた" });
+      const other = yield* configure(broken, user, "generation", generation, "預かっている", "通った");
+      assert.deepStrictEqual({ status: other.status, problem: other.problem }, { status: "使えない", problem: { use: "Decisions", reason: "API キーが切れた" } });
+    }));
+
   it.effect(specOf(Spec.configure, "ユーザーだけ"), () =>
     Effect.gen(function* () {
       assert.strictEqual(yield* reasonOf(configure(initialSettings, app, "decisions", decisions, "いま入れた", "通った")), "ユーザーだけ");

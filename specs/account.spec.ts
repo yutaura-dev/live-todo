@@ -93,10 +93,20 @@ export function restore(account: Account, actor: Actor): Account {
  *
  * 足すときは、入れてもらったトークン・セッションで確かめ、通ったときだけ預かる（通らなければ預からない）。
  * つなぎ直すときは、入れ直してもらったものがあればそれで、なければ預かっているもので確かめる。入れ直したものは、通ったときだけ前のものと置き換える。
+ * つないでいるアカウントでも、一度に大量に消えたのを間違いとして取り込みを止めた（sync.spec の rejectRemoval）なら、範囲や権限を直したあとにつなぎ直して取り込みを再開できる
  */
-export function connect(account: Account, actor: Actor, secret: "いま入れた" | "預かっている" | "要らない" | "預けられない", check: "通った" | "通らない"): Account {
+export function connect(
+  account: Account,
+  actor: Actor,
+  secret: "いま入れた" | "預かっている" | "要らない" | "預けられない",
+  check: "通った" | "通らない",
+  sync: "止めていない" | "間違いとして止めている",
+): Account {
   ensure(actor.kind === "user", "ユーザーだけ");
-  ensure(account.status === "つないでいない" || account.status === "つなぎ直しが要る", "つないでいない・つなぎ直しが要るときだけ");
+  ensure(
+    account.status === "つないでいない" || account.status === "つなぎ直しが要る" || (account.status === "つないでいる" && sync === "間違いとして止めている"),
+    "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ",
+  );
   ensure(secret !== "預けられない", "いま入れたトークン・セッションを預けられるときだけ（キーチェーンが使えなければ、平文で保存せずつながない）");
   ensure(check === "通った", "認証が通ったときだけ");
   return { ...account, status: "つないでいる", problem: null };
@@ -134,7 +144,13 @@ export function remove(account: Account, actor: Actor): Account {
 
 export const inputs = {
   initial: { 新しい: ["同じ origin のアカウントはない"], 外したのと同じ: ["外したアカウントと同じ origin"], 足しているのと同じ: ["足しているアカウントと同じ origin"] },
-  connect: { 通った: ["いま入れた", "通った"], 通らない: ["いま入れた", "通らない"], 預かっているもので通った: ["預かっている", "通った"], 預けられない: ["預けられない", "通った"] },
+  connect: {
+    通った: ["いま入れた", "通った", "止めていない"],
+    通らない: ["いま入れた", "通らない", "止めていない"],
+    預かっているもので通った: ["預かっている", "通った", "止めていない"],
+    預けられない: ["預けられない", "通った", "止めていない"],
+    止めた取り込みを再開: ["預かっている", "通った", "間違いとして止めている"],
+  },
   reject: { トークンが切れた: ["トークンが切れた"], 権限が外された: ["権限が外された"], セッションが切れた: ["セッションが切れた"] },
   changeScope: { 変わらない: ["変わらない"], 権限が増える: ["権限が増える"] },
 };
@@ -158,21 +174,20 @@ export const links = [
   { from: reject, to: "write", label: "このアカウントへの、承認待ちの書き込みは残す。つなぎ直すまで承認だけできない（書き込める状態でないので）。つなぎ直したら、見せた版のままなら承認できる" },
 ];
 
-export const questions = [
-  {
-    ask: "大量に消えたのは間違いとして取り込みを止めた（sync.spec の rejectRemoval）アカウントは、つないでいるのままだが、範囲や権限を直したあとに connect でつなぎ直せるようにするか？（今の connect は、つないでいない・つなぎ直しが要るときだけ）",
-    about: connect,
-    note: "sync.spec の rejectRemoval は「範囲や権限を直してつなぎ直したら再開する」としており、2 つの spec が食い違っている。sync.spec の questions にも同じことを書いた",
-  },
-];
+export const questions = [];
 
 export const scenarios = {
+  "大量に消えたのを間違いとして取り込みを止めたら、直してつなぎ直すと再開する": [
+    { do: initial, by: "ユーザー", input: "新しい" },
+    { do: connect, by: "ユーザー", input: "通った" },
+    { do: connect, by: "ユーザー", input: "止めた取り込みを再開", expect: { status: "つないでいる", problem: null } },
+  ],
   "アカウントを足して、つなぎ、トークンが切れたらつなぎ直す": [
     { do: initial, by: "ユーザー", input: "新しい", expect: { status: "つないでいない" } },
     { do: connect, by: "ユーザー", input: "通らない", denied: "認証が通ったときだけ" },
     { do: connect, by: "ユーザー", input: "預けられない", denied: "いま入れたトークン・セッションを預けられるときだけ（キーチェーンが使えなければ、平文で保存せずつながない）" },
     { do: connect, by: "ユーザー", input: "通った", expect: { status: "つないでいる" } },
-    { do: connect, by: "ユーザー", input: "通った", denied: "つないでいない・つなぎ直しが要るときだけ" },
+    { do: connect, by: "ユーザー", input: "通った", denied: "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ" },
     { do: reject, by: "ユーザー", input: "トークンが切れた", denied: "同期・アプリだけ" },
     { do: reject, by: "同期", input: "トークンが切れた", expect: { status: "つなぎ直しが要る", problem: "トークンが切れた" } },
     { do: reject, by: "同期", input: "トークンが切れた", denied: "つないでいるときだけ" },
@@ -196,7 +211,7 @@ export const scenarios = {
     { do: remove, by: "ユーザー", expect: { status: "外した" } },
     { do: remove, by: "ユーザー", denied: "外していないときだけ" },
     { do: changeScope, by: "ユーザー", input: "変わらない", denied: "外していないときだけ" },
-    { do: connect, by: "ユーザー", input: "通った", denied: "つないでいない・つなぎ直しが要るときだけ" },
+    { do: connect, by: "ユーザー", input: "通った", denied: "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ" },
   ],
   "同じアカウントを足し直したら、前のアカウントに戻して記録を引き継ぐ": [
     { do: initial, by: "ユーザー", input: "新しい" },
@@ -223,6 +238,7 @@ export const scenarios = {
 };
 
 export const reviewed = {
+  "indistinguishable-example:connect:通った,預かっているもので通った": "いま入れたトークンでも、預かっているトークンでも、確かめて通ればつなぐ。違いは預かり先を置き換えるかどうかで、アカウントの状態には出さない",
   "unused-field:origin": "origin は、足すときに同じアカウントを探すのに使う（足す操作の入力で表す）。Source Item の uri の頭の部分にもなる。作ったあと変わらないことを、不変条件で確かめるために読んでいる",
   "indistinguishable-actor:同期,アプリ": "同期（取りに行く）とアプリ（書き込み・見張り）のどちらが、トークンが通らないことに気づいても、つなぎ直しが要るになる",
   "unused-field:id": "アカウントを見分ける値・どの Source かは、ほかの spec が指すためのもので、操作の可否は変えない。作ったあと変わらないことを、不変条件で確かめるために読んでいる",

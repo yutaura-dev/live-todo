@@ -161,7 +161,7 @@ function AccountRow(props: { account: AccountView; onCommand: (command: InboxCom
         )}
         {account.status === "つないでいる" && account.syncStatus === "止めている" && (
           <span className="ui-queue-problem" role="alert">
-            取り込みを止めています。外して足し直すと、続きから取り込みます
+            取り込みを止めています。範囲や権限を直してから、つなぎ直すと続きから取り込みます
           </span>
         )}
         {account.syncStatus === "ユーザー待ち" && (
@@ -178,7 +178,7 @@ function AccountRow(props: { account: AccountView; onCommand: (command: InboxCom
           </span>
         )}
       </span>
-      {account.status === "つなぎ直しが要る" && (
+      {(account.status === "つなぎ直しが要る" || (account.status === "つないでいる" && account.syncStatus === "止めている")) && (
         <span className="ui-stack-4">
           {kind === "github" && <SecretField label={`${account.label} の新しいトークン`} value={token} onChange={setToken} />}
           {kind === "slack" && (

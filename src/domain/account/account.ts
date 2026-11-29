@@ -38,10 +38,19 @@ export const restoreAccount = Effect.fn("Account.restore")(function* (account: A
 
 export type AccountSecret = "いま入れた" | "預かっている" | "要らない" | "預けられない";
 
-export const connect = Effect.fn("Account.connect")(function* (account: Account, actor: AccountActor, secret: AccountSecret, check: "通った" | "通らない") {
+export const connect = Effect.fn("Account.connect")(function* (
+  account: Account,
+  actor: AccountActor,
+  secret: AccountSecret,
+  check: "通った" | "通らない",
+  sync: "止めていない" | "間違いとして止めている" = "止めていない",
+) {
   const ensure = guard("account", "connect");
   yield* ensure(actor.kind === "user", "ユーザーだけ");
-  yield* ensure(account.status === "つないでいない" || account.status === "つなぎ直しが要る", "つないでいない・つなぎ直しが要るときだけ");
+  yield* ensure(
+    account.status === "つないでいない" || account.status === "つなぎ直しが要る" || (account.status === "つないでいる" && sync === "間違いとして止めている"),
+    "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ",
+  );
   yield* ensure(secret !== "預けられない", "いま入れたトークン・セッションを預けられるときだけ（キーチェーンが使えなければ、平文で保存せずつながない）");
   yield* ensure(check === "通った", "認証が通ったときだけ");
   return { ...account, status: "つないでいる" as const, problem: null };

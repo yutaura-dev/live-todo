@@ -8,5 +8,5 @@ import { AiRole } from "./record.js";
 export class AiUnreachableError extends Schema.TaggedError<AiUnreachableError>()("AiUnreachableError", {
   role: AiRole,
   purpose: Schema.String,
-  reason: Schema.Literals(["Authentication", "Permission", "RateLimit", "Quota", "Network", "Provider", "Request", "Unknown"]),
+  reason: Schema.Literals(["Authentication", "Permission", "RateLimit", "Quota", "Network", "Provider", "InvalidResponse", "Request", "Unknown"]),
 }) {}

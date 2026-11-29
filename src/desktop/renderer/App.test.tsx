@@ -419,7 +419,16 @@ describe("アカウント", () => {
     const { api } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
-    assert.isNotNull(await screen.findByText(/取り込みを止めています。外して足し直すと/));
+    assert.isNotNull(await screen.findByText(/取り込みを止めています。範囲や権限を直してから、つなぎ直すと続きから取り込みます/));
+  });
+
+  it("間違いとして取り込みを止めたアカウントは、つないでいるままつなぎ直せる", async () => {
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secret: "預かっている", syncStatus: "止めている" }] };
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, inbox);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    fireEvent.click(await screen.findByRole("button", { name: "つなぎ直す" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ReconnectAccount", id: "github-work" }]));
   });
 
   it("sync.spec の判断表「取り込めないことを知らせるか」で知らせるときは、どの画面でも左のレールに取り込めていない印を出す", async () => {

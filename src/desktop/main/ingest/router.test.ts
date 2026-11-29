@@ -317,6 +317,31 @@ describe("Router（届いた事実を振り分ける）", () => {
       ),
     ));
 
+  const brokenThreeTimes = (reason: "InvalidResponse" | "Network") =>
+    Effect.gen(function* () {
+      const item = yield* arrive;
+      const statuses: Array<Option.Option<string>> = [];
+      for (let i = 0; i < 3; i++) {
+        yield* (yield* Router).route(item);
+        statuses.push(yield* routingStatus);
+      }
+      return statuses;
+    }).pipe(
+      Effect.provide(
+        layerWith({ decisions: { [factRequestsWorkQuestion.purpose]: () => Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: "x", reason })) } }).layer,
+      ),
+    );
+
+  it.effect(specOf(RoutingSpec.route) + "：AI の応答が同じ事実で 3 回続けて読めない形で返ったら、有料の呼び出しを繰り返さないよう、決められなかったとしてユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* brokenThreeTimes("InvalidResponse"), [Option.some("未振り分け"), Option.some("未振り分け"), Option.some("ユーザー待ち")]);
+    }));
+
+  it.effect("通信の失敗のように AI に届かなかっただけなら、何回続いても未振り分けのまま次にやり直す", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* brokenThreeTimes("Network"), [Option.some("未振り分け"), Option.some("未振り分け"), Option.some("未振り分け")]);
+    }));
+
   it.effect("途中で AI に届かなかったら、何も書かずに未振り分けのまま次にやり直す", () =>
     Effect.gen(function* () {
       yield* (yield* Router).route(yield* arrive);
