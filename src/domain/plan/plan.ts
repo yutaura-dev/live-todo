@@ -24,7 +24,7 @@ export type Option = {
 };
 export type How =
   | { readonly type: "human" }
-  | { readonly type: "claude"; readonly tools: "読むだけ" | "直す"; readonly trigger: "on_request" | "auto" }
+  | { readonly type: "claude"; readonly tools: "読むだけ" | "直す"; readonly trigger: "on_request" | "auto"; readonly subjectUri?: string | null | undefined }
   | { readonly type: "condition"; readonly subjectUri: string; readonly name: string; readonly label: string }
   | { readonly type: "write"; readonly subjectUri: string; readonly operation: string; readonly paramsJson: string; readonly trigger: "on_request" | "auto" }
   | {
@@ -72,7 +72,8 @@ const Trigger = Schema.Literals(["on_request", "auto"]);
 const PointSchema = Schema.Struct({ aspect: Aspect, detail: Schema.String });
 const HowSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal("human") }),
-  Schema.Struct({ type: Schema.Literal("claude"), tools: Schema.Literals(["読むだけ", "直す"]), trigger: Trigger }),
+  // 直す対象（PR の uri）。対象を持つ前に保存した計画も読めるよう、なくてもよい
+  Schema.Struct({ type: Schema.Literal("claude"), tools: Schema.Literals(["読むだけ", "直す"]), trigger: Trigger, subjectUri: Schema.optional(Schema.NullOr(Schema.String)) }),
   Schema.Struct({ type: Schema.Literal("condition"), subjectUri: Schema.String, name: Schema.String, label: Schema.String }),
   Schema.Struct({ type: Schema.Literal("write"), subjectUri: Schema.String, operation: Schema.String, paramsJson: Schema.String, trigger: Trigger }),
   Schema.Struct({

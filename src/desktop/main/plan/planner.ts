@@ -59,7 +59,7 @@ const howOf = (how: HowDraft, effortOf: (title: string) => Effort): How => {
     case "human":
       return { type: "human" };
     case "claude":
-      return { type: "claude", tools: how.tools, trigger: how.trigger };
+      return { type: "claude", tools: how.tools, trigger: how.trigger, subjectUri: how.subjectUri };
     case "condition":
       return { type: "condition", subjectUri: how.subjectUri, name: how.name, label: how.label };
     case "write":
@@ -107,6 +107,8 @@ export function keepOwnEffects(tree: DraftTree, own: ReadonlySet<string>): Draft
         const allowed = own.has(entry.how.subjectUri) && CONDITIONS.some((condition) => condition.name === (entry.how as { name: string }).name);
         return [allowed ? entry : { ...entry, how: { type: "human" } }];
       }
+      // 直す対象も同じ線で絞る。関係のないリポジトリを直させないため（対象を外した直す Action Item は、頼んでも始まらない）
+      if (entry.how.type === "claude") return [entry.how.subjectUri == null || own.has(entry.how.subjectUri) ? entry : { ...entry, how: { ...entry.how, subjectUri: null } }];
       if (entry.how.type !== "decision") return [entry];
       return [
         {

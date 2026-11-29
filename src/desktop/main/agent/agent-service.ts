@@ -44,7 +44,7 @@ const user = { kind: "user" } as const;
 const agent = { kind: "agent" } as const;
 const app = { kind: "app" } as const;
 const UNSURE = "AI の作業の成果が届いた。確かめる";
-const FIX_NOT_READY = "直す作業は、作業場所を用意できるようになるまで頼めません";
+const FIX_NO_SUBJECT = "直す PR が、この Task の事実に決まっていない Action Item は頼めません";
 const PROGRESS_LINES = 20;
 const PROGRESS_CHARS = 300;
 
@@ -148,21 +148,36 @@ export class AgentService extends Context.Service<
           const running = (yield* openRunsOfItem(itemId)).length > 0 ? "終わっていない作業がある" : "終わっていない作業はない";
           const plan = yield* requestAgent(task.value.plan, itemId, user, { running, task: openOf(task.value) }, runId).pipe(Effect.result);
           if (plan._tag === "Failure") return { ok: false, reason: plan.failure.reason } as const;
-          const how = item?.definition.how;
-          if (how?.type === "claude" && how.tools === "直す") return { ok: false, reason: FIX_NOT_READY } as const;
-          const kind: AgentRunKind = "Action Item をやる（読むだけ）";
-          const run = yield* requestRun(user, kind, openOf(task.value), { id: runId, taskId, request: item?.definition.title ?? "", actionItemId: itemId, subjectFingerprint: null }).pipe(Effect.result);
+          const subject = yield* fixSubjectOf(task.value, item?.definition.how);
+          if (subject === "対象がない") return { ok: false, reason: FIX_NO_SUBJECT } as const;
+          const kind: AgentRunKind = subject === null ? "Action Item をやる（読むだけ）" : "Action Item をやる（直す）";
+          const run = yield* requestRun(user, kind, openOf(task.value), { id: runId, taskId, request: item?.definition.title ?? "", actionItemId: itemId, subjectFingerprint: null, subjectUri: subject }).pipe(Effect.result);
           if (run._tag === "Failure") return { ok: false, reason: run.failure.reason } as const;
           yield* agentRuns.save(run.success);
           yield* tasks.save({ ...task.value, plan: plan.success });
           return { ok: true, value: viewOf(run.success) } as const;
         });
 
+      /**
+       * 直す Action Item なら、直す PR の uri（読むだけなら null）。直す PR は、この Task の事実の PR だけ
+       * （計画を書くときにも絞るが、材料に仕込まれた指示で関係のないリポジトリを直させないよう、頼むときにも確かめる）
+       */
+      const fixSubjectOf = (task: Task, how: ReturnType<typeof itemsOf>[number]["definition"]["how"] | undefined) =>
+        Effect.gen(function* () {
+          if (how?.type !== "claude" || how.tools !== "直す") return null;
+          const subject = how.subjectUri ?? null;
+          if (subject === null) return "対象がない" as const;
+          const facts = yield* items.findMany(task.sourceItemIds);
+          return facts.some((fact) => fact.uri === subject && fact.url !== null) ? subject : ("対象がない" as const);
+        });
+
       const autoStart = () =>
         Effect.gen(function* () {
           const policy = yield* currentPolicy;
-          const read = AGENT_OPERATIONS.find((op) => op.tools === "読むだけ")!;
-          const inRange = allowed(read.level, limitOf(policy, read.name), "外に書き込まない") === "自動でやる" ? "範囲に入る" : "範囲に入らない";
+          const rangeOf = (tools: "読むだけ" | "直す") => {
+            const op = AGENT_OPERATIONS.find((entry) => entry.tools === tools)!;
+            return allowed(op.level, limitOf(policy, op.name), "外に書き込まない") === "自動でやる" ? ("範囲に入る" as const) : ("範囲に入らない" as const);
+          };
           const touched: string[] = [];
           for (const task of yield* tasks.listForBoard()) {
             if (task.status !== "やること" || task.plan === null) continue;
@@ -171,12 +186,13 @@ export class AgentService extends Context.Service<
             for (const item of itemsOf(plan, { activeOnly: true })) {
               const how = item.definition.how;
               if (how.type !== "claude" || how.trigger !== "auto" || item.status !== "まだ" || turnOf(plan, item.id) !== "番が来ている") continue;
-              // 直す作業は作業場所を用意できるまで自動でも始めない（fail closed）
-              if (how.tools === "直す") continue;
+              const subject = yield* fixSubjectOf(task, how);
+              if (subject === "対象がない") continue;
               const runId = yield* ids.next;
-              const next = yield* autoStartAgent(plan, item.id, app, { policy: inRange, task: "やること" }, runId).pipe(Effect.option);
+              const next = yield* autoStartAgent(plan, item.id, app, { policy: rangeOf(how.tools), task: "やること" }, runId).pipe(Effect.option);
               if (Option.isNone(next)) continue;
-              const run = yield* requestRun(app, "Action Item をやる（読むだけ）", "開いている", { id: runId, taskId: task.id, request: item.definition.title, actionItemId: item.id, subjectFingerprint: null }).pipe(Effect.option);
+              const kind: AgentRunKind = subject === null ? "Action Item をやる（読むだけ）" : "Action Item をやる（直す）";
+              const run = yield* requestRun(app, kind, "開いている", { id: runId, taskId: task.id, request: item.definition.title, actionItemId: item.id, subjectFingerprint: null, subjectUri: subject }).pipe(Effect.option);
               if (Option.isNone(run)) continue;
               plan = next.value;
               created.push(run.value);

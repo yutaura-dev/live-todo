@@ -315,12 +315,12 @@ describe("AgentService（計画の Claude Code の Action Item）", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("直す作業は、作業場所を用意できるようになるまで頼まない（fail closed）", () => {
+  it.effect("直す対象（PR）が決まっていない直す Action Item は、頼まない（fail closed）", () => {
     const { requests, layer } = layerWith();
     return Effect.gen(function* () {
       yield* seed([claude("型エラーを直す", { tools: "直す" })]);
       const reply = yield* (yield* AgentService).requestFromItem("t1", "a1");
-      assert.deepStrictEqual([reply.ok, requests.length], [false, 0]);
+      assert.deepStrictEqual([reply, requests.length], [{ ok: false, reason: "直す PR が、この Task の事実に決まっていない Action Item は頼めません" }, 0]);
     }).pipe(Effect.provide(layer));
   });
 
@@ -509,6 +509,38 @@ describe(`${specOf(RunSpec.interrupt)}・${specOf(RunSpec.decide)}（追う PR �
       yield* mergePr;
       yield* service.checkSubjects();
       assert.deepStrictEqual([(yield* agentRuns.all()).map((r) => [r.status, r.stopReason]), asked.length], [[["取り消した", "追う項目が片付いたので取り消した"]], 0]);
+    }).pipe(Effect.provide(layer));
+  });
+});
+
+describe("計画の直す Action Item（Action Item をやる（直す））", () => {
+  const seedFixItem = (trigger: "on_request" | "auto" = "on_request") =>
+    Effect.gen(function* () {
+      yield* seedWithPr;
+      const task = Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "型エラーを直す", effort: "easy", due: null, completes: true, how: { type: "claude", tools: "直す", trigger, subjectUri: PR } }] }, () => "f1");
+      yield* (yield* TaskStore).save(yield* revisePlan(task, { kind: "agent" }, plan));
+    });
+
+  it.effect("ボタンで頼むと、その PR の作業場所で直し、直し終わったら Action Item を果たして push の Action Item を足す", () => {
+    const { layer, prepared, requests } = layerWith({ events: () => Stream.fromIterable(fixed) });
+    return Effect.gen(function* () {
+      yield* seedFixItem();
+      const reply = yield* (yield* AgentService).requestFromItem("t1", "f1");
+      assert.deepStrictEqual(reply.ok ? [reply.value.tools, reply.value.trigger] : reply, ["直す", "Action Item から"]);
+      yield* drain;
+      assert.deepStrictEqual([prepared.length, requests[0]?.kind, requests[0]?.workspace], [1, "Action Item をやる（直す）", PREPARED.cwd]);
+      const items = itemsOf((yield* taskOf).plan!);
+      assert.deepStrictEqual(items.map((i) => [i.definition.title, i.status]), [["型エラーを直す", "済んだ"], ["直した内容を PR に push する", "まだ"]]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("自動でやる直す Action Item は、番が来たら自動で頼む（直すのはローカルの書き込みなので、上限を決めていなければ自動でやってよい範囲に入る。push は承認が要る）", () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seedFixItem("auto");
+      assert.deepStrictEqual(yield* (yield* AgentService).autoStart(), ["t1"]);
+      assert.deepStrictEqual((yield* agentRuns.all()).map((r) => [r.kind, r.trigger, r.subjectUri]), [["Action Item をやる（直す）", "Action Item から", PR]]);
     }).pipe(Effect.provide(layer));
   });
 });

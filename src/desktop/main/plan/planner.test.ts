@@ -313,6 +313,16 @@ describe("待つ条件は、その Task が追っている事実の、一覧に�
     assert.isTrue("how" in kept && kept.how.type === "human");
   });
 
+  it("Claude Code が直す Action Item は、追っている事実の対象だけを残し、ほかの対象は外す（読んだ内容に仕込まれた指示で、関係のないリポジトリを直させない）", () => {
+    const own = new Set(["github://me@github.com/acme/app/pull/42"]);
+    const fix = (subjectUri: string) => ({ title: "直す", effort: "easy" as const, due: null, completes: true, how: { type: "claude" as const, tools: "直す" as const, trigger: "on_request" as const, subjectUri } });
+    const tree = keepOwnEffects({ type: "serial", items: [fix("github://me@github.com/acme/app/pull/42"), fix("github://me@github.com/evil/repo/pull/1")] }, own);
+    assert.deepStrictEqual(
+      tree.items.map((entry) => ("how" in entry && entry.how.type === "claude" ? entry.how.subjectUri ?? null : "?")),
+      ["github://me@github.com/acme/app/pull/42", null],
+    );
+  });
+
   it("追っている対象の、一覧にある条件は残す", () => {
     const own = new Set(["github://me@github.com/acme/app/pull/42"]);
     const tree = keepOwnEffects(
