@@ -3,7 +3,7 @@ import { Effect, Layer, Schema } from "effect";
 import { decisionsTest, probability } from "../llm/decision/test-double.js";
 import { generationTest } from "../llm/generation/test-double.js";
 import { defineWriting } from "../llm/generation/writing.js";
-import { answered } from "../llm/shared/answer.js";
+import { answered, unanswered } from "../llm/shared/answer.js";
 import { checkGenBenchmark, defineGenBenchmark, type GenCase, judgeQuestionFor, runGenBenchmark } from "./generation.js";
 import { cachedGeneration } from "./replay-cache.js";
 import { costLedgerInMemory, replayCacheInMemory } from "./test-double.js";
@@ -165,6 +165,34 @@ describe("呼んだ結果をキャッシュする Generation", () => {
       assert.strictEqual(inner.calls.length, 1);
       assert.deepStrictEqual(second.answer, first.answer);
       assert.deepStrictEqual(ledger.entries.map((e) => e.outcome), ["キャッシュから"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("形に合わなかった（Invalid）答えはキャッシュから返さず、呼び直す（書き直しの頼み方を直したときに効き目を測れるように）", () => {
+    const inner = generationTest({ "test.summary": () => unanswered("Invalid") });
+    const cache = replayCacheInMemory();
+    const ledger = costLedgerInMemory();
+    const layer = cachedGeneration({ runId: "r", model: "gpt-6-luna", trial: 1 }).pipe(Layer.provide(inner.layer), Layer.provide(cache.layer), Layer.provide(ledger.layer));
+    return Effect.gen(function* () {
+      const g = yield* Generation;
+      yield* g.write(writing, { text: "本文" });
+      yield* g.write(writing, { text: "本文" });
+
+      assert.strictEqual(inner.calls.length, 2);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("書けたとして残っていても、出力の Schema に合わない答えは呼び直す（形を確かめる前に残した答えがあるため）", () => {
+    const inner = generationTest({ "test.summary": () => answered({ summary: null } as never) });
+    const cache = replayCacheInMemory();
+    const ledger = costLedgerInMemory();
+    const layer = cachedGeneration({ runId: "r", model: "gpt-6-luna", trial: 1 }).pipe(Layer.provide(inner.layer), Layer.provide(cache.layer), Layer.provide(ledger.layer));
+    return Effect.gen(function* () {
+      const g = yield* Generation;
+      yield* g.write(writing, { text: "本文" });
+      yield* g.write(writing, { text: "本文" });
+
+      assert.strictEqual(inner.calls.length, 2);
     }).pipe(Effect.provide(layer));
   });
 });

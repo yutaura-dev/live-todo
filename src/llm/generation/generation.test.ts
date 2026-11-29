@@ -64,6 +64,18 @@ describe("Generation（Structured Output で、決まった形の文章を書く
     }).pipe(Effect.provide(fake.layer));
   });
 
+  it.effect("書き直しを頼むときは、前の答えと、どの欄が形に合わなかったかを添える（同じ依頼を繰り返すと同じ答えが返るため）", () => {
+    let calls = 0;
+    const fake = modelReplying(() => Effect.sync(() => (++calls === 1 ? JSON.stringify({ summary: null }) : JSON.stringify({ summary: "まとめ" }))));
+    return Effect.gen(function* () {
+      yield* run;
+      const [first, second] = fake.prompts.map((prompt) => JSON.stringify(prompt));
+      assert.isFalse(first!.includes('[\\"summary\\"]'));
+      assert.isTrue(second!.includes('[\\"summary\\"]'));
+      assert.isTrue(second!.includes('{\\"summary\\":null}'));
+    }).pipe(Effect.provide(fake.layer));
+  });
+
   it.effect("書き直しても Schema に合わなければ、書けなかった（Invalid）にする（使えない答えをアプリに渡さないため）", () => {
     const fake = modelReplying(() => Effect.succeed(JSON.stringify({ summary: null })));
     return Effect.gen(function* () {

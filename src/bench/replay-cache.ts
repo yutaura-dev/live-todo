@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Context, DateTime, Effect, FileSystem, Layer, Option, Schema } from "effect";
+import { Context, DateTime, Effect, FileSystem, Layer, Option, Predicate, Schema } from "effect";
 import { type DecisionAnswers, Decisions } from "../llm/decision/decisions.js";
 import { Generation } from "../llm/generation/generation.js";
 import type { Writing, WritingInput, WritingOutput } from "../llm/generation/writing.js";
@@ -144,7 +144,11 @@ export function generationKey<I extends WritingInput, O extends WritingOutput>(w
   return createHash("sha256").update(material).digest("hex");
 }
 
-/** 同じ書き物・版・指示・モデル・試行の番号・入力なら、AI を呼ばずに前の答えを返す Generation。キャッシュから返した呼び出しも台帳に費用 0 で記録する */
+/** 形に合わなかった答え。書けたとして残っていても、出力の Schema に合わなければ同じに扱う */
+const isInvalid = (answer: unknown, fitsOutput: (value: unknown) => boolean): boolean =>
+  Predicate.isObject(answer) && ((answer["_tag"] === "Unanswered" && answer["reason"] === "Invalid") || (answer["_tag"] === "Answered" && !fitsOutput(answer["value"])));
+
+/** 同じ書き物・版・指示・モデル・試行の番号・入力なら、AI を呼ばずに前の答えを返す Generation（形に合わなかった答えは呼び直す）。キャッシュから返した呼び出しも台帳に費用 0 で記録する */
 export const cachedGeneration = (options: { readonly runId: string; readonly model: string; readonly trial: number }) =>
   Layer.effect(
     Generation,
@@ -157,7 +161,7 @@ export const cachedGeneration = (options: { readonly runId: string; readonly mod
           Effect.gen(function* () {
             const key = generationKey(writing, input, options.model, options.trial);
             const hit = yield* cache.get(key).pipe(Effect.orDie);
-            if (Option.isSome(hit)) {
+            if (Option.isSome(hit) && !isInvalid(hit.value.answers["output"], Schema.is(writing.output as unknown as Schema.Top))) {
               yield* ledger
                 .record({
                   at: DateTime.formatIso(yield* DateTime.now),
