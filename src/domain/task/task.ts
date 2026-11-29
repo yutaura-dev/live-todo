@@ -338,7 +338,7 @@ export const absorbMerged = Effect.fn("Task.absorbMerged")(function* (task: Task
   const base = task.plan ?? fromDrafts({ type: "serial", items: [] }, () => "").plan;
   const plan = moved.length === 0 ? task.plan : moved.reduce((acc, item) => appendItem(acc, item), base);
   const sourceItemIds = [...new Set([...task.sourceItemIds, ...from.sourceItemIds])];
-  return yield* noted(task, actor, [{ field: "計画", before: null, after: `「${from.title}」をまとめた`, target: null }, { field: "完了条件", before: task.completion, after: completionOf(plan), target: null }], {
+  return yield* noted(task, actor, [{ field: "計画", before: null, after: `「${from.title}」をまとめた`, target: from.id }, { field: "完了条件", before: task.completion, after: completionOf(plan), target: null }], {
     plan,
     sourceItemIds,
     completion: completionOf(plan),

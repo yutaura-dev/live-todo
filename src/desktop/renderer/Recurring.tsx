@@ -48,6 +48,8 @@ export function RuleForm(props: {
   label: string;
   initial: RuleContent | null;
   editingId: string | null;
+  /** 止めている決まりを直すときは false（止めている間は作らないので、今すぐ作るを選んでも Task はできない） */
+  asksLatest?: boolean;
   send: (command: RecurringCommand) => Promise<RecurringScreen | string>;
   submitLabel: string;
   cancelLabel: string;
@@ -62,6 +64,7 @@ export function RuleForm(props: {
   const scheduleKey = JSON.stringify(schedule);
   const { send } = props;
   const { editingId } = props;
+  const asksLatest = props.asksLatest ?? true;
 
   useEffect(() => {
     let current = true;
@@ -76,7 +79,7 @@ export function RuleForm(props: {
   const set = (patch: Partial<Draft>) => setDraft((before) => ({ ...before, ...patch }));
   const submit = async () => {
     const input = { title: draft.title.trim(), note: draft.note.trim(), steps: draft.steps.split("\n").map((line) => line.trim()).filter((line) => line !== ""), schedule };
-    const latest = pending !== null && createLatest ? "作る" : "見送る";
+    const latest = asksLatest && pending !== null && createLatest ? "作る" : "見送る";
     setProblem(await props.onSubmit(input, latest));
   };
 
@@ -143,7 +146,7 @@ export function RuleForm(props: {
           <input className="ui-input" type="number" min={0} value={draft.dueAfterDays} onChange={(event) => set({ dueAfterDays: event.target.value })} />
         </label>
       </div>
-      {pending !== null && (
+      {asksLatest && pending !== null && (
         <label className="ui-row">
           <input type="checkbox" checked={createLatest} onChange={(event) => setCreateLatest(event.target.checked)} />
           直近の回（{pending.label}）も今すぐ作る
@@ -250,6 +253,7 @@ export function Recurring(props: { screen: RecurringScreen; send: (command: Recu
           label={form.editing === null ? "決まりを足す" : "決まりを直す"}
           initial={form.editing}
           editingId={form.editing?.id ?? null}
+          asksLatest={form.editing?.status !== "止めている"}
           send={props.send}
           submitLabel={form.editing === null ? "登録する" : "直す"}
           cancelLabel="やめる"

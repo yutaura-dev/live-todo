@@ -8,12 +8,19 @@ import { SlackClient } from "../../../sources/slack/slack-client.js";
 import { SlackClientLive } from "../../../sources/slack/slack-client-live.js";
 import { fetchSlackSaved } from "./slack.js";
 import type { Account } from "../../../domain/account/account.js";
+import type { GitHubRateLimitedError, GitHubRequestError, GitHubResponseError } from "../../../sources/github/github-adapter.js";
 import type { ObservedChange } from "../ingest/ingestor.js";
 import { fetchGitHub, type GitHubViewer, githubViewer } from "./github.js";
 
 export class SourceFetchError extends Schema.TaggedError<SourceFetchError>()("SourceFetchError", {
   reason: Schema.Literals(["トークンが通らない", "回数の上限", "ネットワーク", "Source のエラー", "想定外の応答"]),
 }) {}
+
+const toSourceFetchError = (error: GitHubRequestError | GitHubRateLimitedError | GitHubResponseError) => {
+  if (error._tag === "GitHubRateLimitedError") return new SourceFetchError({ reason: "回数の上限" });
+  if (error._tag === "GitHubResponseError") return new SourceFetchError({ reason: "想定外の応答" });
+  return new SourceFetchError({ reason: error.status === 401 ? "トークンが通らない" : error.status === undefined ? "ネットワーク" : "Source のエラー" });
+};
 
 /** アカウントが持つ、つなぐのに要る情報（トークンそのものは持たず、.env.local のどの名前かだけ） */
 export const GitHubScope = Schema.Struct({ kind: Schema.Literal("github"), secret: Schema.String, login: Schema.String, teams: Schema.Array(Schema.String) });
@@ -54,7 +61,7 @@ export class SourceGateway extends Context.Service<
         githubViewer: (secret) => {
           const token = env[secret];
           if (token === undefined || token.trim() === "") return Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }));
-          return githubViewer(token);
+          return githubViewer(token).pipe(Effect.mapError(toSourceFetchError));
         },
         gmailEmail: () =>
           Effect.gen(function* () {
@@ -87,9 +94,15 @@ export class SourceGateway extends Context.Service<
             }
             const gmail = Schema.decodeUnknownOption(GmailScope)(account.scope);
             if (Option.isSome(gmail)) {
-              return yield* fetchGmail(account.origin, cursor).pipe(
+              return yield* fetchGmail(account.origin, gmail.value.email, cursor).pipe(
                 Effect.provide(GmailClientLive.pipe(Layer.provide(gwsLayer))),
-                Effect.mapError((error) => new SourceFetchError({ reason: "status" in error && (error.status === 401 || error.status === 403) ? "トークンが通らない" : "Source のエラー" })),
+                Effect.mapError(
+                  (error) =>
+                    new SourceFetchError({
+                      // ログイン先が変わったのも、つなぎ直しが要る（取り込みを止め、アカウントをつなぎ直しが要るにする）
+                      reason: error._tag === "GmailAccountChangedError" || ("status" in error && (error.status === 401 || error.status === 403)) ? "トークンが通らない" : "Source のエラー",
+                    }),
+                ),
               );
             }
             const scope = yield* Schema.decodeUnknownEffect(GitHubScope)(account.scope).pipe(Effect.mapError(() => new SourceFetchError({ reason: "想定外の応答" })));
@@ -97,11 +110,10 @@ export class SourceGateway extends Context.Service<
             if (token === undefined || token.trim() === "") return yield* new SourceFetchError({ reason: "トークンが通らない" });
             return yield* fetchGitHub({ token, origin: account.origin, viewer: { login: scope.login, teams: scope.teams }, cursor }).pipe(
               Effect.catchTags({
-                GitHubRateLimitedError: () => Effect.fail(new SourceFetchError({ reason: "回数の上限" })),
-                GitHubResponseError: () => Effect.fail(new SourceFetchError({ reason: "想定外の応答" })),
+                GitHubRateLimitedError: (error) => Effect.fail(toSourceFetchError(error)),
+                GitHubResponseError: (error) => Effect.fail(toSourceFetchError(error)),
+                GitHubRequestError: (error) => Effect.fail(toSourceFetchError(error)),
                 InvalidRepositoryPatternError: () => Effect.fail(new SourceFetchError({ reason: "想定外の応答" })),
-                GitHubRequestError: (error) =>
-                  Effect.fail(new SourceFetchError({ reason: error.status === 401 ? "トークンが通らない" : error.status === undefined ? "ネットワーク" : "Source のエラー" })),
               }),
             );
           }),

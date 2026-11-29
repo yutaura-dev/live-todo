@@ -1,14 +1,16 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { specOf } from "@yutaura/live-spec/testing";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
-import { classified, decisionsTest, probability } from "../../llm/decision/test-double.js";
+import { decisionsTest, probability } from "../../llm/decision/test-double.js";
 import { unanswered } from "../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../llm/shared/errors.js";
 import { complete, create, setDue, type Task } from "../../domain/task/task.js";
 import { StoreDatabase } from "../../store/database.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
 import { TaskStore } from "../../store/task-store.js";
+import * as Spec from "../../../specs/prioritization.spec.ts";
 import { AiServices } from "./ai/ai-services.js";
 import { Calendar, Prioritizer } from "./prioritizer.js";
 
@@ -55,7 +57,7 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
 
   it.effect("期日がなければ、Decisions の答えのラベルにする", () => {
     const { layer } = withAi({
-      [priorityLevelQuestion.purpose]: () => ({ level: classified({ それより先でよい: 0.05, "30 日以内": 0.05, "10 日以内": 0.8, "3 日以内": 0.05, 今日中: 0.05, 今すぐ: 0 }) }),
+      [priorityLevelQuestion.purpose]: () => ({ now: probability(0.05), today: probability(0.05), within3: probability(0.05), within10: probability(0.9), within30: probability(0.95) }),
     });
     return Effect.gen(function* () {
       yield* (yield* Prioritizer).refresh(yield* newTask(null));
@@ -64,7 +66,7 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
   });
 
   it.effect("Decisions に断られたら、低い優先度ではなくラベル未定にする（fail closed）", () => {
-    const { layer } = withAi({ [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }) });
+    const { layer } = withAi({ [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }) });
     return Effect.gen(function* () {
       const task = yield* (yield* Prioritizer).refresh(yield* newTask(null));
       assert.strictEqual((yield* prioritizationOf).status, "ラベル未定");
@@ -72,13 +74,36 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("AI に届かなかったら、未判定のまま置いて次にやり直す", () => {
+  it.effect(specOf(Spec.judge) + "（AI に届かず答えが返らなければ、低い優先度ではなくラベル未定にする。fail closed）", () => {
     const { layer } = withAi({
       [priorityLevelQuestion.purpose]: () => Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: priorityLevelQuestion.purpose, reason: "Network" })),
     });
     return Effect.gen(function* () {
       yield* (yield* Prioritizer).refresh(yield* newTask(null));
-      assert.strictEqual((yield* prioritizationOf).status, "未判定");
+      assert.strictEqual((yield* prioritizationOf).status, "ラベル未定");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(Spec.judge, "判定に渡した材料が今のものと同じときだけ（判定の間に材料が変わったら、答えを捨てて判定し直す）") + "（答えを待つ間にユーザーが決めたら、答えが返ってもユーザーが決めたまま）", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer } = withAi({
+      [priorityLevelQuestion.purpose]: () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(reached, undefined);
+          yield* Deferred.await(gate);
+          return { now: probability(0.05), today: probability(0.05), within3: probability(0.05), within10: probability(0.9), within30: probability(0.95) };
+        }),
+    });
+    return Effect.gen(function* () {
+      const prioritizer = yield* Prioritizer;
+      const task = yield* newTask(null);
+      const refreshing = yield* Effect.forkChild(prioritizer.refresh(task));
+      yield* Deferred.await(reached);
+      yield* prioritizer.setByUser(task, "今すぐ");
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(refreshing);
+      assert.deepStrictEqual(yield* prioritizationOf, { status: "ユーザーが決めた", taskId: "t1", priority: { level: "今すぐ", reason: "あなたが決めた" }, basisFingerprint: (yield* prioritizationOf).basisFingerprint, drivenByItemId: null });
     }).pipe(Effect.provide(layer));
   });
 

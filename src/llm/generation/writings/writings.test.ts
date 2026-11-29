@@ -6,6 +6,7 @@ import { generationTest } from "../test-double.js";
 import { checkPointDetails, pointDetailsWriting } from "./decision-point.js";
 import { allWritings } from "./index.js";
 import { PlanDraft } from "./plan.js";
+import { recurringDraftWriting } from "./recurring.js";
 import { extractWorkWriting } from "./routing.js";
 
 describe("書き物の一覧", () => {
@@ -85,9 +86,28 @@ describe("テスト用の Generation", () => {
     const fake = generationTest({ [extractWorkWriting.purpose]: () => answered({ works: [] }) });
     return Effect.gen(function* () {
       const fact = { id: "s1", url: null, source: "gmail", kind: "メール", title: "お知らせ", appLines: [], external: [] };
-      const result = yield* (yield* Generation).write(extractWorkWriting, { fact, linkedTasks: [] });
+      const result = yield* (yield* Generation).write(extractWorkWriting, { fact, linkedTasks: [], today: "2026-11-29" });
       assert.deepStrictEqual(result.answer, answered({ works: [] }));
       assert.deepStrictEqual(fake.calls.map((call) => call.purpose), [extractWorkWriting.purpose]);
     }).pipe(Effect.provide(fake.layer));
+  });
+});
+
+describe("定期の Task の下書き", () => {
+  const fits = Schema.is(Schema.toCodecJson(recurringDraftWriting.output));
+  const draft = (rule: unknown, advanceDays = 0, dueAfterDays: number | null = null) => ({ rule, advanceDays, dueAfterDays, template: [] });
+
+  it("毎月・毎年の日は 1〜31、月は 1〜12 の整数だけを受け取る（recurring-task.spec の不変条件。その月にない日は月末になる）", () => {
+    assert.isTrue(fits(draft({ type: "毎月", day: 31 })));
+    assert.isFalse(fits(draft({ type: "毎月", day: 0 })));
+    assert.isFalse(fits(draft({ type: "毎月", day: 32 })));
+    assert.isFalse(fits(draft({ type: "毎月", day: Number.POSITIVE_INFINITY })));
+    assert.isFalse(fits(draft({ type: "毎年", month: 13, day: 1 })));
+  });
+
+  it("前倒しと期日の日数は 0 以上の整数", () => {
+    assert.isTrue(fits(draft({ type: "毎日" }, 0, 0)));
+    assert.isFalse(fits(draft({ type: "毎日" }, -1, null)));
+    assert.isFalse(fits(draft({ type: "毎日" }, 0, 1.5)));
   });
 });

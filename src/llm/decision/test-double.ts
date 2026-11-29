@@ -41,7 +41,7 @@ export function decisionsTest(script: Script) {
           );
           return {
             answers,
-            record: { role: "Decisions", purpose: question.purpose, version: question.version, modelId: "test", answers: record, usage: { inputTokens: null, outputTokens: null } },
+            record: { role: "Decisions", purpose: question.purpose, version: question.version, modelId: "test", answers: record, usage: { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null } },
           } as DecisionResult<never>;
         }),
     }),
