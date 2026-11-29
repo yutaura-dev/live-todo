@@ -1,15 +1,21 @@
 import type { AiUse, Choice } from "../../../domain/ai-settings/ai-settings.js";
 
-/** 選べる AI 1 つ。キーは .env.local の LIVE_TODO_SECRET_<名前> で渡す（renderer には渡さない） */
-export type AiOption = { id: string; label: string; choice: Choice; secret: string | null };
+/**
+ * 選べる AI 1 つ。キーはプロバイダごとに 1 つ預かる（同じプロバイダを選んだ使い道は、同じキーを使う）。
+ * secret.name は SecretVault に預ける名前（開発用の上書きの環境変数 LIVE_TODO_SECRET_<名前> と同じ）。renderer には provider と預かっているかだけを渡す
+ */
+export type AiOption = { id: string; label: string; choice: Choice; secret: { name: string; provider: string } | null };
+
+const OPENAI_KEY = { name: "LIVE_TODO_SECRET_LLM_OPENAI_API_KEY", provider: "OpenAI" };
+const ANTHROPIC_KEY = { name: "LIVE_TODO_SECRET_LLM_ANTHROPIC_API_KEY", provider: "Anthropic" };
 
 /** 会社の PC には、会社が許可したものだけを設定する（charter の前提と制約）。ここに足すのは、つなぐ実装があるものだけ */
 export const AI_OPTIONS: Record<AiUse, ReadonlyArray<AiOption>> = {
-  decisions: [{ id: "openai-decisions", label: "OpenAI Decisions（gpt-6-luna）", choice: { provider: "openai-decisions", model: "gpt-6-luna" }, secret: "LIVE_TODO_SECRET_LLM_OPENAI_API_KEY" }],
+  decisions: [{ id: "openai-decisions", label: "OpenAI Decisions（gpt-6-luna）", choice: { provider: "openai-decisions", model: "gpt-6-luna" }, secret: OPENAI_KEY }],
   generation: [
-    { id: "claude-sonnet", label: "Claude Sonnet 5.5", choice: { provider: "anthropic", model: "claude-sonnet-5-5" }, secret: "LIVE_TODO_SECRET_LLM_ANTHROPIC_API_KEY" },
-    { id: "claude-haiku", label: "Claude Haiku 5.5", choice: { provider: "anthropic", model: "claude-haiku-5-5" }, secret: "LIVE_TODO_SECRET_LLM_ANTHROPIC_API_KEY" },
-    { id: "openai-gpt-mini", label: "OpenAI GPT-5 mini", choice: { provider: "openai", model: "gpt-5-mini" }, secret: "LIVE_TODO_SECRET_LLM_OPENAI_API_KEY" },
+    { id: "claude-sonnet", label: "Claude Sonnet 5.5", choice: { provider: "anthropic", model: "claude-sonnet-5-5" }, secret: ANTHROPIC_KEY },
+    { id: "claude-haiku", label: "Claude Haiku 5.5", choice: { provider: "anthropic", model: "claude-haiku-5-5" }, secret: ANTHROPIC_KEY },
+    { id: "openai-gpt-mini", label: "OpenAI GPT-5 mini", choice: { provider: "openai", model: "gpt-5-mini" }, secret: OPENAI_KEY },
   ],
   agent: [{ id: "claude-code", label: "Claude Code", choice: { provider: "claude-code", model: null }, secret: null }],
 };

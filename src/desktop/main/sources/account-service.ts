@@ -1,15 +1,17 @@
-import { Context, DateTime, Effect, Layer, Option, Schema } from "effect";
-import { Account, addAccount, connect, removeAccount, restoreAccount } from "../../../domain/account/account.js";
+import { Context, DateTime, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Account, type AccountSecret, addAccount, connect, removeAccount, restoreAccount } from "../../../domain/account/account.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
-import { GitHubScope, GmailScope, SlackScope, SourceGateway } from "./gateway.js";
+import { GitHubScope, GmailScope, SlackScope, type SlackSession, SourceGateway } from "./gateway.js";
+import { SecretVault } from "../secrets/secret-vault.js";
 import { end, notifyFailure, restart, resume, type Sync, SyncError } from "../../../domain/sync/sync.js";
 import { lockSync, syncs } from "./syncs.js";
 
 export const accounts = documentsOf("account", Account);
 
-export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secrets: ReadonlyArray<string>; syncStatus?: string; syncFailure?: { reason: string; failures: number } };
+/** secret: トークン・セッションを預かっているか（値は返さない）。Gmail のようにアプリが預からないものは null */
+export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secret: "預かっている" | "まだ" | null; syncStatus?: string; syncFailure?: { reason: string; failures: number } };
 
 const isSyncError = Schema.is(SyncError);
 
@@ -44,7 +46,7 @@ const endSync = (accountId: string) =>
 const nameTaken = { ok: false, reason: "その名前は、ほかのアカウントが使っています" } as const;
 const KEY = /^[a-z0-9-]+$/;
 
-/** Slack のセッションの、.env.local に書く名前（トークンと Cookie） */
+/** Slack のセッションを預ける名前（トークンと Cookie） */
 export const slackSecretsOf = (key: string) => {
   const base = `LIVE_TODO_SECRET_SLACK_${key.replaceAll("-", "_").toUpperCase()}`;
   return { token: `${base}_TOKEN`, cookie: `${base}_COOKIE` };
@@ -52,7 +54,7 @@ export const slackSecretsOf = (key: string) => {
 // セッションを送る先なので、Slack のワークスペースのドメインだけを受け付ける（ほかの宛先にトークンを送らせない）
 const SLACK_WORKSPACE = /^[a-z0-9-]+(\.enterprise)?\.slack\.com$/;
 
-/** .env.local に書くトークンの名前（キーの "-" は "_" に、英字は大文字に。.env.example の決まり） */
+/** トークンを預ける名前（キーの "-" は "_" に、英字は大文字に。開発用の上書きの環境変数と同じ名前。.env.example の決まり） */
 export const githubSecretOf = (key: string) => `LIVE_TODO_SECRET_GITHUB_${key.replaceAll("-", "_").toUpperCase()}_TOKEN`;
 
 const secretsOf = (scope: unknown): ReadonlyArray<string> => {
@@ -60,28 +62,26 @@ const secretsOf = (scope: unknown): ReadonlyArray<string> => {
   return [(scope as { secret?: unknown }).secret, (scope as { cookieSecret?: unknown }).cookieSecret].filter((name): name is string => typeof name === "string");
 };
 
-const viewOf = (account: Account): AccountView => ({
-  id: account.id,
-  label: account.label,
-  origin: account.origin,
-  status: account.status,
-  problem: account.problem,
-  secrets: secretsOf(account.scope),
-});
+const KEYCHAIN_UNAVAILABLE = { ok: false, reason: "この Mac のキーチェーンが使えないため、トークンを預けられません（平文では保存しません）。キーチェーンを使えるようにしてから、もう一度試してください" } as const;
+const GITHUB_ENTERED_REJECTED = "トークンが通りません。GitHub でトークンを確かめて、入れ直してください（入れたトークンは預かっていません）";
+const GITHUB_STORED_REJECTED = "預かっているトークンが通りません。新しいトークンを入れて、つなぎ直してください";
+const isBlank = (value: Redacted.Redacted<string> | undefined): value is undefined => value === undefined || Redacted.value(value).trim() === "";
+const enteredOf = (value: Redacted.Redacted<string> | undefined) => (isBlank(value) ? undefined : value);
 
-/** アカウントを足してつなぐ・外す（今は GitHub だけ）。トークンは .env.local に置き、ここでは名前だけを持つ */
+/** アカウントを足してつなぐ・外す。トークン・セッションは SecretVault に預け、アカウントには預けた名前だけを持つ */
 export class AccountService extends Context.Service<
   AccountService,
   {
     list(): Effect.Effect<ReadonlyArray<AccountView>, StoreCorrupted>;
-    addGitHub(input: { key: string; label: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
+    /** token: 画面で入れたトークン。確かめて通ったときだけ預かる */
+    addGitHub(input: { key: string; label: string; token: Redacted.Redacted<string> }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     /** gws でログインしている Gmail をつなぐ（トークンは gws が持つ） */
     addGmail(input: { key: string; label: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
-    /** Slack のワークスペースを、.env.local のセッションでつなぐ（ADR-0010） */
-    addSlack(input: { key: string; label: string; workspace: string; userAgent: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
+    /** Slack のワークスペースを、画面で入れたブラウザのセッションでつなぐ（ADR-0010）。確かめて通ったときだけ預かる */
+    addSlack(input: { key: string; label: string; workspace: string; userAgent: string; token: Redacted.Redacted<string>; cookie: Redacted.Redacted<string> }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     remove(id: string): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
-    /** つなぎ直しが要るアカウントを、認証を確かめ直してつなぐ。止めていた取り込みは再開する */
-    reconnect(id: string): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
+    /** つなぎ直しが要るアカウントを、認証を確かめ直してつなぐ。entered: 入れ直したトークン・セッション（なければ預かっているもので確かめる）。止めていた取り込みは再開する */
+    reconnect(id: string, entered?: { token?: Redacted.Redacted<string>; cookie?: Redacted.Redacted<string> }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     connected(): Effect.Effect<ReadonlyArray<Account>, StoreCorrupted>;
   }
 >()("live-todo/desktop/AccountService") {
@@ -90,30 +90,46 @@ export class AccountService extends Context.Service<
     Effect.gen(function* () {
       const gateway = yield* SourceGateway;
       const docs = yield* DocumentStore;
+      const vault = yield* SecretVault;
+      const viewOf = (account: Account) =>
+        Effect.gen(function* () {
+          const names = secretsOf(account.scope);
+          const secret: AccountView["secret"] = names.length === 0 ? null : (yield* Effect.forEach(names, vault.has)).every(Boolean) ? "預かっている" : "まだ";
+          return { id: account.id, label: account.label, origin: account.origin, status: account.status, problem: account.problem, secret } satisfies AccountView as AccountView;
+        });
+      /** 確かめて通ったものを預ける。預けられなければ false（アカウントはつながない） */
+      const putAll = (entries: ReadonlyArray<readonly [string, Redacted.Redacted<string>]>) =>
+        Effect.forEach(entries, ([name, value]) => vault.put(name, value), { discard: true }).pipe(Effect.as(true), Effect.catchTag("SecretVaultError", () => Effect.succeed(false)));
       const withDocs = <A, E>(effect: Effect.Effect<A, E, DocumentStore>) => Effect.provideService(effect, DocumentStore, docs);
 
-      const addGitHub = (input: { key: string; label: string }) =>
+      const addGitHub = (input: { key: string; label: string; token: Redacted.Redacted<string> }) =>
         Effect.gen(function* () {
           if (!KEY.test(input.key)) return { ok: false, reason: "名前は英小文字・数字・ハイフンで書いてください" } as const;
-          const secret = githubSecretOf(input.key);
-          const checked = yield* gateway.githubViewer(secret).pipe(Effect.result);
-          const tokenRejected = { ok: false, reason: `トークンが通りません。.env.local の ${secret} を確かめてください` } as const;
+          const token = enteredOf(input.token);
+          if (token === undefined) return { ok: false, reason: "トークンを入れてください" } as const;
+          // 預けられないトークンで外に問い合わせない（spec の connect は、確かめる前に断る）
+          if (!(yield* vault.canStore)) return KEYCHAIN_UNAVAILABLE;
+          const checked = yield* gateway.githubViewer(token).pipe(Effect.result);
+          const tokenRejected = { ok: false, reason: GITHUB_ENTERED_REJECTED } as const;
           if (checked._tag === "Failure")
             return checked.failure.reason === "トークンが通らない" ? tokenRejected : ({ ok: false, reason: `GitHub に届きませんでした（${checked.failure.reason}）。少しあとでもう一度足してください` } as const);
           const viewer = checked.success;
           if (Option.isNone(viewer)) return tokenRejected;
           const origin = `github://${viewer.value.login}@github.com`;
-          const scope = { kind: "github", secret, login: viewer.value.login, teams: viewer.value.teams };
           const same = (yield* accounts.all()).find((account) => account.origin === origin);
           if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ GitHub のアカウントを、もう足しています" } as const;
           // accounts.save は ID で上書きするので、origin の違う同じ ID のアカウントを消してしまう
           if (same === undefined && Option.isSome(yield* accounts.find(`github-${input.key}`))) return nameTaken;
+          // 預ける名前は ID から決める（戻すときに新しい名前から決めると、ほかのアカウントが預けた名前と重なりうる）
+          const id = same?.id ?? `github-${input.key}`;
+          const scope = { kind: "github", secret: githubSecretOf(id.slice("github-".length)), login: viewer.value.login, teams: viewer.value.teams };
           // 外したアカウントと同じ origin なら、前の ID のまま戻す（前の事実・Task・取り込みの続きを引き継ぐ。account.spec）
-          const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `github-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
-          const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
+          const base = same === undefined ? yield* Effect.orDie(addAccount({ id, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
+          const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "いま入れた", "通った"));
+          if (!(yield* putAll([[scope.secret, token]]))) return KEYCHAIN_UNAVAILABLE;
           yield* accounts.save(account);
           yield* resumeSync(account.id);
-          return { ok: true, value: viewOf(account) } as const;
+          return { ok: true, value: yield* viewOf(account) } as const;
         });
 
       const addGmail = (input: { key: string; label: string }) =>
@@ -127,74 +143,110 @@ export class AccountService extends Context.Service<
           if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ Gmail のアカウントを、もう足しています" } as const;
           if (same === undefined && Option.isSome(yield* accounts.find(`gmail-${input.key}`))) return nameTaken;
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `gmail-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
-          const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "通った"));
+          const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "要らない", "通った"));
           yield* accounts.save(account);
           yield* resumeSync(account.id);
-          return { ok: true, value: viewOf(account) } as const;
+          return { ok: true, value: yield* viewOf(account) } as const;
         });
 
-      const addSlack = (input: { key: string; label: string; workspace: string; userAgent: string }) =>
+      const addSlack = (input: { key: string; label: string; workspace: string; userAgent: string; token: Redacted.Redacted<string>; cookie: Redacted.Redacted<string> }) =>
         Effect.gen(function* () {
           if (!KEY.test(input.key)) return { ok: false, reason: "名前は英小文字・数字・ハイフンで書いてください" } as const;
           const workspace = input.workspace.trim().toLowerCase();
           if (!SLACK_WORKSPACE.test(workspace)) return { ok: false, reason: "ワークスペースのドメインは <名前>.slack.com の形で書いてください" } as const;
           const userAgent = input.userAgent.trim();
           if (userAgent === "") return { ok: false, reason: "セッションを取ったブラウザの User-Agent を書いてください" } as const;
-          const secrets = slackSecretsOf(input.key);
-          const scope = { kind: "slack" as const, workspace, userAgent, secret: secrets.token, cookieSecret: secrets.cookie };
-          const me = yield* gateway.slackUser(scope).pipe(Effect.orElseSucceed(() => Option.none()));
-          if (Option.isNone(me)) return { ok: false, reason: `Slack のセッションが通りません。.env.local の ${secrets.token} と ${secrets.cookie}、ワークスペースのドメイン、User-Agent を確かめてください` } as const;
+          const token = enteredOf(input.token);
+          const cookie = enteredOf(input.cookie);
+          if (token === undefined || cookie === undefined) return { ok: false, reason: "ブラウザの Slack のセッション（xoxc- のトークンと d の Cookie）を入れてください" } as const;
+          if (!(yield* vault.canStore)) return KEYCHAIN_UNAVAILABLE;
           const origin = `slack://${workspace}`;
-          const owned = { ...scope, userId: me.value.userId, team: me.value.team };
           const same = (yield* accounts.all()).find((account) => account.origin === origin);
+          const id = same?.id ?? `slack-${input.key}`;
+          const secrets = slackSecretsOf(id.slice("slack-".length));
+          const scope = { kind: "slack" as const, workspace, userAgent, secret: secrets.token, cookieSecret: secrets.cookie };
+          const me = yield* gateway.slackUser(scope, { token, cookie }).pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(me)) return { ok: false, reason: "Slack のセッションが通りません。トークンと Cookie、ワークスペースのドメイン、User-Agent を確かめて、入れ直してください（入れたセッションは預かっていません）" } as const;
+          const owned = { ...scope, userId: me.value.userId, team: me.value.team };
           if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ Slack のワークスペースを、もう足しています" } as const;
-          if (same === undefined && Option.isSome(yield* accounts.find(`slack-${input.key}`))) return nameTaken;
-          const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `slack-${input.key}`, origin, label: input.label, scope: owned }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
-          const account = yield* Effect.orDie(connect({ ...base, scope: owned, label: input.label }, user, "通った"));
+          if (same === undefined && Option.isSome(yield* accounts.find(id))) return nameTaken;
+          const base = same === undefined ? yield* Effect.orDie(addAccount({ id, origin, label: input.label, scope: owned }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
+          const account = yield* Effect.orDie(connect({ ...base, scope: owned, label: input.label }, user, "いま入れた", "通った"));
+          if (!(yield* putAll([[secrets.token, token], [secrets.cookie, cookie]]))) return KEYCHAIN_UNAVAILABLE;
           yield* accounts.save(account);
           yield* resumeSync(account.id);
-          return { ok: true, value: viewOf(account) } as const;
+          return { ok: true, value: yield* viewOf(account) } as const;
         });
 
-      /** 今の認証で、このアカウントのままつなげるか（通らなければ、何を確かめればよいか） */
-      const recheck = (account: Account) =>
-        Effect.gen(function* () {
+      type Rechecked = { readonly problem: string } | { readonly secret: AccountSecret; readonly replace: ReadonlyArray<readonly [string, Redacted.Redacted<string>]> };
+      /** 預けられるか。入れ直したものがなければ、預かっているものを使うので預けない */
+      const secretOf = (entered: boolean): Effect.Effect<AccountSecret> => (entered ? Effect.map(vault.canStore, (ok) => (ok ? "いま入れた" : "預けられない")) : Effect.succeed("預かっている"));
+
+      /** 入れ直したもの（なければ預かっているもの）で、このアカウントのままつなげるか（通らなければ、何をすればよいか） */
+      const recheck = (account: Account, entered: { token?: Redacted.Redacted<string>; cookie?: Redacted.Redacted<string> }) =>
+        Effect.gen(function* (): Effect.fn.Return<Rechecked> {
           const github = Schema.decodeUnknownOption(GitHubScope)(account.scope);
           if (Option.isSome(github)) {
-            const viewer = yield* gateway.githubViewer(github.value.secret).pipe(Effect.orElseSucceed(() => Option.none()));
+            const typed = enteredOf(entered.token);
+            const secret = yield* secretOf(typed !== undefined);
+            if (secret === "預けられない") return { problem: KEYCHAIN_UNAVAILABLE.reason };
+            const token = typed ?? Option.getOrUndefined(yield* vault.get(github.value.secret));
+            if (token === undefined) return { problem: "トークンを入れてください" };
+            const viewer = yield* gateway.githubViewer(token).pipe(Effect.orElseSucceed(() => Option.none()));
             // 別の人のトークンに差し替わっていたら、このアカウントとしてはつながない
-            return Option.isSome(viewer) && viewer.value.login === github.value.login ? null : `トークンが通りません。.env.local の ${github.value.secret} を確かめてください`;
+            if (!(Option.isSome(viewer) && viewer.value.login === github.value.login)) return { problem: typed === undefined ? GITHUB_STORED_REJECTED : GITHUB_ENTERED_REJECTED };
+            return { secret, replace: typed === undefined ? [] : [[github.value.secret, typed]] };
           }
           const gmail = Schema.decodeUnknownOption(GmailScope)(account.scope);
           if (Option.isSome(gmail)) {
             const email = yield* gateway.gmailEmail().pipe(Effect.orElseSucceed(() => Option.none()));
-            return Option.isSome(email) && email.value === gmail.value.email ? null : "Gmail を読めません。gws が入っていて、gws auth login でこのアカウントにログインしているか確かめてください";
+            return Option.isSome(email) && email.value === gmail.value.email ? { secret: "要らない", replace: [] } : { problem: "Gmail を読めません。gws が入っていて、gws auth login でこのアカウントにログインしているか確かめてください" };
           }
           const slack = Schema.decodeUnknownOption(SlackScope)(account.scope);
           if (Option.isSome(slack)) {
-            const me = yield* gateway.slackUser(slack.value).pipe(Effect.orElseSucceed(() => Option.none()));
-            if (Option.isNone(me)) return `Slack のセッションが通りません。.env.local の ${slack.value.secret} と ${slack.value.cookieSecret} を確かめてください`;
+            const typedToken = enteredOf(entered.token);
+            const typedCookie = enteredOf(entered.cookie);
+            const typed = typedToken !== undefined || typedCookie !== undefined;
+            const secret = yield* secretOf(typed);
+            if (secret === "預けられない") return { problem: KEYCHAIN_UNAVAILABLE.reason };
+            // 片方だけ入れ直したときは、もう片方は預かっているものを使う
+            const token = typedToken ?? Option.getOrUndefined(yield* vault.get(slack.value.secret));
+            const cookie = typedCookie ?? Option.getOrUndefined(yield* vault.get(slack.value.cookieSecret));
+            if (token === undefined || cookie === undefined) return { problem: "ブラウザの Slack のセッション（xoxc- のトークンと d の Cookie）を入れてください" };
+            const session: SlackSession = { token, cookie };
+            const me = yield* gateway.slackUser(slack.value, session).pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isNone(me))
+              return {
+                problem: typed
+                  ? "Slack のセッションが通りません。トークンと Cookie を確かめて、入れ直してください（入れたセッションは預かっていません）"
+                  : "預かっている Slack のセッションが通りません。ブラウザの新しいセッション（トークンと Cookie）を入れて、つなぎ直してください",
+              };
             // 持ち主を覚えていない（前の版で足した）アカウントは、誰のセッションか比べられないので通さない
-            if (slack.value.userId === undefined || slack.value.team === undefined) return "誰のセッションでつないでいたかが分からないので、つなぎ直せません。外して足し直してください";
-            return me.value.userId === slack.value.userId && me.value.team === slack.value.team ? null : `つないだときと別の人の Slack のセッションです。.env.local の ${slack.value.secret} と ${slack.value.cookieSecret} を、このアカウントのものにしてください`;
+            if (slack.value.userId === undefined || slack.value.team === undefined) return { problem: "誰のセッションでつないでいたかが分からないので、つなぎ直せません。外して足し直してください" };
+            if (!(me.value.userId === slack.value.userId && me.value.team === slack.value.team)) return { problem: "つないだときと別の人の Slack のセッションです。このアカウントのセッション（トークンと Cookie）を入れてください" };
+            const replace: Array<readonly [string, Redacted.Redacted<string>]> = [];
+            if (typedToken !== undefined) replace.push([slack.value.secret, typedToken]);
+            if (typedCookie !== undefined) replace.push([slack.value.cookieSecret, typedCookie]);
+            return { secret, replace };
           }
-          return "このアカウントの種類は、つなぎ直せません";
+          return { problem: "このアカウントの種類は、つなぎ直せません" };
         });
 
-      const reconnect = (id: string) =>
+      const reconnect = (id: string, entered: { token?: Redacted.Redacted<string>; cookie?: Redacted.Redacted<string> }) =>
         Effect.gen(function* () {
           const found = yield* accounts.find(id);
           if (Option.isNone(found)) return { ok: false, reason: "アカウントが見つかりません" } as const;
-          const problem = yield* recheck(found.value);
-          if (problem !== null) return { ok: false, reason: problem } as const;
+          const checked = yield* recheck(found.value, entered);
+          if ("problem" in checked) return { ok: false, reason: checked.problem } as const;
           // 確かめているあいだに外された・つなぎ直されたかもしれないので、確かめる前の写しではなく読み直したものをつなぐ
           const current = yield* accounts.find(id);
           if (Option.isNone(current)) return { ok: false, reason: "アカウントが見つかりません" } as const;
-          const connected = yield* connect(current.value, user, "通った").pipe(Effect.result);
+          const connected = yield* connect(current.value, user, checked.secret, "通った").pipe(Effect.result);
           if (connected._tag === "Failure") return { ok: false, reason: connected.failure.reason } as const;
+          if (!(yield* putAll(checked.replace))) return KEYCHAIN_UNAVAILABLE;
           yield* accounts.save(connected.success);
           yield* resumeSync(id);
-          return { ok: true, value: viewOf(connected.success) } as const;
+          return { ok: true, value: yield* viewOf(connected.success) } as const;
         });
 
       const remove = (id: string) =>
@@ -205,7 +257,9 @@ export class AccountService extends Context.Service<
           if (!removed.ok) return removed;
           yield* accounts.save(removed.value);
           yield* endSync(removed.value.id);
-          return { ok: true, value: viewOf(removed.value) } as const;
+          // 外したアカウントのトークン・セッションは消す（account.spec の remove）。足し直すときは入れ直してもらう
+          yield* Effect.forEach(secretsOf(removed.value.scope), vault.remove, { discard: true });
+          return { ok: true, value: yield* viewOf(removed.value) } as const;
         });
 
       return AccountService.of({
@@ -213,17 +267,19 @@ export class AccountService extends Context.Service<
           withDocs(
             Effect.gen(function* () {
               const records = new Map((yield* syncs.all()).map((record) => [record.id, record]));
-              return (yield* accounts.all()).map((account): AccountView => {
-                const record = records.get(account.id);
-                return { ...viewOf(account), ...(record === undefined ? {} : { syncStatus: record.status, ...syncFailureOf(record) }) };
-              });
+              return yield* Effect.forEach(yield* accounts.all(), (account) =>
+                Effect.gen(function* () {
+                  const record = records.get(account.id);
+                  return { ...(yield* viewOf(account)), ...(record === undefined ? {} : { syncStatus: record.status, ...syncFailureOf(record) }) } as AccountView;
+                }),
+              );
             }),
           ),
         addGitHub: (input) => withDocs(addGitHub(input)),
         addGmail: (input) => withDocs(addGmail(input)),
         addSlack: (input) => withDocs(addSlack(input)),
         remove: (id) => withDocs(remove(id)),
-        reconnect: (id) => withDocs(reconnect(id)),
+        reconnect: (id, entered) => withDocs(reconnect(id, entered ?? {})),
         connected: () => withDocs(Effect.map(accounts.all(), (all) => all.filter((account) => account.status === "つないでいる"))),
       });
     }),

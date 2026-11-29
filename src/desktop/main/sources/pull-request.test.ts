@@ -14,7 +14,7 @@ const URI = "github://me@github.com/acme/app/pull/42";
 
 const seedAccount = Effect.gen(function* () {
   const added = yield* addAccount({ id: "github-work", origin: "github://me@github.com", label: "会社の GitHub", scope: { kind: "github", secret: "S", login: "me", teams: [] } }, user, "同じ origin のアカウントはない");
-  yield* accounts.save(yield* connect(added, user, "通った"));
+  yield* accounts.save(yield* connect(added, user, "いま入れた", "通った"));
 });
 
 describe(specOf(AccountSpec.reject) + "（アプリが、書き込み・見張りでトークンが通らないことに気づく）", () => {

@@ -9,7 +9,7 @@ const sync = { kind: "sync" } as const;
 const reasonOf = <A, E extends { readonly reason: string }>(effect: Effect.Effect<A, E>) => Effect.map(Effect.flip(effect), (error) => error.reason);
 const fresh = () => addAccount({ id: "github-work", origin: "github://me@github.com", label: "会社の GitHub", scope: null }, user, "同じ origin のアカウントはない");
 const connected = Effect.gen(function* () {
-  return yield* connect(yield* fresh(), user, "通った");
+  return yield* connect(yield* fresh(), user, "いま入れた", "通った");
 });
 
 describe("アカウントを足す（spec の initial）", () => {
@@ -35,23 +35,36 @@ describe("アカウントを足す（spec の initial）", () => {
 describe(specOf(Spec.connect), () => {
   it.effect("認証が通れば、つないでいるにして理由を消す", () =>
     Effect.gen(function* () {
-      const fixed = yield* connect(yield* reject(yield* connected, sync, "トークンが切れた"), user, "通った");
+      const fixed = yield* connect(yield* reject(yield* connected, sync, "トークンが切れた"), user, "預かっている", "通った");
       assert.deepStrictEqual({ status: fixed.status, problem: fixed.problem }, { status: "つないでいる", problem: null });
     }));
 
   it.effect(specOf(Spec.connect, "ユーザーだけ"), () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* reasonOf(connect(yield* fresh(), sync, "通った")), "ユーザーだけ");
+      assert.strictEqual(yield* reasonOf(connect(yield* fresh(), sync, "いま入れた", "通った")), "ユーザーだけ");
     }));
 
   it.effect(specOf(Spec.connect, "つないでいない・つなぎ直しが要るときだけ"), () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* reasonOf(connect(yield* connected, user, "通った")), "つないでいない・つなぎ直しが要るときだけ");
+      assert.strictEqual(yield* reasonOf(connect(yield* connected, user, "いま入れた", "通った")), "つないでいない・つなぎ直しが要るときだけ");
+    }));
+
+  it.effect(specOf(Spec.connect, "いま入れたトークン・セッションを預けられるときだけ（キーチェーンが使えなければ、平文で保存せずつながない）"), () =>
+    Effect.gen(function* () {
+      assert.strictEqual(
+        yield* reasonOf(connect(yield* fresh(), user, "預けられない", "通った")),
+        "いま入れたトークン・セッションを預けられるときだけ（キーチェーンが使えなければ、平文で保存せずつながない）",
+      );
+    }));
+
+  it.effect("トークンを預からない Gmail（gws が持つ）も、認証が通ればつなぐ", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* connect(yield* fresh(), user, "要らない", "通った")).status, "つないでいる");
     }));
 
   it.effect(specOf(Spec.connect, "認証が通ったときだけ"), () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* reasonOf(connect(yield* fresh(), user, "通らない")), "認証が通ったときだけ");
+      assert.strictEqual(yield* reasonOf(connect(yield* fresh(), user, "いま入れた", "通らない")), "認証が通ったときだけ");
     }));
 });
 

@@ -6,6 +6,7 @@ import { DocumentStore } from "../../../store/document-store.js";
 import type { Observed } from "../ingest/ingestor.js";
 import { GitHubScope } from "../sources/gateway.js";
 import { githubClient, isTokenRejected, locatePullRequest, rejectTokenOf } from "../sources/pull-request.js";
+import { SecretVault } from "../secrets/secret-vault.js";
 
 /** 自分が関わっている開いている対象 1 つ（revision は一覧で分かる更新の値。変わったら予定より前でも確かめる） */
 export type InvolvedEntry = { readonly uri: string; readonly revision: string };
@@ -113,20 +114,21 @@ export class InvolvedProvider extends Context.Service<
   /** トークンを持たないので、一覧は取れず、確かめても分からない（外に問い合わせない） */
   static readonly none = Layer.succeed(InvolvedProvider, InvolvedProvider.of({ list: () => Effect.succeed(Option.none()), inspect: () => Effect.succeed({ kind: "分からない" }) }));
 
-  static readonly live = (env: Readonly<Record<string, string | undefined>>) =>
+  static readonly live =
     Layer.effect(
       InvolvedProvider,
       Effect.gen(function* () {
         const docs = yield* DocumentStore;
-        const locate = locatePullRequest(env, docs);
+        const vault = yield* SecretVault;
+        const locate = locatePullRequest(vault, docs);
         const rejectToken = rejectTokenOf(docs);
         return InvolvedProvider.of({
           list: (account) =>
             Effect.gen(function* () {
               const scope = yield* Schema.decodeUnknownEffect(GitHubScope)(account.scope).pipe(Effect.option);
-              const token = Option.isSome(scope) ? env[scope.value.secret] : undefined;
-              if (token === undefined || token.trim() === "") return Option.none();
-              return yield* listInvolved(account.origin).pipe(Effect.provide(githubClient(token)));
+              const token = Option.isSome(scope) ? yield* vault.get(scope.value.secret) : Option.none();
+              if (Option.isNone(token)) return Option.none();
+              return yield* listInvolved(account.origin).pipe(Effect.provide(githubClient(token.value)));
             }),
           inspect: (uri) =>
             Effect.gen(function* () {

@@ -35,9 +35,12 @@ const view = (card: BoardCard): TaskView => ({
 });
 
 const options = {
-  decisions: [{ id: "openai-decisions", label: "OpenAI Decisions（gpt-6-luna）", secret: "LIVE_TODO_SECRET_LLM_OPENAI_API_KEY" }],
-  generation: [{ id: "claude-sonnet", label: "Claude Sonnet 5.5", secret: "LIVE_TODO_SECRET_LLM_ANTHROPIC_API_KEY" }],
-  agent: [{ id: "claude-code", label: "Claude Code", secret: null }],
+  decisions: [{ id: "openai-decisions", label: "OpenAI Decisions（gpt-6-luna）", key: { provider: "OpenAI", stored: false } }],
+  generation: [
+    { id: "claude-sonnet", label: "Claude Sonnet 5.5", key: { provider: "Anthropic", stored: false } },
+    { id: "openai-gpt-mini", label: "OpenAI GPT-5 mini", key: { provider: "OpenAI", stored: true } },
+  ],
+  agent: [{ id: "claude-code", label: "Claude Code", key: null }],
 };
 const settingsWith = (status: AiSettingsView["status"], problem: AiSettingsView["problem"] = null): AiSettingsView => ({
   status,
@@ -269,26 +272,51 @@ describe("AI 設定", () => {
   it("選んで「確かめて使う」を押すと、その使い道を確かめるよう送る", async () => {
     const { api, aiSent } = fakeApi(cards, undefined, { settings: settingsWith("初期設定中") });
     render(<App api={api} />);
-    fireEvent.change(await screen.findByLabelText("Decisions に使う AI"), { target: { value: "openai-decisions" } });
-    fireEvent.click(within(screen.getByRole("listitem", { name: "Decisions" })).getByRole("button", { name: "確かめて使う" }));
-    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions" }]));
+    fireEvent.change(await screen.findByLabelText("Agent に使う AI"), { target: { value: "claude-code" } });
+    fireEvent.click(within(screen.getByRole("listitem", { name: "Agent" })).getByRole("button", { name: "確かめて使う" }));
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "agent", option: "claude-code" }]));
   });
 
-  it("選んだ AI に API キーが要るときは、.env.local に書く名前を見せる", async () => {
-    render(<App api={fakeApi(cards, undefined, { settings: settingsWith("初期設定中") }).api} />);
+  it("選んだ AI のプロバイダのキーをまだ預かっていなければ、その場でキーを入れてもらい、入れたキーを添えて確かめる", async () => {
+    const { api, aiSent } = fakeApi(cards, undefined, { settings: settingsWith("初期設定中") });
+    render(<App api={api} />);
     fireEvent.change(await screen.findByLabelText("Decisions に使う AI"), { target: { value: "openai-decisions" } });
-    assert.isNotNull(screen.getByText(/LIVE_TODO_SECRET_LLM_OPENAI_API_KEY/));
+    const input = screen.getByLabelText("OpenAI の API キー") as HTMLInputElement;
+    assert.deepStrictEqual([input.type, input.autocomplete], ["password", "off"]);
+    const check = within(screen.getByRole("listitem", { name: "Decisions" })).getByRole("button", { name: "確かめて使う" }) as HTMLButtonElement;
+    assert.isTrue(check.disabled);
+    fireEvent.change(input, { target: { value: "sk-entered" } });
+    fireEvent.click(check);
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions", apiKey: "sk-entered" }]));
+    await waitFor(() => assert.strictEqual((screen.getByLabelText("OpenAI の API キー") as HTMLInputElement).value, ""));
+  });
+
+  it("同じプロバイダのキーを預かっていれば聞き直さず、置き換えるときだけ入れてもらう", async () => {
+    const { api, aiSent } = fakeApi(cards, undefined, { settings: settingsWith("初期設定中") });
+    render(<App api={api} />);
+    fireEvent.change(await screen.findByLabelText("Generation に使う AI"), { target: { value: "openai-gpt-mini" } });
+    assert.isNotNull(screen.getByText(/OpenAI の API キーは預かっています/));
+    fireEvent.click(within(screen.getByRole("listitem", { name: "Generation" })).getByRole("button", { name: "確かめて使う" }));
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "generation", option: "openai-gpt-mini" }]));
+  });
+
+  it("API キーは .env.local に書かせず、キーチェーンで預かることを案内する", async () => {
+    render(<App api={fakeApi(cards, undefined, { settings: settingsWith("初期設定中") }).api} />);
+    assert.isNotNull(await screen.findByText(/キーチェーンで暗号化して預かります/));
+    assert.isNull(screen.queryByText(/\.env\.local/));
+    assert.isNull(screen.queryByText(/LIVE_TODO_SECRET_/));
   });
 
   it("確かめて通らなければ、何をすればよいかを見せる", async () => {
     const { api } = fakeApi(cards, undefined, {
       settings: settingsWith("初期設定中"),
-      configure: () => ({ ok: false, reason: "LIVE_TODO_SECRET_LLM_OPENAI_API_KEY を .env.local に書いてください" }),
+      configure: () => ({ ok: false, reason: "認証が通りません。API キーを確かめてください" }),
     });
     render(<App api={api} />);
     fireEvent.change(await screen.findByLabelText("Decisions に使う AI"), { target: { value: "openai-decisions" } });
+    fireEvent.change(screen.getByLabelText("OpenAI の API キー"), { target: { value: "sk-wrong" } });
     fireEvent.click(within(screen.getByRole("listitem", { name: "Decisions" })).getByRole("button", { name: "確かめて使う" }));
-    assert.isNotNull(await screen.findByText("LIVE_TODO_SECRET_LLM_OPENAI_API_KEY を .env.local に書いてください"));
+    assert.isNotNull(await screen.findByText("認証が通りません。API キーを確かめてください"));
   });
 
   it("認証が通らなくなったら、どの使い道かを見せて、直すまでほかの画面には移れない", async () => {
@@ -316,7 +344,7 @@ const inboxWith: InboxView = {
     { id: "p2", status: "見送った", kind: "既存の Task に足す", title: "CI を直す", brief: "x", targetTaskId: "t1", targetTitle: "請求書を送る", facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
   ],
   undecided: [{ ...fact, id: "s2", title: "週次の連絡" }],
-  accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: ["LIVE_TODO_SECRET_GITHUB_WORK_TOKEN"] }],
+  accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secret: "預かっている" }],
   writes: [],
   autonomy: [],
 };
@@ -349,19 +377,36 @@ describe("提案", () => {
 });
 
 describe("アカウント", () => {
-  it("GitHub のアカウントを足すときは、.env.local に書くトークンの名前を見せて、足してつなぐを送る", async () => {
+  it("GitHub のアカウントを足すときは、トークンを画面で入れてもらい、添えて足してつなぐを送る", async () => {
     const { api, inboxSent } = fakeApi(cards, undefined, {}, emptyInbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
     fireEvent.change(await screen.findByLabelText("名前（英小文字・数字・ハイフン）"), { target: { value: "work" } });
     fireEvent.change(screen.getByLabelText("画面に出す名前"), { target: { value: "会社の GitHub" } });
-    assert.isNotNull(screen.getByText(/LIVE_TODO_SECRET_GITHUB_WORK_TOKEN/));
+    const token = screen.getByLabelText("トークン（Personal access token）") as HTMLInputElement;
+    assert.deepStrictEqual([token.type, token.autocomplete], ["password", "off"]);
+    assert.isNull(screen.queryByText(/LIVE_TODO_SECRET_|\.env\.local/));
+    assert.isTrue((screen.getByRole("button", { name: "足してつなぐ" }) as HTMLButtonElement).disabled);
+    fireEvent.change(token, { target: { value: "ghp_entered" } });
     fireEvent.click(screen.getByRole("button", { name: "足してつなぐ" }));
-    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddGitHubAccount", key: "work", label: "会社の GitHub" }]));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddGitHubAccount", key: "work", label: "会社の GitHub", token: "ghp_entered" }]));
+    await waitFor(() => assert.strictEqual((screen.getByLabelText("トークン（Personal access token）") as HTMLInputElement).value, ""));
   });
 
-  it("つなぎ直しが要るアカウントは、確かめてからつなぎ直せる", async () => {
-    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る", problem: "トークンが切れた", secrets: ["LIVE_TODO_SECRET_GITHUB_WORK_TOKEN"] }] };
+  it("つなぎ直しが要るアカウントは、新しいトークンを入れてつなぎ直せる", async () => {
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る", problem: "トークンが切れた", secret: "預かっている" }] };
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, inbox);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    const token = (await screen.findByLabelText("会社の GitHub の新しいトークン")) as HTMLInputElement;
+    assert.deepStrictEqual([token.type, token.autocomplete], ["password", "off"]);
+    fireEvent.change(token, { target: { value: "ghp_new" } });
+    fireEvent.click(screen.getByRole("button", { name: "つなぎ直す" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ReconnectAccount", id: "github-work", token: "ghp_new" }]));
+  });
+
+  it("つなぎ直しが要るアカウントは、入れ直さなければ預かっているもので確かめてからつなぎ直せる", async () => {
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る", problem: "トークンが切れた", secret: "預かっている" }] };
     const { api, inboxSent } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
@@ -370,7 +415,7 @@ describe("アカウント", () => {
   });
 
   it("つないでいるのに取り込みを止めているアカウントは、止めていることと、再開のしかたを出す", async () => {
-    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "止めている" }] };
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secret: "預かっている", syncStatus: "止めている" }] };
     const { api } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
@@ -378,13 +423,13 @@ describe("アカウント", () => {
   });
 
   it("sync.spec の判断表「取り込めないことを知らせるか」で知らせるときは、どの画面でも左のレールに取り込めていない印を出す", async () => {
-    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } }] };
+    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secret: "預かっている", syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } }] };
     render(<App api={fakeApi(cards, undefined, {}, failing).api} />);
     assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
   });
 
   it("つなぎ直しが要るアカウントがあるときも、左のレールに取り込めていない印を出す", async () => {
-    const expired: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る", problem: "トークンが切れた", secrets: [] }] };
+    const expired: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る", problem: "トークンが切れた", secret: "預かっている" }] };
     render(<App api={fakeApi(cards, undefined, {}, expired).api} />);
     assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
   });
@@ -396,7 +441,7 @@ describe("アカウント", () => {
   });
 
   it("続けて取り込めていないアカウントは、理由と続いた回数を出す", async () => {
-    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } }] };
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secret: "預かっている", syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } }] };
     const { api } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
@@ -404,7 +449,7 @@ describe("アカウント", () => {
   });
 
   it("一度にたくさん消えたアカウントは、反映するか、間違いとして止めるかを選べる", async () => {
-    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "ユーザー待ち" }] };
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secret: "預かっている", syncStatus: "ユーザー待ち" }] };
     const { api, inboxSent } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
@@ -426,7 +471,7 @@ describe("アカウント", () => {
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddGmailAccount", key: "private", label: "private" }]));
   });
 
-  it("Slack のアカウントは、.env.local に書くセッションの名前を見せ、ワークスペースと User-Agent を添えて足してつなぐを送る", async () => {
+  it("Slack のアカウントは、セッションのトークンと Cookie を画面で入れてもらい、ワークスペースと User-Agent を添えて足してつなぐを送る", async () => {
     const { api, inboxSent } = fakeApi(cards, undefined, {}, emptyInbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
@@ -434,19 +479,27 @@ describe("アカウント", () => {
     fireEvent.change(screen.getByLabelText("名前（英小文字・数字・ハイフン）"), { target: { value: "acme" } });
     fireEvent.change(screen.getByLabelText("ワークスペースのドメイン"), { target: { value: "acme.slack.com" } });
     fireEvent.change(screen.getByLabelText("セッションを取ったブラウザの User-Agent"), { target: { value: "Mozilla/5.0" } });
-    assert.isNotNull(screen.getByText(/LIVE_TODO_SECRET_SLACK_ACME_TOKEN/));
-    assert.isNotNull(screen.getByText(/LIVE_TODO_SECRET_SLACK_ACME_COOKIE/));
+    const token = screen.getByLabelText("セッションのトークン（xoxc-）") as HTMLInputElement;
+    const cookie = screen.getByLabelText("セッションの Cookie（d。xoxd-）") as HTMLInputElement;
+    assert.deepStrictEqual([token.type, token.autocomplete, cookie.type, cookie.autocomplete], ["password", "off", "password", "off"]);
+    assert.isNull(screen.queryByText(/LIVE_TODO_SECRET_|\.env\.local/));
     assert.isNotNull(screen.getByText(/会社のワークスペースなら、管理者に確かめてから使ってください/));
+    fireEvent.change(token, { target: { value: "xoxc-1" } });
+    fireEvent.change(cookie, { target: { value: "xoxd-1" } });
     fireEvent.click(screen.getByRole("button", { name: "足してつなぐ" }));
-    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddSlackAccount", key: "acme", label: "acme", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" }]));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddSlackAccount", key: "acme", label: "acme", workspace: "acme.slack.com", userAgent: "Mozilla/5.0", token: "xoxc-1", cookie: "xoxd-1" }]));
   });
 
-  it("Slack のセッションが切れたら、.env.local のトークンと Cookie の両方の名前を確かめるよう案内する", async () => {
-    const expired = { id: "slack-acme", label: "会社の Slack", origin: "slack://acme.slack.com", status: "つなぎ直しが要る", problem: "セッションが切れた", secrets: ["LIVE_TODO_SECRET_SLACK_ACME_TOKEN", "LIVE_TODO_SECRET_SLACK_ACME_COOKIE"] } as const;
-    const { api } = fakeApi(cards, undefined, {}, { ...emptyInbox, accounts: [expired] });
+  it("Slack のセッションが切れたら、新しいセッションのトークンと Cookie を入れてつなぎ直すよう案内する", async () => {
+    const expired = { id: "slack-acme", label: "会社の Slack", origin: "slack://acme.slack.com", status: "つなぎ直しが要る", problem: "セッションが切れた", secret: "預かっている" } as const;
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, { ...emptyInbox, accounts: [expired] });
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
-    assert.isNotNull(await screen.findByText(/セッションが切れた。\.env\.local の LIVE_TODO_SECRET_SLACK_ACME_TOKEN と LIVE_TODO_SECRET_SLACK_ACME_COOKIE を確かめてください/));
+    assert.isNotNull(await screen.findByText(/セッションが切れた。ブラウザの新しいセッション（トークンと Cookie）を入れて、つなぎ直してください/));
+    fireEvent.change(screen.getByLabelText("会社の Slack の新しいセッションのトークン（xoxc-）"), { target: { value: "xoxc-2" } });
+    fireEvent.change(screen.getByLabelText("会社の Slack の新しいセッションの Cookie（d。xoxd-）"), { target: { value: "xoxd-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "つなぎ直す" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ReconnectAccount", id: "slack-acme", token: "xoxc-2", cookie: "xoxd-2" }]));
   });
 });
 describe("計画", () => {

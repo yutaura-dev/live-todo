@@ -1,20 +1,52 @@
 import { assert, describe, it } from "@effect/vitest";
+import { Effect, Option, Redacted } from "effect";
+import { SecretVault } from "../secrets/secret-vault.js";
 import { SlackRateLimitedError, SlackRequestError } from "../../../sources/slack/slack-client.js";
 import { GitHubRateLimitedError } from "../../../sources/github/github-adapter.js";
-import { slackLayer, toSlackFetchError, toSourceFetchError } from "./gateway.js";
+import { SourceGateway, slackLayer, storedSlackSession, toSlackFetchError, toSourceFetchError } from "./gateway.js";
 
-const env = { LIVE_TODO_SECRET_SLACK_ACME_TOKEN: "xoxc-test", LIVE_TODO_SECRET_SLACK_ACME_COOKIE: "xoxd-test" };
+const session = { token: Redacted.make("xoxc-test"), cookie: Redacted.make("xoxd-test") };
 const scope = (userAgent: string) =>
   ({ kind: "slack", workspace: "acme.slack.com", userAgent, secret: "LIVE_TODO_SECRET_SLACK_ACME_TOKEN", cookieSecret: "LIVE_TODO_SECRET_SLACK_ACME_COOKIE" }) as const;
 
 describe("Slack のセッションを送る前に確かめる（ADR-0010）", () => {
   it("User-Agent が空なら、セッションを送る口を作らない（違う User-Agent は全端末のログアウトを招くので fail closed）", () => {
-    assert.deepStrictEqual([slackLayer(env, scope("")), slackLayer(env, scope("   "))], [null, null]);
+    assert.deepStrictEqual([slackLayer(session, scope("")), slackLayer(session, scope("   "))], [null, null]);
   });
 
   it("User-Agent とセッションがそろっていれば、送る口を作る", () => {
-    assert.isNotNull(slackLayer(env, scope("Mozilla/5.0")));
+    assert.isNotNull(slackLayer(session, scope("Mozilla/5.0")));
   });
+});
+
+describe("Slack のセッションは、預かったトークンと Cookie の両方から引く", () => {
+  it.effect("両方を預かっていれば、そのセッションを返す", () =>
+    Effect.gen(function* () {
+      const found = yield* storedSlackSession(yield* SecretVault, scope("Mozilla/5.0"));
+      assert.deepStrictEqual(Option.map(found, (s) => [Redacted.value(s.token), Redacted.value(s.cookie)]), Option.some(["xoxc-test", "xoxd-test"]));
+    }).pipe(Effect.provide(SecretVault.memory({ LIVE_TODO_SECRET_SLACK_ACME_TOKEN: "xoxc-test", LIVE_TODO_SECRET_SLACK_ACME_COOKIE: "xoxd-test" }))));
+
+  it.effect("Cookie を預かっていなければ none（片方だけでは送らない）", () =>
+    Effect.gen(function* () {
+      assert.isTrue(Option.isNone(yield* storedSlackSession(yield* SecretVault, scope("Mozilla/5.0"))));
+    }).pipe(Effect.provide(SecretVault.memory({ LIVE_TODO_SECRET_SLACK_ACME_TOKEN: "xoxc-test" }))));
+});
+
+describe("取り込むときは、預かったトークンで問い合わせる", () => {
+  const github = { id: "github-work", status: "つないでいる", origin: "github://me@github.com", label: "会社", scope: { kind: "github", secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN", login: "me", teams: [] }, problem: null } as const;
+  const slack = { id: "slack-acme", status: "つないでいる", origin: "slack://acme.slack.com", label: "会社の Slack", scope: scope("Mozilla/5.0"), problem: null } as const;
+
+  it.effect("GitHub のトークンを預かっていなければ、問い合わせずにトークンが通らないにする", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip((yield* SourceGateway).fetch(github, null));
+      assert.strictEqual(error.reason, "トークンが通らない");
+    }).pipe(Effect.provide(SourceGateway.live), Effect.provide(SecretVault.memory())));
+
+  it.effect("Slack のセッションを預かっていなければ、問い合わせずにトークンが通らないにする", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip((yield* SourceGateway).fetch(slack, null));
+      assert.strictEqual(error.reason, "トークンが通らない");
+    }).pipe(Effect.provide(SourceGateway.live), Effect.provide(SecretVault.memory({ LIVE_TODO_SECRET_SLACK_ACME_TOKEN: "xoxc-test" }))));
 });
 
 describe("回数の上限は、Source が言った時刻を持ったまま取り込みに返す（その時刻まで待つため。sync.spec）", () => {

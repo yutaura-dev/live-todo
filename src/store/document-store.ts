@@ -11,6 +11,7 @@ export class DocumentStore extends Context.Service<
     put(kind: string, id: string, body: string): Effect.Effect<void>;
     get(kind: string, id: string): Effect.Effect<Option.Option<string>>;
     list(kind: string): Effect.Effect<ReadonlyArray<{ id: string; body: string }>>;
+    remove(kind: string, id: string): Effect.Effect<void>;
   }
 >()("live-todo/store/DocumentStore") {
   static readonly layer = Layer.effect(
@@ -29,7 +30,9 @@ export class DocumentStore extends Context.Service<
           .where(and(eq(documents.kind, kind), eq(documents.id, id)))
           .pipe(Effect.orDie, Effect.map(([row]) => Option.fromNullishOr(row?.body)));
       const list = (kind: string) => db.select({ id: documents.id, body: documents.body }).from(documents).where(eq(documents.kind, kind)).pipe(Effect.orDie);
-      return DocumentStore.of({ put, get, list });
+      const remove = (kind: string, id: string) =>
+        db.delete(documents).where(and(eq(documents.kind, kind), eq(documents.id, id))).pipe(Effect.orDie, Effect.asVoid);
+      return DocumentStore.of({ put, get, list, remove });
     }),
   );
 }

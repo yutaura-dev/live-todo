@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import * as Spec from "../../../../specs/watch-target.spec.ts";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { DateTime, Effect, Layer, Option, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { fromDrafts, itemsOf, type Definition } from "../../../domain/plan/plan.js";
 import { create, revisePlan } from "../../../domain/task/task.js";
@@ -26,6 +26,7 @@ import { Router } from "../ingest/router.js";
 import { connect as connectAccount, reject } from "../../../domain/account/account.js";
 import { AccountService, accounts } from "../sources/account-service.js";
 import { SourceGateway } from "../sources/gateway.js";
+import { SecretVault } from "../secrets/secret-vault.js";
 import { ConditionChecker, type ConditionVerdict } from "./condition-checker.js";
 import { type InvolvedEntry, type Inspection, InvolvedProvider } from "./involved.js";
 import { WatchService, watchTargets } from "./watch-service.js";
@@ -80,7 +81,7 @@ const layer = Layer.suspend(() => {
           [rewriteTaskWriting.purpose]: (input) => (world.rewrites.push(input), answered({ title: null, brief: "PR が閉じられた。merge を待たずに進め方を決め直す", plan: null })),
         }).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
-  const base = Layer.mergeAll(prioritizer, sequentialIds("a"), gateway).pipe(Layer.provideMerge(stores));
+  const base = Layer.mergeAll(prioritizer, sequentialIds("a"), gateway, SecretVault.memory()).pipe(Layer.provideMerge(stores));
   const planner = Planner.layer.pipe(Layer.provideMerge(base));
   const router = Router.layer.pipe(Layer.provide(planner));
   const receiver = Receiver.layer.pipe(Layer.provide(planner));
@@ -222,7 +223,7 @@ const rows = (conflict: string, state = "開いている"): Inspection => ({
 });
 const connect = Effect.gen(function* () {
   yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
-  yield* (yield* AccountService).addGitHub({ key: "work", label: "会社の GitHub" });
+  yield* (yield* AccountService).addGitHub({ key: "work", label: "会社の GitHub", token: Redacted.make("ghp_test") });
 });
 const fact = Effect.gen(function* () {
   return Option.getOrUndefined(yield* (yield* SourceItemStore).findByUri(PR));
@@ -354,7 +355,7 @@ const rejectAccount = Effect.gen(function* () {
   yield* accounts.save(yield* reject(yield* account, { kind: "sync" }, "トークンが切れた"));
 });
 const reconnect = Effect.gen(function* () {
-  yield* accounts.save(yield* connectAccount(yield* account, { kind: "user" }, "通った"));
+  yield* accounts.save(yield* connectAccount(yield* account, { kind: "user" }, "預かっている", "通った"));
 });
 const target = Effect.map(watchTargets.find(PR), Option.getOrThrow);
 
