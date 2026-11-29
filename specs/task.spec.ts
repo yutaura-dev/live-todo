@@ -776,4 +776,8 @@ export const questions = [
     ask: "AI が、頼まれなくても自分から「定期の Task にしませんか」と下書きを置くのはいつか（似た Task が何回終わったら、など）。今は、ユーザーが Task の画面で頼んだときだけ置く",
     note: "自分から置くと、毎回の Task の画面に下書きが出て邪魔になるおそれがある。置く頃合いを決めるまでは、頼まれたときだけにする",
   },
+  {
+    ask: "やり終えた（complete・finishCompletion）・まとめた（mergeInto）Task の、まだの Action Item はやらなくする（skip）か。dismiss は links で skip を決めているが、ほかの終わり方は決まっていない。今は Action Item は変えず、その承認待ちの書き込みだけを取りやめ、承認させない（fail closed）",
+    about: complete,
+  },
 ];

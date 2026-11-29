@@ -14,7 +14,9 @@ import {
   type PlanGroup,
   reopenItem,
   skipItem,
+  withVersions,
 } from "../../../domain/plan/plan.js";
+import { TargetVersions } from "../writes/target-versions.js";
 import { complete, noteProgress, receive, revisePlan, type Task, TaskDenied } from "../../../domain/task/task.js";
 import type { Denied } from "../../../domain/denied.js";
 import type { Decisions } from "../../../llm/decision/decisions.js";
@@ -73,7 +75,7 @@ const howOf = (how: HowDraft, effortOf: (item: ItemDraft) => Effort): How => {
     case "condition":
       return { type: "condition", subjectUri: how.subjectUri, name: how.name, label: how.label };
     case "write":
-      return { type: "write", subjectUri: how.subjectUri, operation: how.operation, paramsJson: how.paramsJson, trigger: how.trigger };
+      return { type: "write", subjectUri: how.subjectUri, operation: how.operation, paramsJson: how.paramsJson, trigger: how.trigger, place: how.placeUri === null ? null : { uri: how.placeUri } };
     case "decision":
       return {
         type: "decision",
@@ -259,6 +261,9 @@ export class Planner extends Context.Service<
       const ai = yield* AiServices;
       const prioritizer = yield* Prioritizer;
       const ids = yield* TaskIds;
+      // 書き込み先を持たない組み立て（テストなど）では版を持たせない。版を持つ操作は、書き込むときに確かめられずに断られる（fail closed）
+      const versions = yield* Effect.serviceOption(TargetVersions);
+      const stamp = (tree: DraftTree) => (Option.isSome(versions) ? withVersions(tree, versions.value.versionOf) : Effect.succeed(tree));
 
       /** Generation に計画を書かせ、手間を Decisions に聞く。書けなかったら null（AI に届かなかったら AiUnreachableError） */
       const draftPlan = (task: Task, direction: string | null) =>
@@ -332,7 +337,7 @@ export class Planner extends Context.Service<
             });
             return { ok: false, reason: FAILED } as const;
           }
-          const { plan } = fromDrafts(tree, () => Effect.runSync(ids.next));
+          const { plan } = fromDrafts(yield* stamp(tree), () => Effect.runSync(ids.next));
           return yield* updateAndPrioritize(task.id, (latest) => revisePlan(latest, agent, plan));
         });
 
@@ -373,7 +378,7 @@ export class Planner extends Context.Service<
             const later = yield* draftPlan(task, option.then.direction).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(undefined)));
             if (later === undefined) return { ok: false, reason: UNREACHABLE } as const;
             if (later === null) return { ok: false, reason: LATER_FAILED } as const;
-            tree = later;
+            tree = yield* stamp(later);
           }
           const filled = tree;
           return yield* updateAndPrioritize(taskId, (latest) =>

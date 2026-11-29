@@ -6,6 +6,7 @@ import { StoreCorrupted } from "../../store/task-store.js";
 import { AgentService } from "./agent/agent-service.js";
 import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, syncOnce } from "./ipc.js";
 import { WatchService } from "./watch/watch-service.js";
+import { AccountService } from "./sources/account-service.js";
 import { WriteService } from "./writes/write-service.js";
 import { AiConnector } from "./ai/connector.js";
 import { SourceGateway } from "./sources/gateway.js";
@@ -79,6 +80,29 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
         Effect.provideService(AgentService, AgentService.of({ ...agents, settleFinished: (taskId) => Effect.sync(() => void settled.push(taskId)) })),
       );
       assert.deepStrictEqual(settled, ["t1"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("取り込み・見張りで変わった Task も、やらなくなった・終わった書き込みの Action Item の承認待ちの書き込みを取りやめに行く", () =>
+    Effect.gen(function* () {
+      const writes = yield* WriteService;
+      const withdrawn: string[] = [];
+      yield* syncOnce.pipe(
+        Effect.provideService(WatchService, WatchService.of({ runOnce: () => Effect.succeed(["t1"]) })),
+        Effect.provideService(WriteService, WriteService.of({ ...writes, withdrawSkipped: (taskId) => Effect.sync(() => void withdrawn.push(taskId)) })),
+      );
+      assert.deepStrictEqual(withdrawn, ["t1"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("アカウントを外したら、そのアカウントへの書き込みを取りやめ・失敗にしに行く（account.spec の remove）", () =>
+    Effect.gen(function* () {
+      const writes = yield* WriteService;
+      const accounts = yield* AccountService;
+      const forgotten: string[] = [];
+      const reply = yield* handleInbox({ _tag: "RemoveAccount", id: "github-me" }).pipe(
+        Effect.provideService(AccountService, AccountService.of({ ...accounts, remove: () => Effect.succeed({ ok: true, value: { id: "github-me", label: "me", origin: "github://me@github.com", status: "外した", problem: null, secrets: [] } } as const) })),
+        Effect.provideService(WriteService, WriteService.of({ ...writes, forgetAccount: (origin) => Effect.sync(() => void forgotten.push(origin)) })),
+      );
+      assert.deepStrictEqual([reply.ok, forgotten], [true, ["github://me@github.com"]]);
     }).pipe(Effect.provide(layer)));
 
   it.effect("書き込みを承認して計画が進んだ Task は、やり遂げていた Claude Code の作業で番が来た Action Item を果たしに行く", () =>

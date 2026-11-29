@@ -119,6 +119,25 @@ describe(specOf(Spec.dismiss), () => {
       assert.deepStrictEqual({ status: task.status, closure: task.closure }, { status: "終わった", closure: { outcome: "dismissed", reason: "自分で片付けた" } });
     }));
 
+  it.effect("やらないことにしたら、まだの Action Item をすべてやらなくする（済んだものは残す）", () =>
+    Effect.gen(function* () {
+      let n = 0;
+      const { plan } = fromDrafts(
+        {
+          type: "serial",
+          items: [
+            { title: "読む", effort: "easy", due: null, completes: false, how: { type: "human" } },
+            { title: "merge する", effort: "easy", due: null, completes: true, how: { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: "{}", trigger: "on_request" } },
+          ],
+        },
+        () => `a${++n}`,
+      );
+      const planned = yield* revisePlan(yield* byHand(), ai, plan);
+      const read = { ...planned, plan: yield* completeItem(planned.plan!, "a1", user) };
+      const gone = yield* dismiss(read, user, "自分で片付けた", "頼んだものはない");
+      assert.deepStrictEqual(itemsOf(gone.plan!).map((item) => [item.id, item.status]), [["a1", "済んだ"], ["a2", "やらなくなった"]]);
+    }));
+
   it.effect(specOf(Spec.dismiss, "自分で片付けるのはユーザー、絞り込みの外は同期、もう要らないと判定するのは AI だけ"), () =>
     Effect.gen(function* () {
       assert.strictEqual(
@@ -347,6 +366,15 @@ describe(specOf(Spec.revisePlan), () => {
       const once = yield* revisePlan(yield* byHand(), ai, twoStepPlan());
       const twice = yield* revisePlan(once, ai, twoStepPlan());
       assert.strictEqual(twice.previousPlans.length, 1);
+    }));
+
+  it.effect("立て直したら、前の計画のまだの Action Item はやらなくなる（済んだものは済んだまま）", () =>
+    Effect.gen(function* () {
+      const once = yield* revisePlan(yield* byHand(), ai, twoStepPlan());
+      const first = itemsOf(once.plan!)[0]!.id;
+      const progressed = { ...once, plan: yield* completeItem(once.plan!, first, user) };
+      const twice = yield* revisePlan(progressed, ai, twoStepPlan());
+      assert.deepStrictEqual(itemsOf(twice.previousPlans[0]!).map((item) => item.status), ["済んだ", "やらなくなった"]);
     }));
 
   it.effect(specOf(Spec.revisePlan, "AI だけ"), () =>

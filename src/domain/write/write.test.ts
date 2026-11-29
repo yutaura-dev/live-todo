@@ -73,12 +73,21 @@ describe("書き込みを頼む（spec の initial）", () => {
 
   it.effect("自動で書き込むのは、自動でやる Action Item・やることの Task・計画の版のまま・1 回だけ", () =>
     Effect.gen(function* () {
-      const auto: WriteRequest = { ...fromItem, policy: "自動でやる", trigger: "auto" } as WriteRequest;
+      const auto: WriteRequest = { ...fromItem, policy: "自動でやる", trigger: "auto", limit: "外への書き込み（本番）" } as WriteRequest;
       assert.strictEqual((yield* requestWrite(content, app, auto, "書き込める")).approval?.by, "自動でやってよい範囲");
       assert.strictEqual(yield* reasonOf(requestWrite(content, app, { ...auto, trigger: "on_request" } as WriteRequest, "書き込める")), "自動で書き込むのは、番が来たら自動でやる Action Item だけ（ボタンで頼むものは、ユーザーが頼む）");
       assert.strictEqual(yield* reasonOf(requestWrite(content, app, { ...auto, taskColumn: "完了待ち" } as WriteRequest, "書き込める")), "自動で書き込むのは、Task がやることのときだけ（完了待ちでは、ユーザーが頼む）");
       assert.strictEqual(yield* reasonOf(requestWrite(content, app, { ...auto, planVersion: "変わった" } as WriteRequest, "書き込める")), "自動で書き込むのは、計画を立てたときの版が今も同じときだけ");
       assert.strictEqual(yield* reasonOf(requestWrite(content, app, { ...auto, autoTried: true } as WriteRequest, "書き込める")), "自動で頼むのは、Action Item ごとに 1 回だけ（失敗したあとはユーザーが頼む）");
+    }));
+
+  it.effect("自動でやってよい範囲による承認にだけ、そのときの操作と上限がある", () =>
+    Effect.gen(function* () {
+      const auto: WriteRequest = { ...fromItem, policy: "自動でやる", trigger: "auto", limit: "外への書き込み（本番）" } as WriteRequest;
+      assert.deepStrictEqual((yield* requestWrite(content, app, auto, "書き込める")).approval?.policy, { operation: "github.merge", limit: "外への書き込み（本番）" });
+      const byButton = yield* requestWrite({ ...content, requestedBy: { type: "completionEffect", taskId: "t1", effectId: "ce1" } }, app, fromEffect, "書き込める");
+      assert.strictEqual(byButton.approval?.policy, null);
+      assert.strictEqual((yield* writing).approval?.policy, null);
     }));
 });
 
