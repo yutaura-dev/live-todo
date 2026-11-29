@@ -4,12 +4,20 @@ import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { GitHubScope, GmailScope, SlackScope, SourceGateway } from "./gateway.js";
-import { end, restart, resume } from "../../../domain/sync/sync.js";
+import { end, notifyFailure, restart, resume, type Sync, SyncError } from "../../../domain/sync/sync.js";
 import { lockSync, syncs } from "./syncs.js";
 
 export const accounts = documentsOf("account", Account);
 
-export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secrets: ReadonlyArray<string>; syncStatus?: string };
+export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secrets: ReadonlyArray<string>; syncStatus?: string; syncFailure?: { reason: string; failures: number } };
+
+const isSyncError = Schema.is(SyncError);
+
+// トークンが通らないときは、アカウントをつなぎ直しが要るにして、その理由で知らせているので、ここでは重ねて出さない
+const syncFailureOf = (record: Sync): Pick<AccountView, "syncFailure"> =>
+  record.lastError !== null && isSyncError(record.lastError) && notifyFailure(record.failures, record.lastError) === "知らせる"
+    ? { syncFailure: { reason: record.lastError, failures: record.failures } }
+    : {};
 
 const user = { kind: "user" } as const;
 const app = { kind: "app" } as const;
@@ -204,8 +212,11 @@ export class AccountService extends Context.Service<
         list: () =>
           withDocs(
             Effect.gen(function* () {
-              const records = new Map((yield* syncs.all()).map((record) => [record.id, record.status]));
-              return (yield* accounts.all()).map((account) => ({ ...viewOf(account), ...(records.has(account.id) ? { syncStatus: records.get(account.id)! } : {}) }));
+              const records = new Map((yield* syncs.all()).map((record) => [record.id, record]));
+              return (yield* accounts.all()).map((account): AccountView => {
+                const record = records.get(account.id);
+                return { ...viewOf(account), ...(record === undefined ? {} : { syncStatus: record.status, ...syncFailureOf(record) }) };
+              });
             }),
           ),
         addGitHub: (input) => withDocs(addGitHub(input)),

@@ -1,6 +1,7 @@
-import { Effect, Layer, Option, Queue, Schema, Stream } from "effect";
+import { Cause, Effect, Layer, Option, Queue, Schema, Stream } from "effect";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
 import { type Answer, answered, unanswered } from "../../../llm/shared/answer.js";
+import { AiUnreachableError } from "../../../llm/shared/errors.js";
 
 /** 子プロセスのうち、ここで使うところだけ（テストで差し替えるため） */
 export type ChildLike = {
@@ -159,6 +160,11 @@ const AssistantLine = Schema.Struct({
 });
 const Line = Schema.fromJsonString(Schema.Union([ResultLine, AssistantLine]));
 const decodeLine = Schema.decodeUnknownOption(Line);
+const AuthFailedLine = Schema.fromJsonString(Schema.Struct({ type: Schema.Literal("assistant"), error: Schema.Literal("authentication_failed") }));
+const decodeAuthFailed = Schema.decodeUnknownOption(AuthFailedLine);
+
+/** Claude Code のログインが切れている・API キーが通らない（stream-json の assistant に error: "authentication_failed" が付く） */
+export const isAuthFailedLine = (line: string) => Option.isSome(decodeAuthFailed(line));
 
 export function parseLine(line: string): AgentEvent | null {
   const decoded = decodeLine(line);
@@ -185,7 +191,7 @@ export type ClaudeCodeDeps = {
 /** AI 設定の Agent（Claude Code）。Task ごとの作業場所で、同じ会話を続ける（会話は作業場所に結び付くため） */
 export const ClaudeCodeRunner = {
   make(deps: ClaudeCodeDeps): AgentRunner["Service"] {
-    const run = (request: AgentRunRequest): Stream.Stream<AgentEvent> => {
+    const run = (request: AgentRunRequest): Stream.Stream<AgentEvent, AiUnreachableError> => {
       const fixing = request.tools === "直す";
       // 作業場所のない直す作業は起動しない（fail closed）
       if (fixing && request.workspace === null) return Stream.make({ type: "やめた", reason: "うまくいかなかった" } as AgentEvent);
@@ -193,7 +199,7 @@ export const ClaudeCodeRunner = {
       const resume = request.sessionId !== null;
       const sessionId = request.sessionId ?? deps.newSessionId();
       const cwd = fixing ? workspace : `${deps.workRoot}/${request.task.id}`;
-      return Stream.callback<AgentEvent>((queue) =>
+      return Stream.callback<AgentEvent, AiUnreachableError>((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
             if (!fixing) deps.ensureDir(cwd);
@@ -209,11 +215,18 @@ export const ClaudeCodeRunner = {
               if (event.type === "終わった" || event.type === "やめた") finished = true;
               Queue.offerUnsafe(queue, event);
             };
+            // うまくいかなかったにすると、認証が切れたまま次の作業も同じように止まり続けるので、AI 設定に知らせられるよう届かなかったにする
+            const authFailed = () => {
+              if (finished) return;
+              finished = true;
+              Queue.failCauseUnsafe(queue, Cause.fail(new AiUnreachableError({ role: "Agent", purpose: `agent-run:${request.kind}`, reason: "Authentication" })));
+            };
             child.stdout.on("data", (chunk) => {
               buffer += chunk.toString("utf8");
               const lines = buffer.split("\n");
               buffer = lines.pop() ?? "";
               for (const line of lines) {
+                if (isAuthFailedLine(line)) return authFailed();
                 if (!started && line.trim() !== "") {
                   started = true;
                   emit({ type: "始まった", sessionId });

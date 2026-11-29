@@ -91,6 +91,19 @@ export const reviewed = {
   "unused-field:problem": "どの使い道で・なぜ通らないかは、ユーザーに見せるもので、可否は変えない。使えないときだけあることを、不変条件で確かめるために読んでいる",
 };
 
+export const questions = [
+  {
+    ask: "使えないときに configure したら、直したのが認証の通らなかった使い道（problem.use）でなくても使えるに戻すか？（今の configure は、どの使い道を直したかを見ずに、3 つとも揃えば使えるにする）",
+    about: configure,
+    note: "実装は fail closed にしている: つなげない・認証が通らない使い道が残っていれば、ほかの使い道を設定してもアプリが reject し直して使えないのままにする。spec で configure が problem.use を見るかを決めたい",
+  },
+  {
+    ask: "起動したときに保存した選択につなげない（.env.local のキーがない など）のは、reject（アプリが認証が通らないことに気づく）と同じに扱ってよいか？理由は「API キーが切れた」でよいか？",
+    about: reject,
+    note: "実装は reject と同じに扱い、理由は「API キーが切れた」にしている（つなぐときは確かめないので、権限がないかは分からない）",
+  },
+];
+
 export const scenarios = {
   "3 つとも設定したら、アプリを使えるようになる": [
     { do: initial, by: "アプリ", expect: { status: "初期設定中" } },

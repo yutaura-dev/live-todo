@@ -112,6 +112,17 @@ describe("ClaudeCodeRunner", () => {
       assert.include(fake.state.stdin, "なぜ CI が落ちている？");
     }));
 
+  it.effect("Claude Code のログインが切れていたら、Agent の認証が通らないとして失敗する（AI 設定を使えないにするため）", () =>
+    Effect.gen(function* () {
+      const fake = fakeChild([
+        '{"type":"assistant","message":{"content":[{"type":"text","text":"Invalid API key · Please run /login"}]},"error":"authentication_failed"}',
+        '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}',
+      ]);
+      const runner = ClaudeCodeRunner.make({ env: {}, workRoot: "/work", newSessionId: () => "n", ensureDir: () => undefined, spawn: () => (setTimeout(fake.run, 0), fake.child) });
+      const failed = yield* Stream.runCollect(runner.run(request)).pipe(Effect.flip);
+      assert.deepStrictEqual([failed._tag, failed.role, failed.reason], ["AiUnreachableError", "Agent", "Authentication"]);
+    }));
+
   it.effect("結果を出さずに終わったら、続ける会話なら続けられない会話、新しい会話ならうまくいかなかったにする", () =>
     Effect.gen(function* () {
       const make = () => {

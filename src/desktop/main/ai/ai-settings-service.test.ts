@@ -103,6 +103,55 @@ describe("AiSettingsService（AI 設定を確かめて保存し、使える AI �
       assert.deepStrictEqual(restarted, { active: false, decisions: false });
     }).pipe(Effect.provide(AiSettingsStore.layer.pipe(Layer.provide(StoreDatabase.layer({ filename: ":memory:" }))))));
 
+  it.effect("起動したときにつなげなかった使い道があれば、使えないにして、どの使い道でなぜかを画面に出す", () =>
+    Effect.gen(function* () {
+      yield* configureAll.pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector()))));
+      const view = yield* Effect.gen(function* () {
+        return yield* (yield* AiSettingsService).view();
+      }).pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector(new Set(["generation"]))))));
+      assert.deepStrictEqual({ status: view.status, problem: view.problem }, { status: "使えない", problem: { use: "Generation", reason: "API キーが切れた" } });
+    }).pipe(Effect.provide(AiSettingsStore.layer.pipe(Layer.provide(StoreDatabase.layer({ filename: ":memory:" }))))));
+
+  it.effect("呼んだときに権限がないと断られたら、理由を「権限がない」にして使えないにする", () =>
+    Effect.gen(function* () {
+      yield* configureAll;
+      yield* (yield* AiServices).reportUnreachable(new AiUnreachableError({ role: "Generation", purpose: "x", reason: "Permission" }));
+      const view = yield* (yield* AiSettingsService).view();
+      assert.deepStrictEqual({ status: view.status, problem: view.problem }, { status: "使えない", problem: { use: "Generation", reason: "権限がない" } });
+    }).pipe(Effect.provide(layerWith())));
+
+  it.effect("認証が通らなかったのと別の使い道を設定し直しても、通らない使い道が残っていれば使えないのままにする（fail closed）", () =>
+    Effect.gen(function* () {
+      yield* configureAll;
+      const ai = yield* AiServices;
+      const service = yield* AiSettingsService;
+      yield* ai.reportUnreachable(new AiUnreachableError({ role: "Decisions", purpose: "x", reason: "Authentication" }));
+      const other = yield* service.configure("generation", "claude-sonnet");
+      assert.deepStrictEqual(other.ok ? [other.value.status, other.value.problem] : other, ["使えない", { use: "Decisions", reason: "API キーが切れた" }]);
+      assert.isFalse(yield* ai.active);
+      const fixed = yield* service.configure("decisions", "openai-decisions");
+      assert.deepStrictEqual(fixed.ok ? [fixed.value.status, fixed.value.problem] : fixed, ["使える", null]);
+      assert.isTrue(yield* ai.active);
+    }).pipe(Effect.provide(layerWith())));
+
+  it.effect("起動したときにつなげなかった使い道を直すまでは、ほかの使い道を設定し直しても AI を渡さない", () => {
+    const failing = new Set(["generation"]);
+    return Effect.gen(function* () {
+      yield* configureAll.pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector()))));
+      const restarted = AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector(failing)));
+      const result = yield* Effect.gen(function* () {
+        const service = yield* AiSettingsService;
+        const ai = yield* AiServices;
+        const other = yield* service.configure("decisions", "openai-decisions");
+        const before = { status: other.ok ? other.value.status : other, active: yield* ai.active };
+        failing.delete("generation");
+        const fixed = yield* service.configure("generation", "claude-sonnet");
+        return { before, after: { status: fixed.ok ? fixed.value.status : fixed, active: yield* ai.active } };
+      }).pipe(Effect.provide(restarted));
+      assert.deepStrictEqual(result, { before: { status: "使えない", active: false }, after: { status: "使える", active: true } });
+    }).pipe(Effect.provide(AiSettingsStore.layer.pipe(Layer.provide(StoreDatabase.layer({ filename: ":memory:" })))));
+  });
+
   it.effect("通信できなかっただけなら、使えないにはしない（次にやり直す）", () =>
     Effect.gen(function* () {
       yield* configureAll;

@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
-import { capture, Fact, remove, restore, type Snapshot, type SourceItem, update } from "../../../domain/source-item/source-item.js";
+import { capture, Fact, Removal, remove, restore, type Snapshot, type SourceItem, update } from "../../../domain/source-item/source-item.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import { TaskIds } from "../task-service.js";
@@ -8,7 +8,8 @@ import { withdrawPending } from "../writes/writes.js";
 
 /** Adapter が届けた 1 件を、Source を知らない形にしたもの（uri はアカウントの origin にパスを続けたもの） */
 export type Observed = { externalId: string; uri: string; url: string | null; stream: string; snapshot: Snapshot };
-export type ObservedChange = { kind: "upserted"; item: Observed } | { kind: "removed"; externalId: string };
+/** reason: Source が削除されたと言ったときだけ「削除された」。言わなければ、範囲の外になったとする */
+export type ObservedChange = { kind: "upserted"; item: Observed } | { kind: "removed"; externalId: string; reason?: Removal };
 /** 確かめるまで預かった変化を読み直すときの形（保存したあとで形が変わっていたら、反映せずに読めないとする） */
 export const ObservedChanges = Schema.Array(
   Schema.Union([
@@ -22,7 +23,7 @@ export const ObservedChanges = Schema.Array(
         snapshot: Schema.Struct({ title: Schema.String, author: Schema.NullOr(Schema.String), fact: Fact, sourceUpdatedAt: Schema.NullOr(Schema.String) }),
       }),
     }),
-    Schema.Struct({ kind: Schema.Literal("removed"), externalId: Schema.String }),
+    Schema.Struct({ kind: Schema.Literal("removed"), externalId: Schema.String, reason: Schema.optionalKey(Removal) }),
   ]),
 );
 export type Ingested = { event: "appeared" | "changed" | "restored" | "removed" | "unchanged"; item: SourceItem };
@@ -95,18 +96,18 @@ export class Ingestor extends Context.Service<
           return { event: changed === before ? "unchanged" : "changed", item } as Ingested;
         });
 
-      const drop = (accountId: string, externalId: string) =>
+      const drop = (accountId: string, externalId: string, reason: Removal) =>
         Effect.gen(function* () {
           const existing = yield* store.findByExternal(accountId, externalId);
           if (Option.isNone(existing) || existing.value.presence === "消えた") return [];
-          const item = yield* orDie(remove(existing.value, sync, "範囲の外になった"));
+          const item = yield* orDie(remove(existing.value, sync, reason));
           yield* store.save(item, { accountId, externalId });
           return [{ event: "removed", item } as Ingested];
         });
 
       const ingest = (accountId: string, changes: ReadonlyArray<ObservedChange>) =>
         Effect.map(
-          Effect.forEach(changes, (change) => (change.kind === "upserted" ? Effect.map(upsert(accountId, change.item), (r) => [r]) : drop(accountId, change.externalId))),
+          Effect.forEach(changes, (change) => (change.kind === "upserted" ? Effect.map(upsert(accountId, change.item), (r) => [r]) : drop(accountId, change.externalId, change.reason ?? "範囲の外になった"))),
           (lists) => lists.flat(),
         );
 

@@ -187,6 +187,8 @@ export const AccountView = Schema.Struct({
   secrets: Schema.Array(Schema.String),
   /** 取り込みの段階（一度に大量に消えて、ユーザーに確かめているか など） */
   syncStatus: Schema.optional(Schema.String),
+  /** 続けて取り込めていないこと（sync.spec の判断表「取り込めないことを知らせるか」で知らせるときだけ） */
+  syncFailure: Schema.optional(Schema.Struct({ reason: Schema.String, failures: Schema.Number })),
 });
 export type AccountView = typeof AccountView.Type;
 

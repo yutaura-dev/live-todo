@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect";
-import { type AiSettings, type AiUse, configure, reject } from "../../../domain/ai-settings/ai-settings.js";
+import { type AiProblem, type AiSettings, type AiUse, configure, reject } from "../../../domain/ai-settings/ai-settings.js";
+import type { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { AiSettingsStore } from "../../../store/ai-settings-store.js";
 import type { AiSettingsView, Reply } from "../../shared/api.js";
 import { AiServices } from "./ai-services.js";
@@ -8,6 +9,9 @@ import { AiConnector } from "./connector.js";
 
 const USES: ReadonlyArray<AiUse> = ["decisions", "generation", "agent"];
 const ROLE_OF = { Decisions: "decisions", Generation: "generation", Agent: "agent" } as const;
+const USE_OF = { decisions: "Decisions", generation: "Generation", agent: "Agent" } as const;
+
+const problemOf = (error: AiUnreachableError): AiProblem => ({ use: error.role, reason: error.reason === "Permission" ? "権限がない" : "API キーが切れた" });
 
 const useView = (settings: AiSettings, use: AiUse) => ({
   selected: optionFor(use, settings.uses[use])?.id ?? null,
@@ -38,24 +42,37 @@ export class AiSettingsService extends Context.Service<
       const ai = yield* AiServices;
       const listeners: Array<() => void> = [];
 
+      // つなげない・認証が通らない使い道。設定を選び直してつながるまで残し、ほかの使い道を直しても使えるにしない（fail closed）
+      const broken = new Map<AiUse, AiProblem>();
+      const keepBroken = (settings: AiSettings) =>
+        Effect.gen(function* () {
+          const remaining = broken.values().next();
+          if (remaining.done === true || settings.status !== "使える") return settings;
+          return yield* reject(settings, { kind: "app" }, remaining.value).pipe(Effect.orElseSucceed(() => settings));
+        });
+
       // 起動したときは、保存した選択につなぐだけ（毎回確かめると、そのたびに API を呼ぶため）。認証が切れていれば、呼んだときに気づく
       const saved = yield* store.load();
-      let allConnected = true;
       for (const use of USES) {
         const choice = saved.uses[use];
         if (choice === null) continue;
         const result = yield* connector.connect(use, choice, { verify: false });
         if (result.ok) yield* ai.install(use, result.connected);
-        else allConnected = false;
+        // 起動したときにつなげないのは、.env.local のキーがない・読めないとき
+        else broken.set(use, { use: USE_OF[use], reason: "API キーが切れた" });
       }
-      // つなげなかった使い道があるのに使えるにすると、その使い道を黙って呼ばないまま動き続けるので、AI は渡さない（fail closed）
-      yield* ai.setActive(saved.status === "使える" && allConnected);
+      // 使えるのまま保存しておくと、画面は使えるのに AI を呼ばないまま理由も出ないので、使えないにして理由を残す
+      const started = yield* keepBroken(saved);
+      if (started !== saved) yield* store.save(started);
+      yield* ai.setActive(started.status === "使える");
 
       yield* ai.onAuthFailure((error) =>
         Effect.gen(function* () {
           const current = yield* store.load();
           const use = error.role;
-          const next = yield* reject(current, { kind: "app" }, { use, reason: "API キーが切れた" }).pipe(Effect.orElseSucceed(() => current));
+          const problem = problemOf(error);
+          broken.set(ROLE_OF[use], problem);
+          const next = yield* reject(current, { kind: "app" }, problem).pipe(Effect.orElseSucceed(() => current));
           yield* store.save(next);
           yield* ai.setActive(next.status === "使える");
           yield* Effect.sync(() => listeners.forEach((listener) => listener()));
@@ -69,7 +86,8 @@ export class AiSettingsService extends Context.Service<
           if (option === undefined) return { ok: false, reason: "選べない AI です" } as const;
           const result = yield* connector.connect(use, option.choice, { verify: true });
           if (!result.ok) return { ok: false, reason: result.message } as const;
-          const next = yield* configure(yield* store.load(), { kind: "user" }, use, option.choice, "通った").pipe(Effect.orDie);
+          broken.delete(use);
+          const next = yield* keepBroken(yield* configure(yield* store.load(), { kind: "user" }, use, option.choice, "通った").pipe(Effect.orDie));
           yield* store.save(next);
           yield* ai.install(use, result.connected);
           yield* ai.setActive(next.status === "使える");

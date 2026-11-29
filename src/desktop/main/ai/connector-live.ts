@@ -34,7 +34,11 @@ const serviceOf = <I, S>(tag: Context.Service<I, S>) =>
   });
 
 const unreachableMessage = (error: AiUnreachableError) =>
-  error.reason === "Authentication" ? "認証が通りません。API キーを確かめてください" : `AI に届きませんでした（${error.reason}）。少し待ってから確かめ直してください`;
+  error.reason === "Authentication"
+    ? "認証が通りません。API キーを確かめてください"
+    : error.reason === "Permission"
+      ? "このモデルを使う権限がありません。API キーの権限を確かめてください"
+      : `AI に届きませんでした（${error.reason}）。少し待ってから確かめ直してください`;
 
 const languageModelOf = (choice: Choice, apiKey: Redacted.Redacted<string>): Layer.Layer<LanguageModel.LanguageModel> | null => {
   const model = choice.model ?? "";

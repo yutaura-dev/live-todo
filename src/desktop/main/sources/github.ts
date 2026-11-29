@@ -2,6 +2,7 @@ import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { GitHubClient, type GitHubItem, GitHubResponseError, makeGitHubAdapter } from "../../../sources/github/github-adapter.js";
 import { GitHubClientLive } from "../../../sources/github/github-client-live.js";
+import type { SourceChange } from "../../../core/sync/source-change.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 
 const STATES: Record<GitHubItem["state"], string> = { open: "開いている", closed: "閉じた", merged: "マージ済み", unknown: "分からない" };
@@ -73,13 +74,15 @@ export const viewerOf = Effect.gen(function* () {
 
 export const githubViewer = (token: string) => viewerOf.pipe(Effect.provide(clientLayer(token)));
 
+/** Adapter が消えたとするのは、通知の対象が GitHub で見つからない（404・410）ときだけなので、削除されたとする */
+export const observedChangeOf = (change: SourceChange<GitHubItem>, origin: string, viewer: GitHubViewer): ObservedChange =>
+  change.kind === "upserted" ? { kind: "upserted", item: githubObserved(change.item, origin, viewer) } : { kind: "removed", externalId: change.externalId, reason: "削除された" };
+
 /** GitHub の通知を、カーソルから先の変化として取る（Adapter はそのまま使う） */
 export const fetchGitHub = (input: { token: string; origin: string; viewer: GitHubViewer; cursor: unknown }) =>
   Effect.gen(function* () {
     const adapter = yield* makeGitHubAdapter({ initialLookbackDays: 7 });
     const result = yield* adapter.fetchChanges((input.cursor ?? null) as never);
-    const changes: ObservedChange[] = result.changes.map((change) =>
-      change.kind === "upserted" ? { kind: "upserted", item: githubObserved(change.item, input.origin, input.viewer) } : { kind: "removed", externalId: change.externalId },
-    );
+    const changes = result.changes.map((change) => observedChangeOf(change, input.origin, input.viewer));
     return { changes, nextCursor: result.nextCursor as unknown };
   }).pipe(Effect.provide(clientLayer(input.token)));
