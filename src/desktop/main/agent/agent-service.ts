@@ -1,4 +1,4 @@
-import { Context, Effect, Fiber, Layer, Option, Stream } from "effect";
+import { Context, Effect, Exit, Fiber, Layer, Option, Stream } from "effect";
 import {
   type AgentRun,
   type AgentRunKind,
@@ -96,7 +96,7 @@ export class AgentService extends Context.Service<
       const workspace = yield* FixWorkspace;
       const preparedOf = new Map<string, PreparedFix>();
       const requestOf = new Map<string, AgentRunRequest>();
-      const consumers = new Map<string, Fiber.Fiber<void, unknown>>();
+      const consumers = new Map<string, Fiber.Fiber<unknown, unknown>>();
       const lockRun = yield* makeKeyedLock;
       const draining = new Set<string>();
       const listeners: Array<(taskId: string) => void> = [];
@@ -239,12 +239,13 @@ export class AgentService extends Context.Service<
           if (Option.isSome(lost)) yield* threads.save(lost.value);
         });
 
-      const current = (runId: string) => Effect.map(agentRuns.find(runId), Option.filter(isActiveRun));
+      // 判断中は含めない（判断中に届いた出来事で、作業を進めたり止まったにしたりしないように）
+      const working = (runId: string) => Effect.map(agentRuns.find(runId), Option.filter((run) => run.status === "やっている"));
 
       const handle = (runId: string, event: AgentEvent) =>
         Effect.gen(function* () {
-          const found = yield* current(runId);
-          // ユーザーが止めたあとに届いた出来事は捨てる
+          const found = yield* working(runId);
+          // ユーザーが止めたあと・判断中に届いた出来事は捨てる
           if (Option.isNone(found)) return;
           const run = found.value;
           switch (event.type) {
@@ -341,30 +342,56 @@ export class AgentService extends Context.Service<
 
       const checkSubjects = () =>
         Effect.gen(function* () {
-          for (const run of (yield* agentRuns.all()).filter((entry) => isOpenRun(entry) && entry.subjectUri != null)) {
-            const notice = yield* closedNotice(run.subjectUri!);
+          for (const snapshot of (yield* agentRuns.all()).filter((entry) => isOpenRun(entry) && entry.subjectUri != null)) {
+            const notice = yield* closedNotice(snapshot.subjectUri!);
             if (notice === null) continue;
-            if (run.status === "待ち行列") {
-              const cancelled = yield* cancelRun(run, app, "追う項目が片付いたので取り消した").pipe(Effect.option);
-              if (Option.isSome(cancelled)) yield* agentRuns.save(cancelled.value);
-              continue;
-            }
-            const judging = yield* interruptRun(run, app).pipe(Effect.option);
+            // 前の作業に聞いている間（数分かかることがある）に変わった作業を、最初の写しで上書きしないよう、読み直してから当てる
+            const judging = yield* lockRun(snapshot.id)(
+              Effect.gen(function* () {
+                const latest = yield* agentRuns.find(snapshot.id);
+                if (Option.isNone(latest)) return Option.none<AgentRun>();
+                if (latest.value.status === "待ち行列") {
+                  const cancelled = yield* cancelRun(latest.value, app, "追う項目が片付いたので取り消した").pipe(Effect.option);
+                  if (Option.isSome(cancelled)) yield* agentRuns.save(cancelled.value);
+                  return Option.none<AgentRun>();
+                }
+                const next = yield* interruptRun(latest.value, app).pipe(Effect.option);
+                // 先に判断中を保存してから Claude Code を止める（止める途中に届いた出来事で、作業が進まないように）
+                if (Option.isSome(next)) yield* agentRuns.save(next.value);
+                return next;
+              }),
+            );
             if (Option.isNone(judging)) continue;
-            // 先に判断中を保存してから Claude Code を止める（止める途中に届いた出来事で、作業が進まないように）
-            yield* agentRuns.save(judging.value);
+            const run = judging.value;
             const consumer = consumers.get(run.id);
             if (consumer !== undefined) yield* Fiber.interrupt(consumer);
             // 会話がまだ始まっていなければ聞けないので、答えが返らないのと同じに扱う（fail closed）
-            const answer =
+            const asking = yield* Effect.forkChild(
               run.sessionId === null
-                ? unanswered("Missing")
-                : yield* runner.askToStop({ runId: run.id, sessionId: run.sessionId, notice: `${notice}。作業をやめるか、続けるかを決めてください`, workspace: requestOf.get(run.id)?.workspace ?? null }).pipe(Effect.orElseSucceed(() => unanswered("Missing")));
-            const decided = yield* Effect.orDie(decideRun(judging.value, agent, answer._tag === "Answered" ? answer.value : "答えが返らない"));
-            yield* agentRuns.save(decided);
+                ? Effect.succeed(unanswered("Missing"))
+                : runner.askToStop({ runId: run.id, sessionId: run.sessionId, notice: `${notice}。作業をやめるか、続けるかを決めてください`, workspace: requestOf.get(run.id)?.workspace ?? null }).pipe(Effect.orElseSucceed(() => unanswered("Missing"))),
+            );
+            // 聞いている間にユーザーが止めた・やらなくなったら、聞いている Claude Code も止められるように
+            consumers.set(run.id, asking);
+            const exit = yield* Fiber.await(asking);
+            if (consumers.get(run.id) === asking) consumers.delete(run.id);
+            const answer = Exit.isSuccess(exit) ? exit.value : unanswered("Missing");
+            const decided = yield* lockRun(run.id)(
+              Effect.gen(function* () {
+                const latest = yield* agentRuns.find(run.id);
+                if (Option.isNone(latest) || latest.value.status !== "判断中") return Option.none<AgentRun>();
+                const next = yield* Effect.orDie(decideRun(latest.value, agent, answer._tag === "Answered" ? answer.value : "答えが返らない"));
+                yield* agentRuns.save(next);
+                return Option.some(next);
+              }),
+            );
+            if (Option.isNone(decided)) {
+              yield* forgetIfFinished(run.id);
+              continue;
+            }
             const request = requestOf.get(run.id);
-            if (decided.status !== "やっている" || request === undefined) {
-              yield* note(run.taskId, "やめた", decided);
+            if (decided.value.status !== "やっている" || request === undefined) {
+              yield* note(run.taskId, "やめた", decided.value);
               yield* forgetIfFinished(run.id);
               continue;
             }
@@ -376,7 +403,7 @@ export class AgentService extends Context.Service<
       /** 成果も、やめた知らせもなく流れが終わった・AI に届かなかったら、うまくいかなかったにする（黙って終わらせない） */
       const failIfStillActive = (runId: string) =>
         Effect.gen(function* () {
-          const found = yield* current(runId);
+          const found = yield* working(runId);
           if (Option.isNone(found)) return;
           const stopped = yield* Effect.orDie(failRun(found.value, agent, "うまくいかなかった"));
           yield* agentRuns.save(stopped);
@@ -387,13 +414,22 @@ export class AgentService extends Context.Service<
         Effect.gen(function* () {
           const task = yield* tasks.find(run.taskId);
           if (Option.isNone(task)) return;
-          const started = yield* startRun(run, app, { thread: "続けられる", task: openOf(task.value), others: "ほかに動いている作業はない" }).pipe(Effect.option);
-          if (Option.isNone(started)) {
-            const withdrawn = yield* withdrawRun(run, app, "やらなくなった").pipe(Effect.option);
-            if (Option.isSome(withdrawn)) yield* agentRuns.save(withdrawn.value);
-            return;
-          }
-          yield* agentRuns.save(started.value);
+          // 待ち行列の写しを読んだあとに取り消された作業を、始めたで上書きしないよう、読み直してから始める
+          const started = yield* lockRun(run.id)(
+            Effect.gen(function* () {
+              const latest = yield* agentRuns.find(run.id);
+              if (Option.isNone(latest) || latest.value.status !== "待ち行列") return Option.none<AgentRun>();
+              const next = yield* startRun(latest.value, app, { thread: "続けられる", task: openOf(task.value), others: "ほかに動いている作業はない" }).pipe(Effect.option);
+              if (Option.isNone(next)) {
+                const withdrawn = yield* withdrawRun(latest.value, app, "やらなくなった").pipe(Effect.option);
+                if (Option.isSome(withdrawn)) yield* agentRuns.save(withdrawn.value);
+                return Option.none<AgentRun>();
+              }
+              yield* agentRuns.save(next.value);
+              return next;
+            }),
+          );
+          if (Option.isNone(started)) return;
           yield* note(run.taskId, "始まった", started.value);
           let prepared: PreparedFix | null = null;
           if (run.tools === "直す") {
@@ -402,7 +438,7 @@ export class AgentService extends Context.Service<
             // 用意には数十秒かかることがある。そのあいだに止められた・やらなくなった作業を、用意する前の写しで上書きしないよう、読み直してから進める
             const proceed = yield* lockRun(run.id)(
               Effect.gen(function* () {
-                const latest = yield* current(run.id);
+                const latest = yield* working(run.id);
                 if (Option.isNone(latest)) return false;
                 if (ready === undefined || ready._tag === "Failure") {
                   yield* failWith(latest.value, ready === undefined ? "直す PR が、もう Task の事実にない" : ready.failure.message);

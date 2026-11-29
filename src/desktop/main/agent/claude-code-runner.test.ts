@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Stream } from "effect";
+import { Effect, Fiber, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import type { AgentRunRequest } from "../../../llm/agent/agent.js";
 import { answered } from "../../../llm/shared/answer.js";
 import { agentEnv, type ChildLike, claudeArgs, ClaudeCodeRunner, fixArgs, fixEnv, parseLine, promptOf } from "./claude-code-runner.js";
@@ -206,6 +207,16 @@ describe("追う項目が片付いたときに、やめるか続けるかを聞�
   it.effect("決まった形でない答えは、答えが返らないにする（fail closed）", () =>
     Effect.gen(function* () {
       assert.strictEqual((yield* ask("たぶん続けるのがよい")).answer._tag, "Unanswered");
+    }));
+
+  it.effect("子プロセスが時間内に終わらなければ、止めて答えが返らないにする（fail closed）", () =>
+    Effect.gen(function* () {
+      const fake = fakeChild([]);
+      const runner = ClaudeCodeRunner.make({ env: {}, workRoot: "/data/agent-work", newSessionId: () => "n", ensureDir: () => undefined, spawn: () => fake.child });
+      const asking = yield* Effect.forkChild(runner.askToStop({ runId: "r1", sessionId: "fix-1", notice: "PR が merge されました", workspace: WORKSPACE }));
+      yield* TestClock.adjust("10 minutes");
+      const answer = yield* Fiber.join(asking);
+      assert.deepStrictEqual([answer._tag, fake.state.killed], ["Unanswered", true]);
     }));
 });
 
