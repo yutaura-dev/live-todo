@@ -42,7 +42,7 @@ export const blockingNowOutcome = (answers: DecisionAnswers<ReturnType<typeof bl
 
 /** 選択肢ごとに、観点が得るもの・失うもの・出さない（差がない）・判断できなかったのどれかを、選択肢の順に並べる（観点は 1 つにしたケースで使う） */
 export function optionAspectsOutcome(answers: Readonly<Record<string, unknown>>, shape?: { readonly options: number; readonly aspects: ReadonlyArray<Aspect> }): string {
-  const options = shape?.options ?? new Set(Object.keys(answers).map((key) => key.replace(/_aspect\d+$/, ""))).size;
+  const options = shape?.options ?? new Set(Object.keys(answers).filter((key) => key.startsWith("option")).map((key) => key.replace(/_aspect\d+_better$/, ""))).size;
   const aspects: ReadonlyArray<Aspect> = shape?.aspects ?? ["期日"];
   const result = interpretOptionAspects({ options: Array.from({ length: options }), aspects }, optionAspectAnswer(answers as Parameters<typeof optionAspectAnswer>[0]));
   return result

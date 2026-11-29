@@ -4,7 +4,7 @@ import { answered, unanswered } from "../../shared/answer.js";
 import type { FactMaterial, TaskMaterial } from "../../shared/materials.js";
 import { Decisions } from "../decisions.js";
 import { classified, decisionsTest, probability } from "../test-double.js";
-import { interpretOptionAspects, interpretRecommendation, optionAspectsQuestion, recommendationQuestion } from "./decision-point.js";
+import { interpretOptionAspects, interpretRecommendation, optionAspectsQuestion, optionAspectAnswer, recommendationQuestion } from "./decision-point.js";
 import { allQuestions } from "./index.js";
 import { interpretEffort } from "./plan.js";
 import { interpretBlockingNow, interpretPriorityLevel } from "./priority.js";
@@ -133,9 +133,9 @@ describe("分かれ道の得るもの・失うもの", () => {
   const aspects = ["期日", "確実さ", "手間", "お金"] as const;
   const classify = (good: number, same: number, bad: number) => classified({ 良い: good, 差がない: same, 悪い: bad });
 
-  it("選択肢と観点の組ごとに問いを作る（1 回のリクエストにまとめる）", () => {
+  it("観点ごとの差があるかと、選択肢と観点の組ごとの良いかを、1 回のリクエストにまとめる", () => {
     const decisions = optionAspectsQuestion.decisions({ task, question: "merge するか", options, aspects: [...aspects] });
-    assert.strictEqual(Object.keys(decisions).length, options.length * aspects.length);
+    assert.strictEqual(Object.keys(decisions).length, aspects.length + options.length * aspects.length);
   });
 
   it("問い・選択肢の名前（外の文が混ざりうる）は、問いの文と criteria に埋め込まない", () => {
@@ -194,5 +194,23 @@ describe("テスト用の Decisions", () => {
       assert.strictEqual(result.record.purpose, factBelongsToTaskQuestion.purpose);
       assert.deepStrictEqual(fake.calls.map((call) => call.purpose), [factBelongsToTaskQuestion.purpose]);
     }).pipe(Effect.provide(fake.layer));
+  });
+});
+
+describe("選択肢の観点の問い", () => {
+  it("観点ごとに差があるかを聞き、選択肢ごとにほかより良いかを聞く（3 択を 1 問で聞くと確率が割れるため）", () => {
+    const decisions = optionAspectsQuestion.decisions({ task: {} as never, question: "q", options: [{ label: "a", then: "x" }, { label: "b", then: "y" }], aspects: ["期日"] });
+    assert.deepStrictEqual(Object.keys(decisions), ["aspect0_differs", "option0_aspect0_better", "option1_aspect0_better"]);
+  });
+
+  it("差がない見込みが高ければ差がない、差があればほかより良いかで良い・悪いにする", () => {
+    const of = (differs: number, better: number) => optionAspectAnswer({ aspect0_differs: probability(differs), option0_aspect0_better: probability(better) })(0, 0);
+    const label = (a: ReturnType<typeof of>) => (a._tag === "Answered" ? a.value.label : null);
+    assert.deepStrictEqual([label(of(0.1, 0.5)), label(of(0.9, 0.9)), label(of(0.9, 0.1))], ["差がない", "良い", "悪い"]);
+  });
+
+  it("観点の語に、spec の観点の意味を添えて聞く（重なる観点の境目で迷わないため）", () => {
+    const decisions = optionAspectsQuestion.decisions({ task: {} as never, question: "q", options: [{ label: "a", then: "x" }, { label: "b", then: "y" }], aspects: ["あとの負担"] });
+    assert.include(JSON.stringify(decisions), "あとで払う手間（保守・やり直し・手入れ）");
   });
 });

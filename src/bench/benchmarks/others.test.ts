@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { probability } from "../../llm/decision/test-double.js";
 import { answered, unanswered } from "../../llm/shared/answer.js";
 import {
   arrivalImpactOutcome,
@@ -56,8 +57,9 @@ describe("残りの問いの答えを、アプリの振る舞いにする", () =
 
   it("選択肢ごとの観点は、得るもの・失うもの・出さない・判断できなかったを選択肢の順に並べる", () => {
     const answers = {
-      option0_aspect0: classified({ 良い: 0.9, 差がない: 0.05, 悪い: 0.05 }),
-      option1_aspect0: classified({ 良い: 0.4, 差がない: 0.3, 悪い: 0.3 }),
+      aspect0_differs: probability(0.9),
+      option0_aspect0_better: probability(0.95),
+      option1_aspect0_better: probability(0.5),
     };
     assert.strictEqual(optionAspectsOutcome(answers, { options: 2, aspects: ["期日"] }), "0:得るもの / 1:判断できなかった");
   });

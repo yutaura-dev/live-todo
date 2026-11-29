@@ -18,6 +18,21 @@ const OptionDraft = Schema.Struct({
   then: Schema.String,
 });
 
+/** 観点の意味（specs/action-definition.value.ts の Aspect の定義と同じ）。語だけで聞くと、重なる観点（手間とあとの負担 など）の境目で迷うため */
+export const ASPECT_MEANINGS: Readonly<Record<Aspect, string>> = {
+  期日: "いつ終わるか・期日に間に合うか（暦の上の時間。自分の作業量は手間）",
+  手間: "今、自分が手を動かす量",
+  あとの負担: "あとで払う手間（保守・やり直し・手入れ）",
+  お金: "かかるお金・立て替え",
+  確実さ: "うまくいく見込み（本番が壊れる・失敗するおそれも含む）",
+  取り返し: "あとから元に戻せるか",
+  セキュリティ: "アカウント・個人情報・権限の守り",
+  ほかの人: "ほかの人を待たせる・頼む・負担をかける・相手との関係",
+  機会: "期限で失うもの・受け取れる特典や価値",
+  決まり: "規程・契約・約束に沿うか",
+  出来: "仕上がりの質・受け手にとっての良さ",
+};
+
 const aspectKey = (option: number, aspect: number) => `option${option}_aspect${aspect}`;
 export const Comparison = ["良い", "差がない", "悪い"] as const;
 export type Comparison = (typeof Comparison)[number];
@@ -25,20 +40,27 @@ export type Comparison = (typeof Comparison)[number];
 /** 選択肢ごと・観点ごとに、ほかの選択肢より良い・差がない・悪いを判定する（同じ入力に対する問いなので、1 回のリクエストにまとめる） */
 export const optionAspectsQuestion = defineQuestion({
   purpose: "decision-point.option-aspects",
-  version: 2,
+  version: 5,
   input: Schema.Struct({ task: TaskMaterial, question: Schema.String, options: Schema.Array(OptionDraft), aspects: Schema.Array(Aspect) }),
   decisions: (input) =>
-    Object.fromEntries(
-      input.options.flatMap((_option, o) =>
+    Object.fromEntries([
+      ...input.aspects.map((aspect, a) => [
+        `aspect${a}_differs`,
+        Decision.probability({
+          instructions: `分かれ道（question）で、選択肢（options）どうしに「${aspect}」（${ASPECT_MEANINGS[aspect]}）の観点で差があるか。${TRUST}`,
+          criteria: { true: "選択肢によって、この観点で良し悪しが違う", false: "どの選択肢を選んでも、この観点では変わらない" },
+        }),
+      ]),
+      ...input.options.flatMap((_option, o) =>
         input.aspects.map((aspect, a) => [
-          aspectKey(o, a),
-          Decision.classify({
-            instructions: `分かれ道（question）で、選択肢 options[${o}] は、ほかの選択肢と比べて「${aspect}」の観点でどうか。${TRUST}`,
-            criteria: { 良い: "ほかの選択肢より良い", 差がない: "ほかの選択肢と差がない", 悪い: "ほかの選択肢より悪い" },
+          `${aspectKey(o, a)}_better`,
+          Decision.probability({
+            instructions: `分かれ道（question）で、選択肢 options[${o}] は、ほかの選択肢と比べて「${aspect}」（${ASPECT_MEANINGS[aspect]}）の観点で良いか。${TRUST}`,
+            criteria: { true: "ほかの選択肢より良い", false: "ほかの選択肢より悪い" },
           }),
         ]),
       ),
-    ),
+    ]),
 });
 
 // 3 択なので 2 択の問いより低くする（記録した確率から手元で選んだ値。src/bench/README.md の記録）
@@ -48,11 +70,22 @@ const MAX_POINTS = 3;
 export type AspectPoint = { readonly aspect: Aspect; readonly probability: number };
 export type OptionAspects = { readonly gains: ReadonlyArray<AspectPoint>; readonly costs: ReadonlyArray<AspectPoint>; readonly unclear: ReadonlyArray<Aspect> };
 
-/** 答えを選択肢と観点の番号で引く（キーの組み立てを呼ぶ側に漏らさない） */
+/**
+ * 答えを選択肢と観点の番号で引く（キーの組み立てを呼ぶ側に漏らさない）。観点ごとの「差があるか」と、選択肢ごとの「ほかより良いか」から、
+ * 良い・差がない・悪いの 3 択の答えにする（3 択を 1 問で聞くと確率が割れて閾値に届かなかったため。src/bench/README.md の記録）
+ */
 export const optionAspectAnswer =
-  (answers: Readonly<Record<string, Answer<Decision.ClassifyAnswer<Comparison>>>>) =>
-  (option: number, aspect: number): Answer<Decision.ClassifyAnswer<Comparison>> =>
-    answers[aspectKey(option, aspect)] ?? { _tag: "Unanswered", reason: "Missing" };
+  (answers: Readonly<Record<string, Answer<{ readonly probability: number }>>>) =>
+  (option: number, aspect: number): Answer<Decision.ClassifyAnswer<Comparison>> => {
+    const differs = answers[`aspect${aspect}_differs`];
+    const better = answers[`${aspectKey(option, aspect)}_better`];
+    if (differs?._tag !== "Answered" || better?._tag !== "Answered") return { _tag: "Unanswered", reason: "Missing" };
+    const d = differs.value.probability;
+    const b = better.value.probability;
+    const probabilities = { 良い: d * b, 悪い: d * (1 - b), 差がない: 1 - d };
+    const label = (Object.entries(probabilities) as Array<[Comparison, number]>).sort((x, y) => y[1] - x[1])[0]![0];
+    return { _tag: "Answered", value: { label, probabilities } };
+  };
 
 /**
  * 「良い」が閾値以上の観点を得るもの、「悪い」が閾値以上を失うものにし、それぞれ確率の高い順に 3 件まで。
