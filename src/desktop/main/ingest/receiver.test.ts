@@ -4,7 +4,7 @@ import { DateTime, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import * as TaskSpec from "../../../../specs/task.spec.ts";
-import { arrivalImpactQuestion, priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
+import { arrivalImpactQuestion, blocksOthersQuestion, priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
 import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
@@ -30,6 +30,7 @@ type Scripts = { impact?: (input: unknown) => Impact | Effect.Effect<Impact, AiU
 const layerWith = (scripts: Scripts) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const d = decisionsTest({
+    [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }),
     ...(scripts.impact ? { [arrivalImpactQuestion.purpose]: (input) => scripts.impact!(input) } : {}),
     [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
   });

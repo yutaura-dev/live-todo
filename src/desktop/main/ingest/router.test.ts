@@ -4,6 +4,8 @@ import { TestClock } from "effect/testing";
 import {
   factBelongsToTaskQuestion,
   factRequestsWorkQuestion,
+  blockingNowQuestion,
+  blocksOthersQuestion,
   priorityLevelQuestion,
   workNeedsNewActionQuestion,
   workOutlivesTaskQuestion,
@@ -30,7 +32,11 @@ type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: P
 
 const layerWith = (scripts: Scripts) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const fakeD = decisionsTest(scripts.decisions ?? {});
+  const fakeD = decisionsTest({
+    [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }),
+    [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
+    ...scripts.decisions,
+  });
   const fakeG = generationTest(scripts.generation ?? {});
   const ai = scripts.ai === false ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(fakeD.layer, fakeG.layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
@@ -66,6 +72,27 @@ const allTasks = Effect.gen(function* () {
 });
 
 describe("Router（届いた事実を振り分ける）", () => {
+  it.effect("既存の Task の事実にしたら、その Task の優先度を事実と一緒に決め直す（task.spec の attachFact → prioritization）", () =>
+    Effect.gen(function* () {
+      yield* existingTask;
+      yield* (yield* Router).route(yield* arrive);
+      const task = Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
+      assert.deepStrictEqual(task.sourceItemIds, ["s1"]);
+      assert.isTrue(task.blocksOthers);
+      assert.deepStrictEqual(Option.getOrNull(yield* (yield* PrioritizationStore).find("t1"))?.priority, { level: "今日中", reason: "他の人を止めている" });
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.95) }),
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }),
+            [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.9) }),
+            [blockingNowQuestion.purpose]: () => ({ now: probability(0.2) }),
+          },
+        }).layer,
+      ),
+    ));
+
   it.effect("AI 設定がまだなら、AI を呼ばずに未振り分けのまま置く", () =>
     Effect.gen(function* () {
       yield* (yield* Router).route(yield* arrive);

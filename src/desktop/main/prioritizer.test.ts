@@ -2,21 +2,24 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
-import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
+import { blockingNowQuestion, blocksOthersQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
+import { capture, update } from "../../domain/source-item/source-item.js";
+import * as TaskSpec from "../../../specs/task.spec.ts";
 import { decisionsTest, probability } from "../../llm/decision/test-double.js";
 import { unanswered } from "../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../llm/shared/errors.js";
 import { type Definition, fromDrafts } from "../../domain/plan/plan.js";
-import { complete, create, revisePlan, setDue, type Task } from "../../domain/task/task.js";
+import { attachFact, complete, create, revisePlan, setDue, type Task } from "../../domain/task/task.js";
 import { StoreDatabase } from "../../store/database.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
+import { SourceItemStore } from "../../store/source-item-store.js";
 import { TaskStore } from "../../store/task-store.js";
 import * as Spec from "../../../specs/prioritization.spec.ts";
 import { AiServices } from "./ai/ai-services.js";
 import { Calendar, Prioritizer } from "./prioritizer.js";
 
 const user = { kind: "user" } as const;
-const base = Layer.mergeAll(PrioritizationStore.layer, TaskStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+const base = Layer.mergeAll(PrioritizationStore.layer, TaskStore.layer, SourceItemStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
 const calendar = (today: string) => Calendar.fixed({ today, timeZone: "Asia/Tokyo" });
 const withoutAi = (today = "2026-11-28") => Prioritizer.layer.pipe(Layer.provideMerge(base), Layer.provide(calendar(today)), Layer.provide(AiServices.fromContext));
 const withAi = (script: Parameters<typeof decisionsTest>[0]) => {
@@ -58,6 +61,21 @@ const waitFor = (expectedWait: { text: string; minDays: number; maxDays: number;
   how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.review_submitted", label: "レビューが付く", afterStart: true, expectedWait },
 });
 const due = (earliest: string, latest = earliest) => ({ text: earliest, earliest, latest, precision: "日" as const });
+
+const snapshot = (review: string) => ({ title: "Fix login", author: "alice", fact: { trusted: [{ key: "種類", value: "PullRequest" }, { key: "レビュー", value: review }], body: "見てください" }, sourceUpdatedAt: null });
+const withFact = (task: Task, id = "s1") =>
+  Effect.gen(function* () {
+    const item = yield* capture({ id, uri: `github://me@github.com/acme/app/pull/${id}`, url: null, stream: "通知", snapshot: snapshot("待っている") }, { kind: "sync" });
+    yield* (yield* SourceItemStore).save(item, { accountId: "github-work", externalId: id });
+    return yield* saved(yield* attachFact(task, { kind: "agent" }, id));
+  });
+const changeFact = (id = "s1") =>
+  Effect.gen(function* () {
+    const store = yield* SourceItemStore;
+    const item = Option.getOrThrow(yield* store.find(id));
+    yield* store.save(yield* update(item, { kind: "sync" }, snapshot("もう見てもらった")), { accountId: "github-work", externalId: id });
+  });
+const undecidedLevels = () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") });
 
 const refreshOn = (today: string, task: Task) =>
   Effect.gen(function* () {
@@ -302,4 +320,77 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
       const p = yield* prioritizationOf;
       assert.deepStrictEqual({ priority: p.priority, drivenByItemId: p.drivenByItemId }, { priority: { level: "3 日以内", reason: "「申請を出す」の期日まで 2 日で、手間が 1 日" }, drivenByItemId: "t1-a1" });
     }).pipe(Effect.provide(withoutAi())));
+});
+
+describe(specOf(TaskSpec.attachFact) + "（事実が付いた・変わったら、他の人を止めているかを Decisions が事実から判定し、優先度を決め直す）", () => {
+  it.effect("止めていると判定したら Task に持たせ、今すぐか今日中かだけを聞く", () => {
+    const { fake, layer } = withAi({ [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.9) }), [blockingNowQuestion.purpose]: () => ({ now: probability(0.2) }) });
+    return Effect.gen(function* () {
+      const task = yield* (yield* Prioritizer).refresh(yield* withFact(yield* newTask(null)));
+      assert.isTrue(task.blocksOthers);
+      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "今日中", reason: "他の人を止めている" });
+      assert.deepStrictEqual(fake.calls.map((call) => call.purpose), [blocksOthersQuestion.purpose, blockingNowQuestion.purpose]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("止めているかと優先度の判定に、Task の事実を渡す", () => {
+    const { fake, layer } = withAi({ [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }), [priorityLevelQuestion.purpose]: undecidedLevels });
+    return Effect.gen(function* () {
+      const task = yield* (yield* Prioritizer).refresh(yield* withFact(yield* newTask(null)));
+      assert.isFalse(task.blocksOthers);
+      assert.deepStrictEqual(
+        fake.calls.map((call) => (call.input as { facts: ReadonlyArray<{ id: string }> }).facts.map((fact) => fact.id)),
+        [["s1"], ["s1"]],
+      );
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("止めているかを迷ったら、止めているとみなす（後回しにしない。fail closed）", () => {
+    const { layer } = withAi({ [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.45) }), [blockingNowQuestion.purpose]: () => ({ now: probability(0.2) }) });
+    return Effect.gen(function* () {
+      const task = yield* (yield* Prioritizer).refresh(yield* withFact(yield* newTask(null)));
+      assert.isTrue(task.blocksOthers);
+      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "今日中", reason: "他の人を止めている" });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("止めているかを断られたら、止めているとみなす（fail closed）", () => {
+    const { layer } = withAi({ [blocksOthersQuestion.purpose]: () => ({ blocksOthers: unanswered("Refused") }), [blockingNowQuestion.purpose]: () => ({ now: probability(0.2) }) });
+    return Effect.gen(function* () {
+      const task = yield* (yield* Prioritizer).refresh(yield* withFact(yield* newTask(null)));
+      assert.isTrue(task.blocksOthers);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("止めているかを聞く途中で AI に届かなければ、次に決め直すときに聞き直す", () => {
+    let reachable = false;
+    const { fake, layer } = withAi({
+      [blocksOthersQuestion.purpose]: () =>
+        reachable ? { blocksOthers: probability(0.9) } : Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: blocksOthersQuestion.purpose, reason: "Network" })),
+      [priorityLevelQuestion.purpose]: undecidedLevels,
+      [blockingNowQuestion.purpose]: () => ({ now: probability(0.2) }),
+    });
+    return Effect.gen(function* () {
+      const prioritizer = yield* Prioritizer;
+      const first = yield* prioritizer.refresh(yield* withFact(yield* newTask(null)));
+      assert.isFalse(first.blocksOthers);
+      reachable = true;
+      const second = yield* prioritizer.refresh(first);
+      assert.isTrue(second.blocksOthers);
+      assert.strictEqual(fake.calls.filter((call) => call.purpose === blocksOthersQuestion.purpose).length, 2);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("事実が変わらなければ聞き直さず、事実が変わったら聞き直して優先度も決め直す", () => {
+    const { fake, layer } = withAi({ [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }), [priorityLevelQuestion.purpose]: undecidedLevels });
+    return Effect.gen(function* () {
+      const prioritizer = yield* Prioritizer;
+      const task = yield* prioritizer.refresh(yield* withFact(yield* newTask(null)));
+      yield* prioritizer.refresh(task);
+      assert.deepStrictEqual(fake.calls.map((call) => call.purpose), [blocksOthersQuestion.purpose, priorityLevelQuestion.purpose]);
+      yield* changeFact();
+      yield* prioritizer.refresh(task);
+      assert.deepStrictEqual(fake.calls.map((call) => call.purpose), [blocksOthersQuestion.purpose, priorityLevelQuestion.purpose, blocksOthersQuestion.purpose, priorityLevelQuestion.purpose]);
+    }).pipe(Effect.provide(layer));
+  });
 });

@@ -1,5 +1,6 @@
-import { Context, DateTime, Effect, Layer, Option } from "effect";
-import { blockingNowQuestion, interpretBlockingNow, interpretPriorityLevel, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
+import { Context, DateTime, Effect, Layer, Option, Schema } from "effect";
+import { blockingNowQuestion, blocksOthersQuestion, interpretBlockingNow, interpretPriorityLevel, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
+import { blocksOthersBand } from "../../llm/decision/questions/task.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import {
   basisChanged,
@@ -18,9 +19,11 @@ import { type Deadline, dueDaysUntil, effortDays, ruleLevel, type RuleResult, ti
 import { type ActionItem, itemsOf } from "../../domain/plan/plan.js";
 import { waitCalendarDays } from "../../llm/shared/priority-rule.js";
 import { notePriority, type Task } from "../../domain/task/task.js";
+import type { SourceItem } from "../../domain/source-item/source-item.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
+import { SourceItemStore } from "../../store/source-item-store.js";
 import { AiServices } from "./ai/ai-services.js";
-import { taskMaterialOf } from "./materials.js";
+import { factMaterialOf, taskMaterialOf } from "./materials.js";
 import type { StoreCorrupted } from "../../store/task-store.js";
 
 /** 今日の日付と地域。期日までの日数を数えるのに使う（テストでは固定する） */
@@ -36,6 +39,11 @@ export class Calendar extends Context.Service<Calendar, { readonly today: Effect
 const sync = { kind: "sync" } as const;
 const TASK_DUE = "Task の期日";
 
+type Facts = { readonly key: string; readonly judgedFor: string | null };
+const decodeBasis = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ blocksOthersFor: Schema.NullOr(Schema.String) })));
+/** 止めているかを、どの事実の指紋で判定したか（材料の指紋に入れて持つ。読めない古い指紋なら、まだ判定していない） */
+const judgedForOf = (basis: string) => Option.match(decodeBasis(basis), { onNone: () => null, onSome: (decoded) => decoded.blocksOthersFor });
+
 const reasonOf = (deadline: Deadline & { item: ActionItem | null }) => {
   if (deadline.期日まで < 0) return deadline.item === null ? "期日を過ぎている" : `「${deadline.item.definition.title}」の期日を過ぎている`;
   const head = `${deadline.item === null ? "" : `「${deadline.item.definition.title}」の`}期日まで ${deadline.期日まで} 日`;
@@ -48,7 +56,6 @@ const canDecide = (p: Prioritization) => p.status === "未判定" || p.status ==
 const shown = (p: Prioritization | null): string | null => (p === null ? null : p.status === "ラベル未定" || isConfirmingDue(p) ? p.status : (p.priority?.level ?? null));
 const decidedByRule = (rule: RuleResult): rule is Exclude<RuleResult, "規則では決めない" | "今日中以上（今すぐかは判定）"> => rule !== "規則では決めない" && rule !== "今日中以上（今すぐかは判定）";
 
-const materialOf = (task: Task) => taskMaterialOf(task);
 const sameAs = (a: Prioritization | null, b: Prioritization | null) => (a === null || b === null ? a === b : a.status === b.status && a.basisFingerprint === b.basisFingerprint);
 
 /** 答えを待つ間に Prioritization が変わったので、答えを捨てた（変えた側の決め直しに任せる） */
@@ -70,6 +77,7 @@ export class Prioritizer extends Context.Service<
     Prioritizer,
     Effect.gen(function* () {
       const store = yield* PrioritizationStore;
+      const sourceItems = yield* SourceItemStore;
       const calendar = yield* Calendar;
       const ai = yield* AiServices;
 
@@ -102,19 +110,37 @@ export class Prioritizer extends Context.Service<
         return { deadlines, whole: load(remaining, today) };
       };
 
-      const basisOf = (task: Task, today: string) => {
+      const basisOf = (task: Task, facts: Facts, today: string) => {
         const { deadlines, whole } = deadlinesOf(task, today);
-        return JSON.stringify({ deadlines: deadlines.map(({ item: _item, ...deadline }) => deadline), whole, blocksOthers: task.blocksOthers, today });
+        const plan = task.plan === null ? [] : itemsOf(task.plan, { activeOnly: true }).map((item) => [item.id, item.status, item.definition.title]);
+        return JSON.stringify({ deadlines: deadlines.map(({ item: _item, ...deadline }) => deadline), whole, blocksOthers: task.blocksOthers, blocksOthersFor: facts.judgedFor, facts: facts.key, plan, today });
       };
 
+      /**
+       * 事実が付いた・変わった（事実の指紋が、止めているかを前に判定したときと違う）ときだけ、止めているかを Decisions に聞いて Task に持たせる（task.spec の blocksOthers）。
+       * 迷った・断られたら、止めているとみなす（止めていないとすると後回しになり、待っている人を放っておくことになるため。fail closed）。
+       * AI 設定がまだ・AI に届かないなら、判定した指紋を進めずに今の値のまま置き、次に決め直すときに聞き直す
+       */
+      const judgeBlocksOthers = (task: Task, items: ReadonlyArray<SourceItem>, key: string, previous: Prioritization | null) =>
+        Effect.gen(function* () {
+          const judgedFor = previous === null ? null : judgedForOf(previous.basisFingerprint);
+          if (task.status !== "やること" || items.length === 0 || judgedFor === key) return { task, facts: { key, judgedFor } };
+          const found = yield* ai.decisions;
+          if (Option.isNone(found)) return { task, facts: { key, judgedFor } };
+          const asked = yield* found.value.ask(blocksOthersQuestion, { task: { title: task.title, brief: task.brief ?? "" }, facts: items.map(factMaterialOf) }).pipe(Effect.option);
+          if (Option.isNone(asked)) return { task, facts: { key, judgedFor } };
+          const blocksOthers = blocksOthersBand(asked.value.answers.blocksOthers) !== "低い";
+          return { task: blocksOthers === task.blocksOthers ? task : { ...task, blocksOthers }, facts: { key, judgedFor: key } };
+        });
+
       /** read は判定の前にストアから読んだもの。答えが返ったら読み直し、違っていれば答えを捨てる（spec の judge: 判定の間に材料が変わったら古い答えは捨てる） */
-      const askDecisions = (p: Prioritization, read: Prioritization | null, rule: RuleResult, task: Task, today: string) =>
+      const askDecisions = (p: Prioritization, read: Prioritization | null, rule: RuleResult, task: Task, items: ReadonlyArray<SourceItem>, today: string) =>
         Effect.gen(function* () {
           // 呼ぶたびに取る（AI 設定を選び直したら、次の呼び出しから変わるように）。none なら AI 設定がまだ・使えない
           const found = yield* ai.decisions;
           if (Option.isNone(found)) return p;
           const askedBasis = p.basisFingerprint;
-          const material = { task: materialOf(task), facts: [], today };
+          const material = { task: taskMaterialOf(task, items), facts: items.map(factMaterialOf), today };
           const result: JudgeResult = yield* (
             rule === "今日中以上（今すぐかは判定）"
               ? Effect.map(found.value.ask(blockingNowQuestion, material), (answered): JudgeResult => interpretBlockingNow(answered.answers.now))
@@ -128,7 +154,7 @@ export class Prioritizer extends Context.Service<
           return yield* judge(p, decisionsActor, rule, result, askedBasis);
         });
 
-      const decide = (p: Prioritization, read: Prioritization | null, task: Task, today: string) =>
+      const decide = (p: Prioritization, read: Prioritization | null, task: Task, items: ReadonlyArray<SourceItem>, today: string) =>
         Effect.gen(function* () {
           if (!canDecide(p)) return p;
           const { deadlines, whole } = deadlinesOf(task, today);
@@ -139,7 +165,7 @@ export class Prioritizer extends Context.Service<
             const decided = yield* decideByRule(p, sync, rule, reasonOf(deadline));
             return { ...decided, drivenByItemId: deadline.item?.id ?? null };
           }
-          return yield* askDecisions(p, read, rule, task, today);
+          return yield* askDecisions(p, read, rule, task, items, today);
         });
 
       const recorded = (task: Task, before: Prioritization | null, after: Prioritization) =>
@@ -154,11 +180,16 @@ export class Prioritizer extends Context.Service<
       // ensure に当たらないよう操作の前に状態を見ているので、ここで断られるのは実装の誤り
       const orDie = <A, E>(effect: Effect.Effect<A, E>) => Effect.orDie(effect);
 
-      const refresh = (task: Task) =>
+      const factsOf = (task: Task) =>
+        Effect.map(sourceItems.findMany(task.sourceItemIds), (items) => ({ items, key: items.map((item) => `${item.id}:${item.history.length}`).toSorted().join(",") }));
+
+      const refresh = (given: Task) =>
         Effect.gen(function* () {
           const today = yield* calendar.today;
-          const basis = basisOf(task, today);
-          const current = Option.getOrNull(yield* store.find(task.id));
+          const current = Option.getOrNull(yield* store.find(given.id));
+          const { items, key } = yield* factsOf(given);
+          const { task, facts } = yield* judgeBlocksOthers(given, items, key, current);
+          const basis = basisOf(task, facts, today);
           if (task.status !== "やること") {
             if (current === null || current.status === "決めるのをやめた" || current.status === "ユーザーが決めた") return task;
             return yield* recorded(task, current, yield* orDie(stop(current, sync)));
@@ -168,7 +199,7 @@ export class Prioritizer extends Context.Service<
           else if (p.status !== "ユーザーが決めた" && p.basisFingerprint !== basis) p = yield* orDie(basisChanged(p, sync, basis));
           // ラベル未定・期日の確認待ちは、材料も日も変わらなければ決め直さない（同じ材料で Decisions を呼び直すと、答えは変わらないのに費用だけかかる）
           if (p.status !== "未判定" && current !== null && current.basisFingerprint === basis) return task;
-          const decided = yield* orDie(decide(p, current, task, today));
+          const decided = yield* orDie(decide(p, current, task, items, today));
           return decided === discarded ? task : yield* recorded(task, current, decided);
         });
 
@@ -176,9 +207,11 @@ export class Prioritizer extends Context.Service<
         Effect.gen(function* () {
           const today = yield* calendar.today;
           const stored = Option.getOrNull(yield* store.find(task.id));
-          const current = stored ?? (yield* orDie(start({ taskId: task.id, basis: basisOf(task, today) }, sync)));
+          const { items, key } = yield* factsOf(task);
+          const basis = basisOf(task, { key, judgedFor: stored === null ? null : judgedForOf(stored.basisFingerprint) }, today);
+          const current = stored ?? (yield* orDie(start({ taskId: task.id, basis }, sync)));
           const changed = yield* change(current);
-          const decided = changed.status === "未判定" ? yield* orDie(decide({ ...changed, basisFingerprint: basisOf(task, today) }, stored, task, today)) : changed;
+          const decided = changed.status === "未判定" ? yield* orDie(decide({ ...changed, basisFingerprint: basis }, stored, task, items, today)) : changed;
           return decided === discarded ? task : yield* recorded(task, current, decided);
         });
 
