@@ -344,4 +344,8 @@ export const reviewed = {
 };
 
 export const questions = [
+  {
+    ask: "読むだけの作業は、Task の事実（会社の Slack・Gmail の本文を含む）を材料に持ったまま、Web の検索とページの取得ができる。取りに行く URL や検索語に本文の中身を載せて外へ出せてしまうが、会社のデータの扱いとして許すか。許さないなら、事実に会社のアカウントのものがある Task では Web を渡さない・取りに行ける先を絞る、のどれにするか",
+    about: initial,
+  },
 ];
