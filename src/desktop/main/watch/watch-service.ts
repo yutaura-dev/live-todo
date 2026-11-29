@@ -16,7 +16,7 @@ export const watchTargets = documentsOf("watch-target", WatchTarget);
 
 const sync = { kind: "sync" } as const;
 const app = { kind: "app" } as const;
-type Waiter = { readonly item: WaitingItem; readonly name: string };
+type Waiter = { readonly item: WaitingItem; readonly name: string; readonly ready: boolean };
 
 function waitersOf(tasks: ReadonlyArray<Task>): Map<string, Waiter[]> {
   const bySubject = new Map<string, Waiter[]>();
@@ -25,7 +25,7 @@ function waitersOf(tasks: ReadonlyArray<Task>): Map<string, Waiter[]> {
     for (const item of itemsOf(task.plan, { activeOnly: true })) {
       const how = item.definition.how;
       if (how.type !== "condition" || item.status !== "まだ") continue;
-      bySubject.set(how.subjectUri, [...(bySubject.get(how.subjectUri) ?? []), { item: { taskId: task.id, actionItemId: item.id }, name: how.name }]);
+      bySubject.set(how.subjectUri, [...(bySubject.get(how.subjectUri) ?? []), { item: { taskId: task.id, actionItemId: item.id }, name: how.name, ready: item.observed === "成り立った" && turnOf(task.plan, item.id) === "番が来ている" }]);
     }
   }
   return bySubject;
@@ -96,18 +96,20 @@ export class WatchService extends Context.Service<WatchService, { runOnce(): Eff
           return [...verdicts.values()].map((v) => v.fingerprint);
         });
 
-      const reportFacts = (target: WatchTarget, account: Account | undefined, changed: string[]) =>
+      const reportFacts = (target: WatchTarget, account: Account | undefined, leaving: boolean, changed: string[]) =>
         Effect.gen(function* () {
-          if (account === undefined) return null;
-          const inspection = yield* provider.inspect(target.id);
           let fingerprint: string | null = null;
-          if (inspection.kind === "消えた") fingerprint = "gone";
-          if (inspection.kind === "確かめた" && inspection.fingerprint !== null) {
-            fingerprint = inspection.fingerprint;
-            changed.push(...(yield* delivery.deliver([yield* ingestor.watched(account.id, inspection.observed)])));
+          if (account !== undefined) {
+            const inspection = yield* provider.inspect(target.id);
+            if (inspection.kind === "消えた") fingerprint = "gone";
+            if (inspection.kind === "確かめた" && inspection.fingerprint !== null) {
+              fingerprint = inspection.fingerprint;
+              changed.push(...(yield* delivery.deliver([yield* ingestor.watched(account.id, inspection.observed)])));
+            }
           }
-          // 一覧から外れた対象は、最後の姿を届けてから、見張りの取り込みから外す（merge 済みだったことを、消えたと取り違えないため）
-          if (target.reason === "最後に確かめる" && fingerprint !== null) changed.push(...(yield* delivery.deliver(yield* ingestor.leave(account.id, target.id, INVOLVED_STREAM))));
+          // 一覧から外れた対象は、最後の姿を届けてから、見張りの取り込みから外す（merge 済みだったことを、消えたと取り違えないため）。
+          // 最後の姿が分からなくても外す。外さないと、このあと見張らないので、見張りだけで取り込んだ事実が古い行のまま残り続ける
+          if (leaving) changed.push(...(yield* delivery.deliver(yield* ingestor.leave(target.id, INVOLVED_STREAM))));
           return fingerprint;
         });
 
@@ -139,14 +141,15 @@ export class WatchService extends Context.Service<WatchService, { runOnce(): Eff
             const accountStatus = allAccounts.find((a) => a.origin === origin)?.status;
 
             // 外したアカウントの対象は見張らない。待つ Action Item から作り直すと、外すたびに見張りが立ち直ってしまうので、ここで打ち切る
+            // 見張りがない・見張らなくなったあとにできた Action Item も待ち続けないよう、今の待つ Action Item にも知らせる
             if (accountStatus === "外した") {
-              if (found === undefined || found.reason === "見張らない") continue;
-              for (const item of found.waitingItems) yield* tellUnreachable(item, changed);
-              yield* watchTargets.save(yield* Effect.orDie(drop(found, app)));
+              for (const item of [...(found?.waitingItems ?? []), ...waiters.map((w) => w.item)]) yield* tellUnreachable(item, changed);
+              if (found !== undefined && found.reason !== "見張らない") yield* watchTargets.save(yield* Effect.orDie(drop(found, app)));
               continue;
             }
 
             // 一覧に載っていれば「関わっている」で始め、待つ Action Item は addWaiter で足す（理由が「両方」になる）
+            let justUnlisted = false;
             let target = found ?? (yield* Effect.orDie(entry !== undefined ? startWatching(sync, "関わっている", subject, [], now) : startWatching(sync, "待っている", subject, waiters.map((w) => w.item), now)));
             for (const waiter of waiters) target = yield* Effect.orDie(addWaiter(target, sync, waiter.item, now));
             for (const item of target.waitingItems) {
@@ -161,16 +164,22 @@ export class WatchService extends Context.Service<WatchService, { runOnce(): Eff
               if (target.revision !== entry.revision) target = { ...target, revision: entry.revision };
             } else if (inList(target) && origin !== null && listedOrigins.has(origin)) {
               target = yield* Effect.orDie(unlisted(target, sync, now));
+              justUnlisted = true;
             }
 
             const due = target.reason !== "見張らない" && !target.paused && now >= target.nextCheckAt && (waiters.length > 0 || reportsFacts(target));
             if (due) {
               const parts: Array<string | null> = [];
               if (waiters.length > 0) parts.push(...(yield* checkConditions(subject, waiters, changed)));
-              if (reportsFacts(target)) parts.push(yield* reportFacts(target, connected.find((a) => a.origin === origin), changed));
+              // 理由が「両方」から「待っている」になった対象も、一覧から外れたので、最後の姿を届けて見張りの取り込みから外す
+              const leaving = target.reason === "最後に確かめる" || justUnlisted;
+              if (reportsFacts(target) || leaving) parts.push(yield* reportFacts(target, connected.find((a) => a.origin === origin), leaving, changed));
               const fingerprint = parts.some((p) => p === null) ? null : parts.join("|");
               const change: Change = fingerprint === null ? "分からない値がある" : fingerprint === target.fingerprint ? "変わらない" : "変わった";
               target = yield* Effect.orDie(check(target, sync, now, change, fingerprint));
+            } else if (target.reason !== "見張らない" && !target.paused && waiters.some((w) => w.ready)) {
+              // 番が来たことで次に確かめる時刻を前倒しする操作は spec にないので、見張りの確認（check）にはせず、果たす前の確かめ直しだけをする
+              yield* checkConditions(subject, waiters.filter((w) => w.ready), changed);
             }
             if (found === undefined || target !== found) yield* watchTargets.save(target);
           }

@@ -4,6 +4,7 @@ export class SlackRequestError extends Schema.TaggedError<SlackRequestError>()("
   message: Schema.String,
   /** Slack が返した理由（invalid_auth など） */
   error: Schema.optional(Schema.String),
+  kind: Schema.optional(Schema.Literals(["接続", "応答の形"])),
 }) {}
 
 export class SlackRateLimitedError extends Schema.TaggedError<SlackRateLimitedError>()("SlackRateLimitedError", {

@@ -1,6 +1,6 @@
 import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { GitHubClient, type GitHubItem, makeGitHubAdapter } from "../../../sources/github/github-adapter.js";
+import { GitHubClient, type GitHubItem, GitHubResponseError, makeGitHubAdapter } from "../../../sources/github/github-adapter.js";
 import { GitHubClientLive } from "../../../sources/github/github-client-live.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 
@@ -56,14 +56,22 @@ const Viewer = Schema.Struct({ login: Schema.String });
 
 const clientLayer = (token: string) => GitHubClientLive({ token: Redacted.make(token) }).pipe(Layer.provide(FetchHttpClient.layer));
 
-/** トークンの持ち主を確かめる（つなぐときの認証の確かめ）。通らなければ none */
-export const githubViewer = (token: string) =>
-  Effect.gen(function* () {
-    const client = yield* GitHubClient;
-    const login = yield* client.getViewer.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Viewer)));
-    const teams = yield* client.listMyTeams.pipe(Effect.orElseSucceed(() => []));
-    return Option.some<GitHubViewer>({ login: login.login, teams });
-  }).pipe(Effect.provide(clientLayer(token)), Effect.orElseSucceed(() => Option.none<GitHubViewer>()));
+/**
+ * トークンの持ち主を確かめる（つなぐときの認証の確かめ）。401 なら none。
+ * ネットワーク・回数の上限・5xx は失敗のまま返す（none に潰すと、トークンは正しいのに .env.local を疑わせるため）
+ */
+export const viewerOf = Effect.gen(function* () {
+  const client = yield* GitHubClient;
+  const login = yield* client.getViewer.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Viewer)),
+    Effect.mapError((error) => (error._tag === "SchemaError" ? new GitHubResponseError({ message: "自分のアカウントの形が想定と違う" }) : error)),
+  );
+  // チームはトークンに read:org がないと取れない。取れなくても、つなぐことはできる
+  const teams = yield* client.listMyTeams.pipe(Effect.orElseSucceed(() => []));
+  return Option.some<GitHubViewer>({ login: login.login, teams });
+}).pipe(Effect.catchTag("GitHubRequestError", (error) => (error.status === 401 ? Effect.succeed(Option.none<GitHubViewer>()) : Effect.fail(error))));
+
+export const githubViewer = (token: string) => viewerOf.pipe(Effect.provide(clientLayer(token)));
 
 /** GitHub の通知を、カーソルから先の変化として取る（Adapter はそのまま使う） */
 export const fetchGitHub = (input: { token: string; origin: string; viewer: GitHubViewer; cursor: unknown }) =>

@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect } from "effect";
 import * as Spec from "../../../specs/action-item.spec.ts";
-import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, autoRequestWrite, itemsOf, completeByWrite, completeItem, completionOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
+import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, autoRequestWrite, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
 
 const user = { kind: "user" } as const;
 const ai = { kind: "agent" } as const;
@@ -177,6 +177,18 @@ describe("完了条件の状態（計画から導く）", () => {
 
   it("完了条件の Action Item が 1 つもなければ未定（計画の書き損じ）", () => {
     assert.strictEqual(completionOf(fromDrafts({ type: "serial", items: [human("読む")] }, nextId).plan), "未定");
+  });
+});
+
+describe("下書きから完了したときにすることを置く", () => {
+  it("中身（paramsJson）が JSON として読めなければ、空の中身にすり替えない（書き込み先が既定の方法で書き込まないように）", () => {
+    const plan = fromDrafts({ type: "serial", items: [{ kind: "completionEffect", title: "merge する", subjectUri: "x", operation: "github.merge", paramsJson: '{"method":"rebase"' }] }, () => "e1").plan;
+    assert.deepStrictEqual(effectsOf(plan).map((effect) => effect.params), [null]);
+  });
+
+  it("中身が JSON として読めれば、そのまま持つ", () => {
+    const plan = fromDrafts({ type: "serial", items: [{ kind: "completionEffect", title: "merge する", subjectUri: "x", operation: "github.merge", paramsJson: '{"method":"rebase"}' }] }, () => "e1").plan;
+    assert.deepStrictEqual(effectsOf(plan).map((effect) => effect.params), [{ method: "rebase" }]);
   });
 });
 

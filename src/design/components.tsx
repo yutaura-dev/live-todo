@@ -24,6 +24,7 @@ const ICON_PATHS = {
   chevron: "M6 4l4 4-4 4",
   undo: "M5.5 4L2.5 7l3 3M3 7h6.5a3.5 3.5 0 010 7H7",
   pencil: "M10.5 3l2.5 2.5L6 12.5 3 13l.5-3z",
+  lock: "M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 014 0v2",
 } as const;
 
 export function Icon({ name, size = 16 }: { name: keyof typeof ICON_PATHS; size?: number }) {
@@ -239,5 +240,57 @@ export function Logo() {
       <path d="M2 13h16" />
       <path d="M4 16.5h12" opacity="0.55" />
     </svg>
+  );
+}
+
+
+/** 開いた状態で描くダイアログ（ストーリーで、画面の上に開いたところを見せるため） */
+export function OpenDialog(props: { title: string; wide?: boolean; children: ReactNode; footer: ReactNode; lead?: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    // happy-dom などテストの環境には showModal がない
+    if (dialog && typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
+    // showModal() は、スクロールできる中身の箱を最初のフォーカス先に選んでしまうので、決めた欄へ移し直す
+    dialog?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+  }, []);
+  return (
+    <dialog ref={ref} className={`ui ui-dialog${props.wide ? " ui-dialog--wide" : ""}`} aria-labelledby={titleId} {...({ closedby: "any" } as object)}>
+      <div className="ui-dialog-body ui-dialog-body--scroll">
+        <div className="ui-stack-8">
+          {props.lead}
+          <h1 id={titleId} className="ui-dialog-title">
+            {props.title}
+          </h1>
+        </div>
+        {props.children}
+      </div>
+      <div className="ui-dialog-foot">{props.footer}</div>
+    </dialog>
+  );
+}
+
+export function Steps({ steps, current }: { steps: string[]; current: number }) {
+  return (
+    <ol className="ui-steps" aria-label="手順">
+      {steps.map((step, index) => (
+        <li key={step} className={index < current ? "ui-step ui-step--done" : "ui-step"} aria-current={index === current ? "step" : undefined}>
+          <span className="ui-step-mark ui-num" aria-hidden="true">
+            {index < current ? <Icon name="check" size={12} /> : index + 1}
+          </span>
+          {step}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function Spinner({ label }: { label: string }) {
+  return (
+    <span className="ui-spinner" role="status">
+      <span className="ui-spinner-dot" aria-hidden="true" />
+      {label}
+    </span>
   );
 }

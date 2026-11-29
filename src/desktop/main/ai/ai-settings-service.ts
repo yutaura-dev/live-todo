@@ -23,7 +23,12 @@ const viewOf = (settings: AiSettings): AiSettingsView => ({
 /** AI 設定を見せ、選んだ AI を確かめて保存し、使えるようになったら AI をつなぐ */
 export class AiSettingsService extends Context.Service<
   AiSettingsService,
-  { view(): Effect.Effect<AiSettingsView>; configure(use: AiUse, optionId: string): Effect.Effect<Reply<AiSettingsView>> }
+  {
+    view(): Effect.Effect<AiSettingsView>;
+    configure(use: AiUse, optionId: string): Effect.Effect<Reply<AiSettingsView>>;
+    /** アプリが AI 設定を変えたこと（認証が通らなくて使えないにした）を画面に知らせる */
+    onChanged(listener: () => void): Effect.Effect<void>;
+  }
 >()("live-todo/desktop/AiSettingsService") {
   static readonly layer = Layer.effect(
     AiSettingsService,
@@ -31,16 +36,20 @@ export class AiSettingsService extends Context.Service<
       const store = yield* AiSettingsStore;
       const connector = yield* AiConnector;
       const ai = yield* AiServices;
+      const listeners: Array<() => void> = [];
 
       // 起動したときは、保存した選択につなぐだけ（毎回確かめると、そのたびに API を呼ぶため）。認証が切れていれば、呼んだときに気づく
       const saved = yield* store.load();
+      let allConnected = true;
       for (const use of USES) {
         const choice = saved.uses[use];
         if (choice === null) continue;
         const result = yield* connector.connect(use, choice, { verify: false });
         if (result.ok) yield* ai.install(use, result.connected);
+        else allConnected = false;
       }
-      yield* ai.setActive(saved.status === "使える");
+      // つなげなかった使い道があるのに使えるにすると、その使い道を黙って呼ばないまま動き続けるので、AI は渡さない（fail closed）
+      yield* ai.setActive(saved.status === "使える" && allConnected);
 
       yield* ai.onAuthFailure((error) =>
         Effect.gen(function* () {
@@ -49,6 +58,7 @@ export class AiSettingsService extends Context.Service<
           const next = yield* reject(current, { kind: "app" }, { use, reason: "API キーが切れた" }).pipe(Effect.orElseSucceed(() => current));
           yield* store.save(next);
           yield* ai.setActive(next.status === "使える");
+          yield* Effect.sync(() => listeners.forEach((listener) => listener()));
           yield* Effect.logWarning("AI の認証が通らないので、AI 設定を使えないにした").pipe(Effect.annotateLogs({ use: ROLE_OF[use] }));
         }),
       );
@@ -66,7 +76,11 @@ export class AiSettingsService extends Context.Service<
           return { ok: true, value: viewOf(next) } as const;
         });
 
-      return AiSettingsService.of({ view: () => Effect.map(store.load(), viewOf), configure: configureUse });
+      return AiSettingsService.of({
+        view: () => Effect.map(store.load(), viewOf),
+        configure: configureUse,
+        onChanged: (listener) => Effect.sync(() => void listeners.push(listener)),
+      });
     }),
   );
 }

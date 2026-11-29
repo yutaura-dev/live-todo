@@ -166,3 +166,40 @@ export function StopWorkButton(props: { label: string; tone?: "default" | "prima
     </>
   );
 }
+
+
+/**
+ * 画面の上に開いたダイアログを、ワイヤーフレームの窓の中に描く。
+ * showModal() で開かない理由: top layer に出ると窓の外の注釈まで覆い、注釈を読みながら比べられないため。
+ * 後ろの画面は inert にして、開いている間は操作できないことを示す。
+ */
+export function DialogOver(props: { behind: ReactNode; title: string; wide?: boolean; children: ReactNode }) {
+  const titleId = useId();
+  return (
+    <div className="wf-modal-host">
+      <div className="wf-modal-behind" inert>
+        {props.behind}
+      </div>
+      <div className="wf-modal-layer">
+        <dialog open className={`wf-dialog wf-dialog--over${props.wide ? " wf-dialog--wide" : ""}`} aria-modal="true" aria-labelledby={titleId}>
+          <div className="wf-dialog-body">
+            <h1 id={titleId}>{props.title}</h1>
+            {props.children}
+          </div>
+        </dialog>
+      </div>
+    </div>
+  );
+}
+
+export function Steps({ steps, current }: { steps: string[]; current: number }) {
+  return (
+    <ol className="wf-steps" aria-label="手順">
+      {steps.map((step, index) => (
+        <li key={step} aria-current={index === current ? "step" : undefined}>
+          {index + 1}. {step}
+        </li>
+      ))}
+    </ol>
+  );
+}

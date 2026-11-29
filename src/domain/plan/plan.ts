@@ -118,10 +118,10 @@ export type Turn = "番が来ている" | "番待ち" | "済んだ" | "やらな
 const isTree = (entry: Definition | DraftTree | EffectDraft): entry is DraftTree => "items" in entry;
 const isEffectDraft = (entry: Definition | DraftTree | EffectDraft): entry is EffectDraft => "kind" in entry && entry.kind === "completionEffect";
 
-/** 下書きの完了したときにすることは、AI が足したものとして ☑ で置く（中身は JSON が読めなければ空にする） */
+/** 下書きの完了したときにすることは、AI が足したものとして ☑ で置く。中身が JSON として読めなければ null にする（空の中身にすると、書き込み先が既定の方法で書き込んでしまう。null は書き込み先の形に合わず、書き込まない） */
 const decodeParams = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const effectOf = (draft: EffectDraft, id: string): CompletionEffect => {
-  const params = Option.getOrElse(decodeParams(draft.paramsJson), () => ({}));
+  const params = Option.getOrNull(decodeParams(draft.paramsJson));
   return { id, checked: true, delivery: "まだ", addedBy: { type: "AI" }, title: draft.title, subject: { uri: draft.subjectUri }, operation: draft.operation, params, version: null, writeId: null };
 };
 
@@ -450,6 +450,13 @@ export const removeItems = (plan: PlanGroup, ids: ReadonlySet<string>): PlanGrou
     return [node.plan === null ? node : { ...node, plan: removeItems(node.plan, ids) }];
   }),
 });
+
+/** 今すぐ番が来るところに Action Item を足す（前から順の並びなら、まだのものの先頭。最後に足すと、前のまだのものが終わるまで番が来ないため） */
+export const insertAtTurn = (plan: PlanGroup, item: ActionItem): PlanGroup => {
+  const at = plan.arrangement === "serial" ? plan.nodes.findIndex((node) => !finished(node)) : -1;
+  if (at === -1) return appendItem(plan, item);
+  return { ...plan, nodes: [...plan.nodes.slice(0, at), { type: "item", item }, ...plan.nodes.slice(at)] };
+};
 
 /** 計画を立て直すときに、前の計画のまだの Action Item をやらなくする（済んだものは消さない） */
 export const retire = (plan: PlanGroup): PlanGroup => mapItems(plan, (item) => (item.status === "まだ" ? { ...item, status: "やらなくなった" } : item));
