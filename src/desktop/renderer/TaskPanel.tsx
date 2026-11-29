@@ -1,9 +1,10 @@
 import { Button, Icon, Pill, SourceMarks } from "../../design/components.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { DueDate } from "../../domain/values.js";
-import type { Command, RecurringCommand, RecurringScreen, TaskView } from "../shared/api.js";
+import type { BoardCard, Command, RecurringCommand, RecurringScreen, TaskView } from "../shared/api.js";
 import { RecurringDraftSection } from "./RecurringDraftSection.js";
 import { AgentSection } from "./AgentSection.js";
+import { SplitMergeSection } from "./SplitMergeSection.js";
 import { CompletionChecklist } from "./CompletionChecklist.js";
 import { PlanView } from "./PlanView.js";
 import { LEVELS } from "./horizon-groups.js";
@@ -15,7 +16,9 @@ export type PanelCommand =
   | { _tag: "CompleteTask" | "DismissTask" | "ReopenTask" | "DefineCompletion" | "ClearPriority" | "RevisePlan" }
   | { _tag: "PlanAction"; action: Extract<Command, { _tag: "PlanAction" }>["action"] }
   | { _tag: "SetPriority"; level: PriorityLevel }
-  | { _tag: "SetDue"; due: DueDate | null };
+  | { _tag: "SetDue"; due: DueDate | null }
+  | { _tag: "SplitOut"; itemIds: ReadonlyArray<string>; title: string }
+  | { _tag: "MergeInto"; into: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const localDateOf = (iso: string) => {
@@ -34,6 +37,10 @@ const CLOSURE_LABELS = { done: "やり終えた", dismissed: "やらないこと
 
 const timeOf = (iso: string) => new Intl.DateTimeFormat("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
 
+/** まとめ先の履歴の「〇〇をまとめた」は、まとめた Task の ID を target に持つ */
+const mergedTaskOf = (change: { readonly field: string; readonly after: string | null; readonly target: string | null }) =>
+  change.field === "計画" && change.target !== null && change.after?.endsWith("をまとめた") === true ? change.target : null;
+
 /** Task の詳細。手で足した Task は計画を持たないので、完了条件と操作・履歴だけを見せる */
 export function TaskPanel(props: {
   task: TaskView;
@@ -47,6 +54,10 @@ export function TaskPanel(props: {
   ) => void;
   onRecurring?: (command: RecurringCommand) => Promise<RecurringScreen | string>;
   onClose: () => void;
+  /** まとめ先に選べる、ほかのやることの Task */
+  others?: ReadonlyArray<BoardCard>;
+  /** 履歴から別の Task（まとめた Task）を開く */
+  onOpenTask?: (id: string) => void;
 }) {
   const { task } = props;
   const open = task.status === "やること";
@@ -148,6 +159,16 @@ export function TaskPanel(props: {
         onCancel={(id) => props.onAgent?.({ _tag: "CancelAgent", id })}
       />
 
+      {open && (
+        <SplitMergeSection
+          key={task.id}
+          plan={task.plan}
+          others={props.others ?? []}
+          onSplit={(itemIds, title) => props.onCommand({ _tag: "SplitOut", itemIds, title })}
+          onMerge={(into) => props.onCommand({ _tag: "MergeInto", into })}
+        />
+      )}
+
       {props.onRecurring && <RecurringDraftSection task={task} send={props.onRecurring} />}
 
       {task.plan === null && (
@@ -201,6 +222,11 @@ export function TaskPanel(props: {
               {activity.kind === "できた"
                 ? `Task ができた（${activity.cause ?? ""}）`
                 : activity.changes.map((change) => `${change.field}: ${change.before ?? "なし"} → ${change.after ?? "なし"}`).join("、")}
+              {activity.changes.flatMap((change) => (mergedTaskOf(change) === null ? [] : [mergedTaskOf(change)!])).map((id) => (
+                <Button key={id} size="sm" tone="quiet" onClick={() => props.onOpenTask?.(id)}>
+                  まとめた Task を開く
+                </Button>
+              ))}
               <span className="ui-sub ui-num"> {timeOf(activity.occurredAt)}</span>
             </li>
           ))}

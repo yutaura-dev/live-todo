@@ -57,6 +57,8 @@ export const desktopLayer = (options: {
   const delivery = Delivery.layer.pipe(Layer.provide(Layer.mergeAll(base, router, receiver)));
   const sync = SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(base, ingestor, delivery)));
   return Layer.mergeAll(
+    // テストが保存した中身を確かめられるように、保存の層も出す（同じ DB を指すものが 1 つだけになるように）
+    stores,
     TaskService.layer.pipe(Layer.provide(base)),
     settings,
     ProposalService.layer.pipe(Layer.provide(base)),

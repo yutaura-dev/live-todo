@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
-import { fromDrafts } from "../../../domain/plan/plan.js";
+import { fromDrafts, itemsOf } from "../../../domain/plan/plan.js";
 import { complete, create, revisePlan } from "../../../domain/task/task.js";
 import { capture } from "../../../domain/source-item/source-item.js";
 import { effectsFact, inFlightOf } from "../task-service.js";
@@ -13,7 +13,7 @@ import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Planner } from "../plan/planner.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
-import { sequentialIds } from "../task-service.js";
+import { sequentialIds, TaskService } from "../task-service.js";
 import { type Inspection, WriteProvider, type WriteOutcome } from "./write-provider.js";
 import { checklistOf, WriteService, writes } from "./write-service.js";
 import { effectsOf } from "../../../domain/plan/plan.js";
@@ -34,7 +34,7 @@ function layerWith(opts: { inspect?: () => Inspection; inspectWith?: () => Effec
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(AiServices.fromContext), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("w"), provider).pipe(Layer.provideMerge(stores));
-  return { executed, layer: WriteService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core))))) };
+  return { executed, layer: Layer.mergeAll(WriteService.layer, TaskService.layer).pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core))))) };
 }
 
 const seedWith = (paramsJson: string) =>
@@ -514,5 +514,57 @@ describe("WriteService（承認がなければ書き込まない）", () => {
         ]);
       }).pipe(Effect.provide(layer));
     });
+  });
+});
+
+describe("切り出した・まとめた書き込みの Action Item（PR #46 のレビュー）", () => {
+  it.effect("承認待ちの書き込みの Action Item を切り出してから承認すると、移した先の項目が済む", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      let n = 0;
+      const { plan } = fromDrafts(
+        {
+          type: "parallel",
+          items: [
+            { title: "merge する", effort: "easy", due: null, completes: true, how: { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: '{"method":"squash"}', trigger: "on_request" } },
+            { title: "請求書を作る", effort: "easy", due: null, completes: true, how: { type: "human" } },
+          ],
+        },
+        () => `x1-a${++n}`,
+      );
+      yield* (yield* TaskStore).save(yield* revisePlan(yield* create({ id: "x1", title: "PR を merge する", actor: { kind: "user" }, origin: "手で足した" }), { kind: "agent" }, plan));
+      const service = yield* WriteService;
+      const requested = yield* service.requestFromItem("x1", "x1-a1");
+      const split = yield* (yield* TaskService).command({ _tag: "SplitOut", id: "x1", itemIds: ["x1-a1"], title: "merge する" });
+      const done = yield* service.approve(requested.ok ? requested.value.id : "");
+      assert.deepStrictEqual(done.ok ? done.value.stage : done, "書き込んだ");
+      assert.deepStrictEqual(executed, ["github://me@github.com/acme/app/pull/42"]);
+      const moved = Option.getOrThrow(yield* (yield* TaskStore).find(split.ok ? split.value.id : ""));
+      assert.deepStrictEqual(itemsOf(moved.plan!).map((item) => [item.id, item.status]), [["x1-a1", "済んだ"]]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("自動の書き込みに一度失敗した項目をまとめても、まとめ先で自動で書き込み直さない", () => {
+    const { executed, layer } = layerWith({ inspect: () => ({ ready: "書き込める", version: null, summary: "merge", reason: null }), outcome: { ok: false, kind: "書き込み先のエラー", message: "GitHub が断った" } });
+    return Effect.gen(function* () {
+      const item = yield* capture({ id: "s1", uri: "github://me@github.com/acme/app/pull/42", url: null, stream: "通知", snapshot: { title: "PR", author: "alice", fact: { trusted: [], body: "" }, sourceUpdatedAt: null } }, { kind: "sync" });
+      yield* (yield* SourceItemStore).save(item, { accountId: "a", externalId: "pr42" });
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const { plan } = fromDrafts(
+        { type: "serial", items: [{ title: "merge する", effort: "easy", due: null, completes: true, how: { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: '{"method":"squash"}', trigger: "auto" } }] },
+        () => "x1-a1",
+      );
+      const store = yield* TaskStore;
+      yield* store.save({ ...(yield* revisePlan(yield* create({ id: "x1", title: "merge する", actor: { kind: "user" }, origin: "手で足した" }), { kind: "agent" }, plan)), sourceItemIds: ["s1"] });
+      yield* store.save(yield* create({ id: "x2", title: "リリースする", actor: { kind: "user" }, origin: "手で足した" }));
+      const service = yield* WriteService;
+      yield* service.setLimit("github.merge", "外への書き込み（本番）");
+      yield* service.autoRun();
+      const merged = yield* (yield* TaskService).command({ _tag: "MergeInto", id: "x1", into: "x2" });
+      assert.isTrue(merged.ok);
+      assert.deepStrictEqual(yield* service.autoRun(), []);
+      assert.deepStrictEqual(executed, ["github://me@github.com/acme/app/pull/42"]);
+    }).pipe(Effect.provide(layer));
   });
 });

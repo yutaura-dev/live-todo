@@ -1,7 +1,8 @@
 import { withdraw as withdrawEffect } from "../../domain/completion-effect/completion-effect.js";
 import { randomUUID } from "node:crypto";
 import { Context, Effect, Layer, Option } from "effect";
-import { complete, defineCompletionByHand, dismiss, markOf, reopen, setDue, type Task, create, view, noteEffects } from "../../domain/task/task.js";
+import { absorbMerged, complete, defineCompletionByHand, dismiss, markOf, mergeInto, reopen, setDue, splitOut, type Task, create, view, noteEffects } from "../../domain/task/task.js";
+import { isActiveRun } from "../../domain/agent/agent-run.js";
 import type { Prioritization } from "../../domain/priority/prioritization.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
@@ -13,7 +14,7 @@ import { factViewOf, sourceOf } from "./materials.js";
 import type { BoardCard, Command, PriorityView, Reply, TaskView } from "../shared/api.js";
 import { Prioritizer } from "./prioritizer.js";
 import { Planner } from "./plan/planner.js";
-import { type PlanGroup, thenOf, turnsOf, effectsOf, replaceEffect } from "../../domain/plan/plan.js";
+import { appendItem, fromDrafts, type PlanGroup, thenOf, turnsOf, effectsOf, replaceEffect } from "../../domain/plan/plan.js";
 import type { PlanRow } from "../shared/api.js";
 
 export class TaskIds extends Context.Service<TaskIds, { readonly next: Effect.Effect<string> }>()("live-todo/desktop/TaskIds") {
@@ -46,6 +47,10 @@ export const withdrawEffects = (task: Task) =>
     return plan === task.plan ? task : yield* noteEffects(task, { kind: "app" }, plan, "取りやめた");
   });
 const NOT_FOUND = "Task が見つかりません";
+
+/** 切り出した項目のもとの事実。事実から足した項目は、足したもとの事実だけ。どの事実から来たか分からない項目が混ざれば、この Task の事実をすべて持たせる（関係のないものは、あとで外す） */
+export const factsOfSplit = (task: Task, items: ReadonlyArray<{ readonly addedFrom: string | null }>) =>
+  items.some((item) => item.addedFrom === null) ? task.sourceItemIds : [...new Set(items.map((item) => item.addedFrom!))];
 
 const priorityOf = (p: Prioritization | undefined): PriorityView =>
   p === undefined ? { status: "未判定", level: null, reason: null } : { status: p.status, level: p.priority?.level ?? null, reason: p.priority?.reason ?? null };
@@ -205,6 +210,35 @@ export class TaskService extends Context.Service<
             }
             case "CompleteTask":
               return yield* apply(input.id, (task) => complete(task, user, "自分で完了にした", completionFacts(task)));
+            case "SplitOut": {
+              const found = yield* store.find(input.id);
+              if (Option.isNone(found)) return failed(NOT_FOUND);
+              const split = yield* splitOut(found.value, user, input.itemIds).pipe(Effect.result);
+              if (split._tag === "Failure") return failed(split.failure.reason);
+              const plan = split.success.items.reduce((acc, item) => appendItem(acc, item), fromDrafts({ type: "serial", items: [] }, () => "").plan);
+              const created = yield* create({ id: yield* ids.next, title: input.title, actor: user, origin: "切り出した", sourceItemIds: factsOfSplit(found.value, split.success.items), plan }).pipe(Effect.result);
+              if (created._tag === "Failure") return failed(created.failure.reason);
+              // 受け取る側を先に保存する（もとの Task から先に外すと、そのあとで失敗したときに項目が宙に浮くため）。優先度は Task を指すので、Task を保存してから決め直す
+              yield* store.save(created.success);
+              yield* store.update(created.success.id, prioritizer.refresh);
+              const source = yield* store.update(input.id, (task) => Effect.flatMap(splitOut(task, user, input.itemIds), (latest) => prioritizer.refresh(latest.task))).pipe(Effect.result);
+              if (source._tag === "Failure") return "reason" in source.failure ? failed(source.failure.reason) : yield* Effect.fail(source.failure);
+              yield* notify(input.id);
+              return yield* saved(yield* store.find(created.success.id));
+            }
+            case "MergeInto": {
+              const [from, into] = [yield* store.find(input.id), yield* store.find(input.into)];
+              if (Option.isNone(from) || Option.isNone(into)) return failed(NOT_FOUND);
+              const working = (yield* agentRuns.all().pipe(Effect.provideService(DocumentStore, docs))).some((run) => run.taskId === input.id && isActiveRun(run));
+              const aiWork = working ? "作業中" : "作業していない";
+              const merged = yield* mergeInto(from.value, user, aiWork, input.into).pipe(Effect.result);
+              if (merged._tag === "Failure") return failed(merged.failure.reason);
+              // まとめ先が受け取ってから、この Task を終える（先に終えると、まとめ先が受け取れなかったときに項目が宙に浮くため）
+              const absorbed = yield* store.update(input.into, (task) => Effect.flatMap(absorbMerged(task, user, from.value), prioritizer.refresh)).pipe(Effect.result);
+              if (absorbed._tag === "Failure") return "reason" in absorbed.failure ? failed(absorbed.failure.reason) : yield* Effect.fail(absorbed.failure);
+              yield* notify(input.into);
+              return yield* apply(input.id, (task) => mergeInto(task, user, aiWork, input.into));
+            }
             case "DismissTask":
               return yield* apply(input.id, (task) => Effect.flatMap(dismiss(task, user, "自分で片付けた", inFlightOf(task)), withdrawEffects));
             case "ReopenTask": {

@@ -133,7 +133,7 @@ export function App({ api }: { api: LiveTodoApi }) {
       counts={{ 提案: inbox.proposals.filter((p) => p.status === "提案中").length + inbox.undecided.length, 承認: inbox.writes.length }}
       sync={{ state: "ok", text: "まだ取り込みはありません" }}
       onNavigate={setView}
-      inspector={selected && <TaskPanel task={selected} problem={problem} onCommand={(command) => void run(command)} onRequestWrite={(itemId) => void requestWrite(itemId)}
+      inspector={selected && <TaskPanel task={selected} problem={problem} others={cards.filter((card) => card.status === "やること" && card.id !== selected.id)} onCommand={(command) => void run(command)} onRequestWrite={(itemId) => void requestWrite(itemId)}
             onEffect={(effectId, action) => void sendForTask({ _tag: "EffectAction", taskId: selected.id, effectId, action })}
             onConfirmCompletion={() =>
               void sendForTask({
@@ -158,6 +158,7 @@ export function App({ api }: { api: LiveTodoApi }) {
               }
               return result;
             }}
+            onOpenTask={(id) => void open(id)}
             onClose={() => setSelected(null)} />}
     >
       {ai === null ? null : locked || view === "設定" ? (

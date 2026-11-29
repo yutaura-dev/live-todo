@@ -161,10 +161,19 @@ export class WriteService extends Context.Service<
           return { ok: true, value: yield* viewOf(requested.success) } as const;
         });
 
+      // 頼んだあとに項目が切り出された・まとめられたら、頼んだ Task にはもうないので、項目を今持っている Task を探す（Action Item の ID は Task をまたいで変わらない）
+      const holderOf = (taskId: string, itemId: string) =>
+        Effect.gen(function* () {
+          let found = yield* tasks.find(taskId);
+          for (let hops = 0; Option.isSome(found) && found.value.closure?.outcome === "merged" && hops < 10; hops++) found = yield* tasks.find(found.value.closure.into);
+          if (Option.isSome(found) && found.value.plan !== null && itemsOf(found.value.plan).some((item) => item.id === itemId)) return found;
+          return Option.fromNullishOr((yield* tasks.listForBoard()).find((task) => task.plan !== null && itemsOf(task.plan).some((item) => item.id === itemId)));
+        });
+
       const afterWrite = (write: Write) =>
         Effect.gen(function* () {
           if (write.requestedBy.type !== "actionItem") return;
-          const task = yield* tasks.find(write.requestedBy.taskId);
+          const task = yield* holderOf(write.requestedBy.taskId, write.requestedBy.actionItemId);
           if (Option.isNone(task) || task.value.plan === null) return;
           if (write.stage === "書き込んだ") {
             const plan = yield* completeByWrite(task.value.plan, write.requestedBy.actionItemId, app).pipe(Effect.option);
@@ -388,7 +397,8 @@ export class WriteService extends Context.Service<
               const reserved = yield* lock(`item:${item.id}`)(
                 Effect.gen(function* () {
                   // 問い合わせを待つあいだに、ほかの autoRun や頼みが同じ Action Item に書き込みを作っているかもしれないので、ここで読む
-                  const earlier = (yield* writesOfItem(item.id)).filter((w) => w.requestedBy.type === "actionItem" && w.requestedBy.taskId === task.id);
+                  // 頼んだ Task では絞らない（切り出し・まとめで項目が別の Task に移っても、前に頼んだ書き込みを数えるため）
+                  const earlier = yield* writesOfItem(item.id);
                   const requested = yield* requestWrite(
                     {
                       id: yield* ids.next,

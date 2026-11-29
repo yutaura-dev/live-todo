@@ -404,6 +404,16 @@ export const fillBranch = (plan: PlanGroup, decisionId: string, filled: PlanGrou
 /** 事実から計画に Action Item を足す（計画の最後に並べる。どの事実から足したかを持つ） */
 export const appendItem = (plan: PlanGroup, item: ActionItem): PlanGroup => ({ ...plan, nodes: [...plan.nodes, { type: "item", item }] });
 
+export const removeItems = (plan: PlanGroup, ids: ReadonlySet<string>): PlanGroup => ({
+  ...plan,
+  nodes: plan.nodes.flatMap((node): PlanNode[] => {
+    if (node.type === "item") return ids.has(node.item.id) ? [] : [node];
+    if (node.type === "group") return [{ ...node, group: removeItems(node.group, ids) }];
+    if (node.type === "effect") return [node];
+    return [node.plan === null ? node : { ...node, plan: removeItems(node.plan, ids) }];
+  }),
+});
+
 /** 今すぐ番が来るところに Action Item を足す（前から順の並びなら、まだのものの先頭。最後に足すと、前のまだのものが終わるまで番が来ないため） */
 export const insertAtTurn = (plan: PlanGroup, item: ActionItem): PlanGroup => {
   const at = plan.arrangement === "serial" ? plan.nodes.findIndex((node) => !finished(node)) : -1;

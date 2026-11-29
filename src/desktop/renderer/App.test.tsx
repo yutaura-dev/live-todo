@@ -750,3 +750,55 @@ describe("Task から定期の Task にする", () => {
     await waitFor(() => assert.deepStrictEqual(recurringSent.at(-1), { _tag: "DismissRecurringDraft", taskId: "t1" }));
   });
 });
+
+describe("Task を切り出す・まとめる", () => {
+  const withOther = [...cards, { id: "t3", title: "経理をまとめる", status: "やること", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] } as BoardCard];
+  const openSection = async () => {
+    const fake = fakeApi(withOther);
+    render(<App api={fake.api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    return { ...fake, section: await screen.findByRole("region", { name: "分ける・まとめる" }) };
+  };
+
+  it("まだの項目を選び、題を付けて新しい Task に切り出せる（選ぶまで・題がないうちは押せない）", async () => {
+    const { sent, section } = await openSection();
+    const split = within(section).getByRole("button", { name: "切り出す" }) as HTMLButtonElement;
+    assert.isTrue(split.disabled);
+    fireEvent.click(within(section).getByRole("checkbox", { name: "PR を読む" }));
+    fireEvent.change(within(section).getByRole("textbox", { name: "切り出す Task の題" }), { target: { value: "PR のレビューを頼む" } });
+    fireEvent.click(split);
+    await waitFor(() => assert.deepInclude(sent, { _tag: "SplitOut", id: "t1", itemIds: ["a1"], title: "PR のレビューを頼む" }));
+  });
+
+  it("別の Task を開き直すと、前の Task で選んだ項目と題は消え、「切り出す」は押せない", async () => {
+    const fake = fakeApi(withOther, (command) => (command._tag === "ViewTask" && command.id === "t3" ? { ok: true, value: { ...view(withOther[2]!), plan: planRows } } : undefined));
+    render(<App api={fake.api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    const first = await screen.findByRole("region", { name: "分ける・まとめる" });
+    fireEvent.click(within(first).getByRole("checkbox", { name: "PR を読む" }));
+    fireEvent.change(within(first).getByRole("textbox", { name: "切り出す Task の題" }), { target: { value: "PR のレビューを頼む" } });
+    fireEvent.click(screen.getByRole("button", { name: /経理をまとめる/ }));
+    const panel = await screen.findByRole("complementary", { name: "Task の詳細" });
+    await within(panel).findByRole("heading", { name: "経理をまとめる" });
+    const section = within(panel).getByRole("region", { name: "分ける・まとめる" });
+    assert.isFalse((within(section).getByRole("checkbox", { name: "PR を読む" }) as HTMLInputElement).checked);
+    assert.isTrue((within(section).getByRole("button", { name: "切り出す" }) as HTMLButtonElement).disabled);
+  });
+
+  it("まとめ先の履歴から、まとめた Task を開ける", async () => {
+    const mergedNote = { kind: "変わった", by: "ユーザー", occurredAt: "2026-11-28T10:00:00.000Z", changes: [{ field: "計画", before: null, after: "「古い請求書」をまとめた", target: "t9" }], cause: null } as unknown as TaskView["history"][number];
+    const fake = fakeApi(withOther, (command) => (command._tag === "ViewTask" && command.id === "t1" ? { ok: true, value: { ...view(withOther[0]!), history: [...view(withOther[0]!).history, mergedNote] } } : undefined));
+    render(<App api={fake.api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    const panel = await screen.findByRole("complementary", { name: "Task の詳細" });
+    fireEvent.click(await within(panel).findByRole("button", { name: "まとめた Task を開く" }));
+    await waitFor(() => assert.deepStrictEqual(fake.sent.at(-1), { _tag: "ViewTask", id: "t9" }));
+  });
+
+  it("ほかのやることの Task を選んで、まとめられる", async () => {
+    const { sent, section } = await openSection();
+    fireEvent.change(within(section).getByRole("combobox", { name: "まとめ先" }), { target: { value: "t3" } });
+    fireEvent.click(within(section).getByRole("button", { name: "まとめる" }));
+    await waitFor(() => assert.deepInclude(sent, { _tag: "MergeInto", id: "t1", into: "t3" }));
+  });
+});

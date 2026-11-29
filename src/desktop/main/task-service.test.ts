@@ -12,14 +12,15 @@ import { agentTest } from "../../llm/agent/test-double.js";
 import { unanswered } from "../../llm/shared/answer.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar, Prioritizer } from "./prioritizer.js";
-import { create, setDue } from "../../domain/task/task.js";
+import { create, revisePlan, setDue } from "../../domain/task/task.js";
+import { fromDrafts, itemsOf } from "../../domain/plan/plan.js";
 import { prioritizations } from "../../store/schema.js";
 import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
 import { decisionsTest } from "../../llm/decision/test-double.js";
 import { DocumentStore } from "../../store/document-store.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
-import { TaskStore } from "../../store/task-store.js";
+import { StoreCorrupted, TaskStore } from "../../store/task-store.js";
 import { AiServices } from "./ai/ai-services.js";
 import { Planner } from "./plan/planner.js";
 import { planRowsOf, sequentialIds, TaskService } from "./task-service.js";
@@ -194,4 +195,102 @@ describe("計画の行（planRowsOf）", () => {
   it("比べたうえで勧めなかった選ぶ分かれ道は、比べたものとして見せる", () => {
     assert.deepStrictEqual(planRowsOf(decisionPlan({ recommendation: null })).map((row) => row.decision?.compared), [true]);
   });
+});
+
+const seedPlanned = (id: string, title: string, items: ReadonlyArray<string>, facts: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    yield* at("2026-11-28T09:00:00Z");
+    let n = 0;
+    const { plan } = fromDrafts({ type: "serial", items: items.map((t) => ({ title: t, effort: "easy" as const, due: null, completes: true, how: { type: "human" as const } })) }, () => `${id}-a${++n}`);
+    const task = yield* revisePlan(yield* create({ id, title, actor: { kind: "user" }, origin: "手で足した", sourceItemIds: facts }), { kind: "agent" }, plan);
+    yield* (yield* TaskStore).save(task);
+  });
+const stored = (id: string) =>
+  Effect.gen(function* () {
+    return Option.getOrThrow(yield* (yield* TaskStore).find(id));
+  });
+
+describe("Task を切り出す・まとめる", () => {
+  it.effect(specOf(Spec.splitOut) + "：選んだまだの項目と、もとの事実で、新しい Task を作る", () =>
+    Effect.gen(function* () {
+      yield* seedPlanned("x1", "請求書を送る", ["請求書を作る", "来月の予算を立てる"], ["s1"]);
+      const reply = yield* (yield* TaskService).command({ _tag: "SplitOut", id: "x1", itemIds: ["x1-a2"], title: "来月の予算を立てる" });
+      assert.isTrue(reply.ok);
+      const created = reply.ok ? yield* stored(reply.value.id) : assert.fail();
+      assert.deepStrictEqual([created.title, created.sourceItemIds, itemsOf(created.plan!).map((i) => i.definition.title), created.history[0]?.cause], ["来月の予算を立てる", ["s1"], ["来月の予算を立てる"], "切り出した"]);
+      assert.deepStrictEqual(itemsOf((yield* stored("x1")).plan!).map((i) => i.id), ["x1-a1"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.mergeInto) + "：事実とまだの項目をまとめ先に移して、この Task はまとめたとして終える", () =>
+    Effect.gen(function* () {
+      yield* seedPlanned("x1", "請求書を送る", ["請求書を作る"], ["s1"]);
+      yield* seedPlanned("x2", "経理をまとめる", ["帳簿をつける"], ["s2"]);
+      const reply = yield* (yield* TaskService).command({ _tag: "MergeInto", id: "x1", into: "x2" });
+      assert.isTrue(reply.ok);
+      const [from, into] = [yield* stored("x1"), yield* stored("x2")];
+      assert.deepStrictEqual(from.closure, { outcome: "merged", into: "x2" });
+      assert.deepStrictEqual([into.sourceItemIds, itemsOf(into.plan!).map((i) => i.definition.title)], [["s2", "s1"], ["帳簿をつける", "請求書を作る"]]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.splitOut) + "：事実から足した項目を切り出したら、新しい Task には、その項目のもとの事実だけを持たせる", () =>
+    Effect.gen(function* () {
+      yield* seedPlanned("x1", "請求書を送る", ["請求書を作る", "来月の予算を立てる"], ["s1", "s2", "s3"]);
+      const store = yield* TaskStore;
+      const seeded = yield* stored("x1");
+      yield* store.save({ ...seeded, plan: { ...seeded.plan!, nodes: seeded.plan!.nodes.map((node) => (node.type === "item" && node.item.id === "x1-a2" ? { ...node, item: { ...node.item, addedFrom: "s3" } } : node)) } });
+      const reply = yield* (yield* TaskService).command({ _tag: "SplitOut", id: "x1", itemIds: ["x1-a2"], title: "来月の予算を立てる" });
+      const created = reply.ok ? yield* stored(reply.value.id) : assert.fail(reply.reason);
+      assert.deepStrictEqual(created.sourceItemIds, ["s3"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(Spec.mergeInto) + "：まとめ先の履歴の「〇〇をまとめた」は、まとめた Task を指す（そこから開けるように）", () =>
+    Effect.gen(function* () {
+      yield* seedPlanned("x1", "請求書を送る", ["請求書を作る"], []);
+      yield* seedPlanned("x2", "経理をまとめる", ["帳簿をつける"], []);
+      yield* (yield* TaskService).command({ _tag: "MergeInto", id: "x1", into: "x2" });
+      const note = (yield* stored("x2")).history.flatMap((activity) => activity.changes).find((change) => change.after === "「請求書を送る」をまとめた");
+      assert.strictEqual(note?.target, "x1");
+    }).pipe(Effect.provide(layer)));
+
+  describe("2 つ目の Task を保存できなかったときは、もとの Task を変えない", () => {
+    const failingFor = (failId: string) => {
+      const prioritizer = Layer.succeed(
+        Prioritizer,
+        Prioritizer.of({
+          refresh: (task) => (task.id === failId ? Effect.fail(new StoreCorrupted({ taskId: task.id, message: "読めない" })) : Effect.succeed(task)),
+          setByUser: (task) => Effect.succeed(task),
+          clearByUser: (task) => Effect.succeed(task),
+        }),
+      );
+      const core = Layer.mergeAll(prioritizer, AiServices.fromContext, sequentialIds("t")).pipe(Layer.provideMerge(storesLayer()));
+      return TaskService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)))));
+    };
+
+    it.effect("まとめ先の優先度を決め直せなければ、まとめた Task は終わらない", () =>
+      Effect.gen(function* () {
+        yield* seedPlanned("x1", "請求書を送る", ["請求書を作る"], []);
+        yield* seedPlanned("x2", "経理をまとめる", ["帳簿をつける"], []);
+        const reply = yield* (yield* TaskService).command({ _tag: "MergeInto", id: "x1", into: "x2" });
+        assert.isFalse(reply.ok);
+        assert.deepStrictEqual([(yield* stored("x1")).status, (yield* stored("x1")).closure], ["やること", null]);
+      }).pipe(Effect.provide(failingFor("x2"))));
+
+    it.effect("切り出した Task の優先度を決め直せなければ、もとの Task から項目を外さない", () =>
+      Effect.gen(function* () {
+        yield* seedPlanned("x1", "請求書を送る", ["請求書を作る", "来月の予算を立てる"], []);
+        const reply = yield* (yield* TaskService).command({ _tag: "SplitOut", id: "x1", itemIds: ["x1-a2"], title: "来月の予算を立てる" });
+        assert.isFalse(reply.ok);
+        assert.deepStrictEqual(itemsOf((yield* stored("x1")).plan!).map((i) => i.id), ["x1-a1", "x1-a2"]);
+      }).pipe(Effect.provide(failingFor("t1"))));
+  });
+
+  it.effect("終わった Task にはまとめない（まとめ先がやること のときだけ）", () =>
+    Effect.gen(function* () {
+      yield* seedPlanned("x1", "請求書を送る", ["請求書を作る"], []);
+      yield* seedPlanned("x2", "経理をまとめる", ["帳簿をつける"], []);
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CompleteTask", id: "x2" });
+      assert.deepStrictEqual(yield* service.command({ _tag: "MergeInto", id: "x1", into: "x2" }), { ok: false, reason: "まとめ先がやること のときだけ" });
+      assert.strictEqual((yield* stored("x1")).status, "やること");
+    }).pipe(Effect.provide(layer)));
 });
