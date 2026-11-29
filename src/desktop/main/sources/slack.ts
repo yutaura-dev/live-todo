@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect";
+import { DateTime, Effect, Option, Schema } from "effect";
 import { makeSlackSavedBinding, type SlackSavedItem, SlackSavedCursorSchema } from "../../../sources/slack/slack-saved.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 
@@ -19,7 +19,7 @@ export function slackSavedObserved(origin: string, item: SlackSavedItem): Observ
           { key: "種類", value: "Slack のメッセージ" },
           { key: "状態", value: STATES[item.todoState] },
           { key: "あなたが残した", value: "あり" },
-          { key: "期限", value: item.dueAt === undefined ? "なし" : new Date(item.dueAt * 1000).toISOString() },
+          { key: "期限", value: item.dueAt === undefined ? "なし" : DateTime.formatIso(DateTime.makeUnsafe(item.dueAt * 1000)) },
         ],
         body: "",
       },

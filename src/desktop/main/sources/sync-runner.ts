@@ -19,6 +19,9 @@ const MAX_BACKOFF = Duration.minutes(30);
 
 export const backoffAfter = (failures: number) => Duration.min(Duration.times(INTERVAL, 2 ** failures), MAX_BACKOFF);
 
+// Slack はトークンではなくブラウザのセッションでつなぐので、通らなくなったらセッションが切れたとする（account.spec の Problem）
+const rejectedAs = (account: Account) => (account.origin.startsWith("slack://") ? "セッションが切れた" : "トークンが切れた");
+
 export type SyncOutcome = { accountId: string; result: "取り込めた" | "まだ" | "取り込めなかった" | "確かめてほしい"; changedTaskIds: ReadonlyArray<string> };
 
 const app = { kind: "app" } as const;
@@ -40,6 +43,7 @@ export class SyncRunner extends Context.Service<
     confirmRemoval(accountId: string): Effect.Effect<Reply<null>, StoreCorrupted>;
     /** 一度に大量に消えたのは間違いだとして、反映せずに止める */
     rejectRemoval(accountId: string): Effect.Effect<Reply<null>, StoreCorrupted>;
+    retryPending(): Effect.Effect<ReadonlyArray<string>, StoreCorrupted>;
   }
 >()("live-todo/desktop/SyncRunner") {
   static readonly layer = Layer.effect(
@@ -70,7 +74,7 @@ export class SyncRunner extends Context.Service<
             const reason = fetched.failure.reason;
             if (reason === "トークンが通らない") {
               yield* syncs.save(yield* Effect.orDie(reject(started.value, source)));
-              yield* accounts.save(yield* Effect.orDie(rejectAccount(account, sync, "トークンが切れた")));
+              yield* accounts.save(yield* Effect.orDie(rejectAccount(account, sync, rejectedAs(account))));
             } else {
               yield* syncs.save(yield* Effect.orDie(fail(started.value, source, reason as SyncError, yield* after(backoffAfter(started.value.failures + 1)))));
             }
@@ -126,7 +130,7 @@ export class SyncRunner extends Context.Service<
           return { ok: true, value: null } as const;
         }).pipe(Effect.provideService(DocumentStore, docs));
 
-      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval });
+      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, retryPending: () => delivery.retryPending() });
     }),
   );
 }

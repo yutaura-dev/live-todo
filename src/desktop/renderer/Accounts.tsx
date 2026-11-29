@@ -42,7 +42,7 @@ export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onComman
               <span className="ui-list-title">{account.label}</span>
               <span className={account.status === "つなぎ直しが要る" ? "ui-queue-problem" : "ui-sub"}>
                 {account.status}
-                {account.problem && `（${account.problem}。.env.local の ${account.secret} を確かめてください）`}
+                {account.problem && `（${account.problem}。.env.local の ${account.secrets.join(" と ")} を確かめてください）`}
               </span>
               {account.syncStatus === "ユーザー待ち" && (
                 <span className="ui-stack-4" role="alert">
@@ -98,6 +98,10 @@ export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onComman
         {kind === "github" && key !== "" && <p className="ui-sub">トークンを .env.local の {secretOf(key)} に書いてから、足してください（アプリを起動し直すと読み込みます）</p>}
         {kind === "slack" && (
           <>
+            <div className="ui-notice ui-notice--stack">
+              <p className="ui-list-title">会社のワークスペースなら、管理者に確かめてから使ってください</p>
+              <p className="ui-sub">ブラウザのセッションで、公開されていない API（To-do・あとで）を読みます。私用のワークスペースなら、そのまま使えます</p>
+            </div>
             <label className="ui-field">
               ワークスペースのドメイン
               <input className="ui-input" placeholder="acme.slack.com" value={workspace} onChange={(event) => setWorkspace(event.target.value)} />

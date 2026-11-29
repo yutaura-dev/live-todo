@@ -20,21 +20,23 @@ export const handleCommand = (raw: unknown) =>
   Effect.gen(function* () {
     const service = yield* TaskService;
     const agents = yield* AgentService;
+    const writes = yield* WriteService;
     return yield* decodeCommand(raw).pipe(
       Effect.matchEffect({
         onFailure: () => Effect.succeed({ ok: false, reason: "操作の形が正しくありません" } as const),
         onSuccess: (command) =>
           service.command(command).pipe(
             // 済ませた・やらなくなった Action Item の作業をやめ、番が来た Action Item をやり遂げていた作業で果たす
-            Effect.tap((reply) => (reply.ok && "id" in command ? settleAgents(agents, service, command.id) : Effect.void)),
+            Effect.tap((reply) => (reply.ok && "id" in command ? settleAgents(agents, service, writes, command.id) : Effect.void)),
           ),
       }),
     );
   });
 
-const settleAgents = (agents: AgentService["Service"], tasks: TaskService["Service"], taskId: string) =>
+const settleAgents = (agents: AgentService["Service"], tasks: TaskService["Service"], writes: WriteService["Service"], taskId: string) =>
   Effect.gen(function* () {
     yield* agents.settleFinished(taskId);
+    yield* writes.withdrawSkipped(taskId);
     yield* agents.autoStart();
     yield* agents.pump();
     yield* tasks.notify(taskId);
@@ -81,17 +83,21 @@ export const syncOnce = Effect.gen(function* () {
   const runner = yield* SyncRunner;
   const tasks = yield* TaskService;
   const writes = yield* WriteService;
+  // 今回取り込む分より先にやり直す（今回 AI に届かなかったものを、同じ回でもう一度呼ばないように）
+  const retried = yield* runner.retryPending();
   const outcomes = yield* runner.runOnce();
   // 待つ条件が成り立った Action Item を済ませる（済んで番が来た書き込み・Claude Code も、続けて動かす）
-  const watched = yield* (yield* WatchService).runOnce();
+  const watched = yield* (yield* WatchService).runOnce().pipe(Effect.orElseSucceed(() => []));
   // 取り込みで番が来た「自動でやる」書き込みを、範囲に入るものだけ書き込む
   const written = yield* writes.autoRun().pipe(Effect.orElseSucceed(() => []));
   const agents = yield* AgentService;
   // 追う PR が片付いた作業を、取り消す・やめるか続けるか聞く（Claude Code に聞くと時間がかかるので、取り込みの回を待たせない）
   yield* Effect.forkDetach(agents.checkSubjects().pipe(Effect.ignore));
+  // 見張り・書き込み・取り込みで計画が進んだ Task は、番が来た Action Item を、やり遂げていた Claude Code の作業で果たす
+  for (const id of new Set([...retried, ...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written])) yield* agents.settleFinished(id).pipe(Effect.ignore);
   const asked = yield* agents.autoStart().pipe(Effect.orElseSucceed(() => []));
   yield* agents.pump().pipe(Effect.ignore);
-  for (const id of new Set([...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written, ...asked])) yield* tasks.notify(id);
+  for (const id of new Set([...retried, ...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written, ...asked])) yield* tasks.notify(id);
   return outcomes;
 });
 
@@ -152,7 +158,8 @@ export const handleInbox = (raw: unknown) =>
                                     : { ok: true, value: yield* syncOnce };
       if (!result.ok) return result as Reply<InboxView>;
       const value = result.value as { taskId?: string | null } | null;
-      if (value !== null && typeof value === "object" && "taskId" in value && typeof value.taskId === "string") yield* tasks.notify(value.taskId);
+      // 書き込みが済んだ・完了待ちを進めたなどで計画が進んだら、番が来た Action Item をやり遂げていた作業で果たしてから知らせる
+      if (value !== null && typeof value === "object" && "taskId" in value && typeof value.taskId === "string") yield* settleAgents(agents, tasks, writes, value.taskId);
     }
     return { ok: true, value: yield* inboxView } as Reply<InboxView>;
   }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as Reply<InboxView>)));

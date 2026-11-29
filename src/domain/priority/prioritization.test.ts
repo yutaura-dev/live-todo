@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect } from "effect";
 import * as Spec from "../../../specs/prioritization.spec.ts";
-import { basisChanged, clearByUser, decideByRule, judge, type Prioritization, resume, setByUser, start, stop } from "./prioritization.js";
+import { basisChanged, clearByUser, decideByRule, hurry, judge, type Prioritization, resume, setByUser, start, stop } from "./prioritization.js";
 
 const sync = { kind: "sync" } as const;
 const decisions = { kind: "decisions" } as const;
@@ -30,15 +30,30 @@ describe(specOf(Spec.decideByRule), () => {
       assert.deepStrictEqual({ status: p.status, priority: p.priority }, { status: "アプリが決めた", priority: { level: "3 日以内", reason: "期日まで 3 日" } });
     }));
 
+  it.effect("期日を過ぎた・間に合わないなら、ラベルを決めずに期日の確認待ちにし、今すぐの段の上に出す", () =>
+    Effect.gen(function* () {
+      const overdue = yield* decideByRule(yield* fresh(), sync, "期日を過ぎた（ユーザーに確認）", "期日（11 月 27 日）を過ぎている");
+      assert.deepStrictEqual({ status: overdue.status, priority: overdue.priority }, { status: "期日の確認待ち（過ぎた）", priority: { level: "今すぐ", reason: "期日（11 月 27 日）を過ぎている" } });
+      const atRisk = yield* decideByRule(yield* fresh(), sync, "間に合わない（ユーザーに確認）", "期日まで 1 日で、手間が 2 日");
+      assert.strictEqual(atRisk.status, "期日の確認待ち（過ぎそう）");
+    }));
+
+  it.effect("期日の確認待ちでも、材料が変わって規則が出れば決め直せる", () =>
+    Effect.gen(function* () {
+      const overdue = yield* decideByRule(yield* fresh(), sync, "期日を過ぎた（ユーザーに確認）", "x");
+      const p = yield* decideByRule(yield* basisChanged(overdue, sync, "b2"), sync, "3 日以内", "期日まで 3 日");
+      assert.strictEqual(p.status, "アプリが決めた");
+    }));
+
   it.effect(specOf(Spec.decideByRule, "同期だけ"), () =>
     Effect.gen(function* () {
       assert.strictEqual(yield* reasonOf(decideByRule(yield* fresh(), decisions, "今日中", "x")), "同期だけ");
     }));
 
-  it.effect(specOf(Spec.decideByRule, "未判定・ラベル未定のときだけ"), () =>
+  it.effect(specOf(Spec.decideByRule, "未判定・ラベル未定・期日の確認待ちのときだけ"), () =>
     Effect.gen(function* () {
       const decided = yield* decideByRule(yield* fresh(), sync, "今日中", "x");
-      assert.strictEqual(yield* reasonOf(decideByRule(decided, sync, "今日中", "x")), "未判定・ラベル未定のときだけ");
+      assert.strictEqual(yield* reasonOf(decideByRule(decided, sync, "今日中", "x")), "未判定・ラベル未定・期日の確認待ちのときだけ");
     }));
 
   it.effect(specOf(Spec.decideByRule, "規則でラベルが出たときだけ"), () =>
@@ -74,10 +89,10 @@ describe(specOf(Spec.judge), () => {
       assert.strictEqual(yield* reasonOf(judge(yield* fresh(), sync, "規則では決めない", "今日中", "b1")), "Decisions だけ");
     }));
 
-  it.effect(specOf(Spec.judge, "未判定・ラベル未定のときだけ"), () =>
+  it.effect(specOf(Spec.judge, "未判定・ラベル未定・期日の確認待ちのときだけ"), () =>
     Effect.gen(function* () {
       const decided = yield* judge(yield* fresh(), decisions, "規則では決めない", "今日中", "b1");
-      assert.strictEqual(yield* reasonOf(judge(decided, decisions, "規則では決めない", "今日中", "b1")), "未判定・ラベル未定のときだけ");
+      assert.strictEqual(yield* reasonOf(judge(decided, decisions, "規則では決めない", "今日中", "b1")), "未判定・ラベル未定・期日の確認待ちのときだけ");
     }));
 
   it.effect(specOf(Spec.judge, "規則で決まらなかったときだけ"), () =>
@@ -139,6 +154,12 @@ describe(specOf(Spec.basisChanged), () => {
       assert.deepStrictEqual({ status: p.status, basis: p.basisFingerprint, level: p.priority?.level }, { status: "未判定", basis: "b2", level: "3 日以内" });
     }));
 
+  it.effect("期日の確認待ちは、日が変わっても確認待ちのまま", () =>
+    Effect.gen(function* () {
+      const overdue = yield* decideByRule(yield* fresh(), sync, "期日を過ぎた（ユーザーに確認）", "x");
+      assert.strictEqual((yield* basisChanged(overdue, sync, "b2")).status, "期日の確認待ち（過ぎた）");
+    }));
+
   it.effect("ラベル未定は、決まるまでラベル未定のまま", () =>
     Effect.gen(function* () {
       const undecided = yield* judge(yield* fresh(), decisions, "規則では決めない", "答えが返らない", "b1");
@@ -194,5 +215,27 @@ describe(specOf(Spec.resume), () => {
   it.effect(specOf(Spec.resume, "決めるのをやめたときだけ"), () =>
     Effect.gen(function* () {
       assert.strictEqual(yield* reasonOf(resume(yield* fresh(), sync, "b3")), "決めるのをやめたときだけ");
+    }));
+});
+
+describe(specOf(Spec.hurry), () => {
+  const late = () => Effect.flatMap(fresh(), (p) => decideByRule(p, sync, "期日を過ぎた（ユーザーに確認）", "x"));
+
+  it.effect("期日に間に合わないが、選んだ段（今すぐ・今日中）で急いで着手する", () =>
+    Effect.gen(function* () {
+      const now = yield* hurry(yield* late(), user, "今すぐ");
+      assert.deepStrictEqual({ status: now.status, priority: now.priority }, { status: "ユーザーが決めた", priority: { level: "今すぐ", reason: "期日に間に合わないが、今すぐ着手する" } });
+      const today = yield* hurry(yield* late(), user, "今日中");
+      assert.deepStrictEqual(today.priority, { level: "今日中", reason: "期日に間に合わないが、今日中に着手する" });
+    }));
+
+  it.effect(specOf(Spec.hurry, "ユーザーだけ"), () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* reasonOf(hurry(yield* late(), sync, "今すぐ")), "ユーザーだけ");
+    }));
+
+  it.effect(specOf(Spec.hurry, "期日の確認待ちのときだけ"), () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* reasonOf(hurry(yield* fresh(), user, "今すぐ")), "期日の確認待ちのときだけ");
     }));
 });

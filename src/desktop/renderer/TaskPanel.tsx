@@ -37,6 +37,10 @@ const CLOSURE_LABELS = { done: "やり終えた", dismissed: "やらないこと
 
 const timeOf = (iso: string) => new Intl.DateTimeFormat("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
 
+/** まとめ先の履歴の「〇〇をまとめた」は、まとめた Task の ID を target に持つ */
+const mergedTaskOf = (change: { readonly field: string; readonly after: string | null; readonly target: string | null }) =>
+  change.field === "計画" && change.target !== null && change.after?.endsWith("をまとめた") === true ? change.target : null;
+
 /** Task の詳細。手で足した Task は計画を持たないので、完了条件と操作・履歴だけを見せる */
 export function TaskPanel(props: {
   task: TaskView;
@@ -52,6 +56,8 @@ export function TaskPanel(props: {
   onClose: () => void;
   /** まとめ先に選べる、ほかのやることの Task */
   others?: ReadonlyArray<BoardCard>;
+  /** 履歴から別の Task（まとめた Task）を開く */
+  onOpenTask?: (id: string) => void;
 }) {
   const { task } = props;
   const open = task.status === "やること";
@@ -155,6 +161,7 @@ export function TaskPanel(props: {
 
       {open && (
         <SplitMergeSection
+          key={task.id}
           plan={task.plan}
           others={props.others ?? []}
           onSplit={(itemIds, title) => props.onCommand({ _tag: "SplitOut", itemIds, title })}
@@ -215,6 +222,11 @@ export function TaskPanel(props: {
               {activity.kind === "できた"
                 ? `Task ができた（${activity.cause ?? ""}）`
                 : activity.changes.map((change) => `${change.field}: ${change.before ?? "なし"} → ${change.after ?? "なし"}`).join("、")}
+              {activity.changes.flatMap((change) => (mergedTaskOf(change) === null ? [] : [mergedTaskOf(change)!])).map((id) => (
+                <Button key={id} size="sm" tone="quiet" onClick={() => props.onOpenTask?.(id)}>
+                  まとめた Task を開く
+                </Button>
+              ))}
               <span className="ui-sub ui-num"> {timeOf(activity.occurredAt)}</span>
             </li>
           ))}

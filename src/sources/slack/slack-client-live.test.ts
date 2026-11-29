@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer, Option, Redacted } from "effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { SlackClient } from "./slack-client.js";
 import { SlackClientLive } from "./slack-client-live.js";
 
@@ -224,5 +224,30 @@ describe("SlackClientLive", () => {
       const { layer } = fakeSlack(() => ({ body: { ok: true, user_id: "U1", user: "me", team: "Acme", url: "https://acme.slack.com/" } }));
 
       assert.deepStrictEqual(yield* withClient(layer, (client) => client.authTest), { userId: "U1", user: "me", team: "Acme" });
+    }));
+});
+
+describe("SlackClientLive の失敗の種類（取り込みの失敗を見分けられるように）", () => {
+  it.effect("Slack に接続できなければ、接続の失敗にする（トークンも Cookie も文に入れない）", () =>
+    Effect.gen(function* () {
+      const http = HttpClient.make((request) => Effect.fail(new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request }) })));
+      const layer = SlackClientLive({ workspace: "acme.slack.com", token: Redacted.make(TOKEN), cookie: Redacted.make(COOKIE), userAgent: USER_AGENT, minIntervalMs: 0 }).pipe(
+        Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+      );
+
+      const error = yield* withClient(layer, (client) => client.savedList({})).pipe(Effect.flip);
+
+      assert.deepStrictEqual([error._tag, error._tag === "SlackRequestError" ? error.kind : null], ["SlackRequestError", "接続"]);
+      assert.notInclude(error.message, TOKEN);
+      assert.notInclude(error.message, COOKIE);
+    }));
+
+  it.effect("応答の形が想定と違えば、応答の形の失敗にする", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(() => ({ body: { ok: true } }));
+
+      const error = yield* withClient(layer, (client) => client.savedList({})).pipe(Effect.flip);
+
+      assert.deepStrictEqual([error._tag, error._tag === "SlackRequestError" ? error.kind : null], ["SlackRequestError", "応答の形"]);
     }));
 });

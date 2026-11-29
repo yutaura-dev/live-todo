@@ -15,7 +15,8 @@ import {
   reopenItem,
   skipItem,
 } from "../../../domain/plan/plan.js";
-import { complete, noteProgress, receive, revisePlan, type Task } from "../../../domain/task/task.js";
+import { complete, noteProgress, receive, revisePlan, type Task, TaskDenied } from "../../../domain/task/task.js";
+import type { Denied } from "../../../domain/denied.js";
 import type { Decisions } from "../../../llm/decision/decisions.js";
 import {
   interpretEffort,
@@ -28,6 +29,7 @@ import {
 } from "../../../llm/decision/questions/index.js";
 import type { Generation } from "../../../llm/generation/generation.js";
 import { checkPointDetails, type HowDraft, type ItemDraft, type PlanDraft, planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
+import type { Answer } from "../../../llm/shared/answer.js";
 import type { AiUnreachableError } from "../../../llm/shared/errors.js";
 import type { TaskMaterial } from "../../../llm/shared/materials.js";
 import { ASPECTS, type Effort } from "../../../llm/shared/vocabulary.js";
@@ -52,9 +54,16 @@ const agent = { kind: "agent" } as const;
 const user = { kind: "user" } as const;
 const app = { kind: "app" } as const;
 const FAILED = "計画を立てられませんでした。もう一度試すか、確かめてください";
+const LATER_FAILED = "先の計画を立てられませんでした。もう一度選ぶか、ほかの選択肢を選んでください";
+const UNREACHABLE = "AI に届きませんでした。少し待ってから、もう一度試してください";
+const PLAN_FAILED_NOTE = "計画を立てられなかった。確かめる";
+
+/** 今の状況に「確かめる」を足す（AI や人が書いた今の状況を、固定の文言で消さない） */
+const briefWithFailure = (brief: string | null) =>
+  brief === null || brief.trim() === "" ? PLAN_FAILED_NOTE : brief.endsWith(PLAN_FAILED_NOTE) ? brief : `${brief}\n${PLAN_FAILED_NOTE}`;
 
 /** 下書きの how を、計画の how にする（場所・待つ見込みは、それぞれの縦の一本で足す） */
-const howOf = (how: HowDraft, effortOf: (title: string) => Effort): How => {
+const howOf = (how: HowDraft, effortOf: (item: ItemDraft) => Effort): How => {
   switch (how.type) {
     case "human":
       return { type: "human" };
@@ -81,13 +90,13 @@ const howOf = (how: HowDraft, effortOf: (title: string) => Effort): How => {
 const isItem = (entry: PlanDraft["items"][number]): entry is ItemDraft => entry.type === "item";
 const isGroup = (entry: PlanDraft["items"][number]): entry is PlanDraft => entry.type === "serial" || entry.type === "parallel";
 
-function treeOf(draft: PlanDraft, effortOf: (title: string) => Effort): DraftTree {
+function treeOf(draft: PlanDraft, effortOf: (item: ItemDraft) => Effort): DraftTree {
   return {
     type: draft.type,
     items: draft.items.flatMap((entry): DraftTree["items"][number][] => {
       if (isGroup(entry)) return [treeOf(entry, effortOf)];
       if (!isItem(entry)) return [{ kind: "completionEffect", title: entry.title, subjectUri: entry.subjectUri, operation: entry.operation, paramsJson: entry.paramsJson }];
-      return [{ title: entry.title, effort: effortOf(entry.title), due: entry.due, completes: entry.completes, how: howOf(entry.how, effortOf) }];
+      return [{ title: entry.title, effort: effortOf(entry), due: entry.due, completes: entry.completes, how: howOf(entry.how, effortOf) }];
     }),
   };
 }
@@ -140,6 +149,10 @@ const compareDecision = (definition: Definition, ai: Ai): Effect.Effect<Definiti
   Effect.gen(function* () {
     const how = definition.how;
     if (how.type !== "decision") return definition;
+    // おすすめと選んだ枝は選択肢を名前で指すので、名前が重なる分かれ道は、どれを指したか分からなくなる
+    if (how.options.length < 2 || new Set(how.options.map((option) => option.label)).size !== how.options.length) return null;
+    // 確かめ方のない確かめる分かれ道は、何を見れば答えが決まるかが分からないので出さない（選ぶ分かれ道に倒すと、AI が分かれ道の種類を決め直すことになる）
+    if (how.kind === "確かめる" && (how.howToCheck === null || how.howToCheck.trim() === "")) return null;
     const options: Array<(typeof how.options)[number]> = [];
     for (const option of how.options) {
       if (option.then.type !== "planned") {
@@ -155,7 +168,8 @@ const compareDecision = (definition: Definition, ai: Ai): Effect.Effect<Definiti
     }
     const drafts = options.map((option) => ({ label: option.label, then: thenOf(option) }));
     const asked = yield* ai.decisions.ask(optionAspectsQuestion, { task: ai.task, question: how.question, options: drafts, aspects: ASPECTS });
-    const aspects = interpretOptionAspects({ options: drafts, aspects: ASPECTS }, optionAspectAnswer(asked.answers));
+    // 観点の問いは選択肢と観点の数だけ作るので、答えの型はキーを持たない。どれも確率の問いなので、確率の答えとして読む
+    const aspects = interpretOptionAspects({ options: drafts, aspects: ASPECTS }, optionAspectAnswer(asked.answers as Readonly<Record<string, Answer<{ readonly probability: number }>>>));
     if (aspects.every((a) => a.gains.length + a.costs.length === 0)) return null;
     const withAspects = drafts.map((draft, i) => ({ ...draft, gains: aspects[i]!.gains.map((p) => p.aspect), costs: aspects[i]!.costs.map((p) => p.aspect) }));
     const written = yield* ai.generation.write(pointDetailsWriting, { task: ai.task, question: how.question, options: withAspects });
@@ -171,7 +185,7 @@ const compareDecision = (definition: Definition, ai: Ai): Effect.Effect<Definiti
       unclear: aspects[i]!.unclear,
     }));
     const recommendation = yield* recommend(how.question, compared, withAspects, ai);
-    return { ...definition, how: { ...how, options: compared, recommendation } };
+    return { ...definition, how: { ...how, howToCheck: null, options: compared, recommendation } };
   });
 
 /** おすすめ。Decisions が閾値以上で選び、Generation が理由を書けたときだけ（迷ったまま・理由のないまま勧めない） */
@@ -257,36 +271,44 @@ export class Planner extends Context.Service<
           });
           if (written.answer._tag === "Unanswered") return null;
           const plan = written.answer.value.plan;
-          const efforts = new Map<string, Effort>();
+          // 題名ではなく下書きの Action Item そのものをキーにする（題名が同じ Action Item に、それぞれの手間を持たせるため）
+          const efforts = new Map<ItemDraft, Effort>();
           for (const item of itemsToRate(plan)) {
             const asked = yield* decisions.value.ask(itemEffortQuestion, { task: taskMaterialOf(task, facts), item: { title: item.title, how: summaryOfHow(item.how) } });
             const effort = interpretEffort(asked.answers.effort);
             // 決まらなければ重いほうに倒す（すぐ済むと扱うと、優先度を低く見積もる）
-            efforts.set(item.title, effort === "判断できなかった" ? "hard" : effort);
+            efforts.set(item, effort === "判断できなかった" ? "hard" : effort);
           }
-          const tree = keepOwnEffects(treeOf(plan, (title) => efforts.get(title) ?? "easy"), new Set(facts.map((fact) => fact.uri)));
+          const tree = keepOwnEffects(treeOf(plan, (item) => efforts.get(item) ?? "easy"), new Set(facts.map((fact) => fact.uri)));
           return yield* compareTree(tree, { decisions: decisions.value, generation: generation.value, task: taskMaterialOf(task, facts) });
         });
 
       const saveAndPrioritize = (task: Task) =>
         Effect.gen(function* () {
           yield* tasks.save(task);
-          yield* tasks.save(yield* prioritizer.refresh(task));
+          yield* tasks.update(task.id, prioritizer.refresh);
         });
+
+      /** AI を待ち終えてから、読み直した Task に change を当てて優先度を決め直す（待つあいだに入った変更を、読んだときの写しで消さないため） */
+      const updateAndPrioritize = (taskId: string, change: (task: Task) => Effect.Effect<Task, Denied | TaskDenied>) =>
+        tasks.update(taskId, (latest) => Effect.flatMap(change(latest), prioritizer.refresh)).pipe(
+          Effect.map((updated) => (Option.isSome(updated) ? ({ ok: true, value: null } as const) : ({ ok: false, reason: "計画が見つかりません" } as const))),
+          Effect.catchTags({ Denied: (denied) => Effect.succeed({ ok: false, reason: denied.reason } as const), TaskDenied: (denied) => Effect.succeed({ ok: false, reason: denied.reason } as const) }),
+        );
 
       const revise = (task: Task) =>
         Effect.gen(function* () {
           const tree = yield* draftPlan(task, null).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(undefined)));
-          if (tree === undefined) return { ok: false, reason: "AI に届きませんでした。少し待ってから、もう一度試してください" } as const;
+          if (tree === undefined) return { ok: false, reason: UNREACHABLE } as const;
           if (tree === null) {
-            yield* saveAndPrioritize(yield* Effect.orDie(receive(task, agent, "事実", { brief: "計画を立てられなかった。確かめる" }, `plan:${task.id}:${task.history.length}`)));
+            yield* updateAndPrioritize(task.id, (latest) => {
+              const brief = briefWithFailure(latest.brief);
+              return brief === latest.brief ? Effect.succeed(latest) : Effect.orDie(receive(latest, agent, "事実", { brief }, `plan:${task.id}:${task.history.length}`));
+            });
             return { ok: false, reason: FAILED } as const;
           }
           const { plan } = fromDrafts(tree, () => Effect.runSync(ids.next));
-          const revised = yield* revisePlan(task, agent, plan).pipe(Effect.option);
-          if (Option.isNone(revised)) return { ok: false, reason: "やること のときだけ" } as const;
-          yield* saveAndPrioritize(revised.value);
-          return { ok: true, value: null } as const;
+          return yield* updateAndPrioritize(task.id, (latest) => revisePlan(latest, agent, plan));
         });
 
       /** 完了条件をすべて満たしたら終える。事実から足した項目がまだ残っていれば、自動では閉じない（task.spec の complete） */
@@ -303,9 +325,8 @@ export class Planner extends Context.Service<
           const found = yield* tasks.find(taskId);
           if (Option.isNone(found) || found.value.plan === null) return { ok: false, reason: "計画が見つかりません" } as const;
           const task = found.value;
-          const plan = task.plan!;
           const nextId = () => Effect.runSync(ids.next);
-          const changed = yield* (
+          const applyAction = (plan: PlanGroup) =>
             action._tag === "CompleteItem"
               ? completeItem(plan, action.itemId, user)
               : action._tag === "ReopenItem"
@@ -314,23 +335,30 @@ export class Planner extends Context.Service<
                   ? skipItem(plan, action.itemId, user)
                   : action._tag === "ChooseOption"
                     ? chooseOption(plan, action.itemId, action.option, user, nextId)
-                    : rechooseOption(plan, action.itemId, action.option, user, nextId)
-          ).pipe(Effect.result);
-          if (changed._tag === "Failure") return { ok: false, reason: changed.failure.reason } as const;
-          let next = changed.success;
-          // 選んでから考える選択肢なら、その方針で先の計画を書いて枝に入れる（書けなければ、枝は空のまま完了条件は未定）
-          if (action._tag === "ChooseOption" || action._tag === "RechooseOption") {
-            const how = itemsOf(plan).find((item) => item.id === action.itemId)?.definition.how;
-            const option = how?.type === "decision" ? how.options[action.option] : undefined;
-            if (option?.then.type === "planLater") {
-              const tree = yield* draftPlan(task, option.then.direction).pipe(Effect.orElseSucceed(() => null));
-              if (tree !== null) next = fillBranch(next, action.itemId, fromDrafts(tree, nextId).plan);
-            }
+                    : rechooseOption(plan, action.itemId, action.option, user, nextId);
+          // 選んでから考える選択肢なら、その方針で先の計画を書いて枝に入れる。書けなければ選んだことも保存しない（空の枝は「考えています」と出したまま進まず、選び直しもできないため）
+          const choosing = action._tag === "ChooseOption" || action._tag === "RechooseOption";
+          const how = choosing ? itemsOf(task.plan!).find((item) => item.id === action.itemId)?.definition.how : undefined;
+          const option = choosing && how?.type === "decision" ? how.options[action.option] : undefined;
+          let tree: DraftTree | null = null;
+          if (option?.then.type === "planLater") {
+            // 断られる操作のために AI を呼ばないよう、先に今の計画で当ててみる（先の計画のない枝を作るだけなので、ID は振らない）
+            const tried = yield* applyAction(task.plan!).pipe(Effect.result);
+            if (tried._tag === "Failure") return { ok: false, reason: tried.failure.reason } as const;
+            const later = yield* draftPlan(task, option.then.direction).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(undefined)));
+            if (later === undefined) return { ok: false, reason: UNREACHABLE } as const;
+            if (later === null) return { ok: false, reason: LATER_FAILED } as const;
+            tree = later;
           }
-          const progressed = yield* noteProgress(task, user, next, action.itemId).pipe(Effect.option);
-          if (Option.isNone(progressed)) return { ok: false, reason: "やること のときだけ" } as const;
-          yield* saveAndPrioritize(yield* finishIfSatisfied(progressed.value));
-          return { ok: true, value: null } as const;
+          const filled = tree;
+          return yield* updateAndPrioritize(taskId, (latest) =>
+            Effect.gen(function* () {
+              if (latest.plan === null) return yield* new TaskDenied({ operation: "act", reason: "計画が見つかりません" });
+              const changed = yield* applyAction(latest.plan);
+              const next = filled === null ? changed : fillBranch(changed, action.itemId, fromDrafts(filled, nextId).plan);
+              return yield* finishIfSatisfied(yield* noteProgress(latest, user, next, action.itemId));
+            }),
+          );
         });
 
       const progressed = (task: Task, plan: PlanGroup, actor: { readonly kind: "user" } | { readonly kind: "app" } | { readonly kind: "agent" } | { readonly kind: "sync" }, target: string) =>

@@ -12,13 +12,13 @@ const TRUST = "入力のうち appLines は live-todo が書いた信頼でき�
 /** 判定 1 の手前: この事実は、自分に何か作業を求めているか。低ければ、事実として持つだけにして Generation（作業の切り出し）を呼ばない */
 export const factRequestsWorkQuestion = defineQuestion({
   purpose: "routing.fact-requests-work",
-  version: 1,
+  version: 2,
   input: Schema.Struct({ fact: FactContent }),
   decisions: () => ({
     requestsWork: Decision.probability({
       instructions: `この事実（Source Item）は、ユーザー本人に何かの作業（返信・レビュー・作業・判断・手続き）を求めているか。${TRUST}`,
       criteria: {
-        true: "ユーザー本人が何かをする必要がある",
+        true: "ユーザー本人が何かをする必要がある（明示の依頼文がなくても、招待への返事・PR の取り込み・申請の承認のように、本人の対応を待っているものを含む）",
         false: "知らせ・共有だけ、ほかの人への依頼、すでに済んでいる",
       },
     }),
@@ -28,12 +28,15 @@ export const factRequestsWorkQuestion = defineQuestion({
 /** 判定 1: この事実は、候補の Task の事実か（候補ごと。緩めに紐づける） */
 export const factBelongsToTaskQuestion = defineQuestion({
   purpose: "routing.fact-belongs-to-task",
-  version: 1,
+  version: 2,
   input: Schema.Struct({ fact: FactMaterial, task: TaskMaterial }),
   decisions: () => ({
     belongs: Decision.probability({
       instructions: `この事実（fact）は、この Task（task）を進める・終えるための事実か。同じ件の続き・同じ相手との同じ用件・Task の計画に関わる知らせなら当てはまる。${TRUST}`,
-      criteria: { true: "この Task の事実である", false: "この Task とは別の用件" },
+      criteria: {
+        true: "この Task の事実である（ユーザー本人の作業が要るかは問わない。その件が済んだ・不要になった・取りやめになったという知らせも含む）",
+        false: "この Task とは別の用件",
+      },
     }),
   }),
 });
@@ -42,14 +45,27 @@ export const factBelongsToTaskQuestion = defineQuestion({
  * 判定 2: 紐づけた Task ごとに、事実が求める作業が、Task の完了条件をすべて満たしたあとも意味を持つか。
  * 「一緒に終わるか」と未来を推測させず、手元の完了条件（plan の completes）と比べさせる（routing.spec）。
  */
+// 完了条件がもう満たされていることを、アプリが持つ状態から問いに書き添える。文面の言い換えで直らなかったため（src/bench/README.md の記録）。
+// 書き添えるのは列挙値から作った文だけで、外の人の文は入れない
+const COMPLETION_MET = "この Task の完了条件は、すでにすべて満たされている。";
+const completionMet = (task: TaskMaterial) => {
+  const conditions = task.plan.filter((line) => line.completes);
+  return task.completion === "満たした" || (conditions.length > 0 && conditions.every((line) => line.status !== "まだ"));
+};
+
 export const workOutlivesTaskQuestion = defineQuestion({
   purpose: "routing.work-outlives-task",
-  version: 1,
+  version: 3,
   input: Schema.Struct({ work: Work, task: TaskMaterial }),
-  decisions: () => ({
+  decisions: (input) => ({
     outlives: Decision.probability({
-      instructions: "この作業（work）は、この Task（task）の完了条件（plan のうち completes が true のもの）をすべて満たしたあとも、やる意味が残るか。",
-      criteria: { true: "完了条件を満たしても、この作業はまだ要る（別の Task にする）", false: "完了条件を満たせば、この作業も要らなくなる（この Task の計画に足す）" },
+      instructions:
+        "この作業（work）は、この Task（task）の完了条件（plan のうち completes が true のもの）をすべて満たしたあとも、まだやる必要が残っている作業か。完了条件を満たすために先に済ませる作業（前提・途中の手順）は残らない。完了条件と関係のない別の用件の作業は、完了条件を満たしても残る。作業の成果があとまで役に立つかではなく、完了条件を満たしたあとにやる必要が残るかで決める。" +
+        (completionMet(input.task) ? COMPLETION_MET : ""),
+      criteria: {
+        true: "完了条件を満たしても、この作業はまだやる必要が残る（別の Task にする）",
+        false: "完了条件を満たすまでに済ませるか、満たせば要らなくなる（この Task の計画に足す）",
+      },
     }),
   }),
 });
@@ -57,11 +73,11 @@ export const workOutlivesTaskQuestion = defineQuestion({
 /** 判定 3: どの Task の計画にも入らない作業ごとに、自分が新しく行動する必要があるか。識別子（URL・スレッド）は渡さない */
 export const workNeedsNewActionQuestion = defineQuestion({
   purpose: "routing.work-needs-new-action",
-  version: 1,
+  version: 2,
   input: Schema.Struct({ work: Work, fact: FactContent }),
   decisions: () => ({
     needsAction: Decision.probability({
-      instructions: `この作業（work）のために、ユーザー本人が新しく行動する必要があるか（fact はその作業が出てきた事実）。${TRUST}`,
+      instructions: `この作業（work）のために、ユーザー本人が新しく行動する必要があるか（fact はその作業が出てきた事実）。作業の書き方ではなく、事実から、その作業が本人に向けられているか（全員あての依頼でも、本人が条件に当てはまるなら向けられている）・本人がしないと進まないかで決める。${TRUST}`,
       criteria: { true: "本人が行動しないと進まない", false: "本人の行動は要らない（知らせだけ・ほかの人の作業・もう済んだ）" },
     }),
   }),

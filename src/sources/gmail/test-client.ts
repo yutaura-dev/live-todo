@@ -17,6 +17,7 @@ export function makeTestGmail(initial: ReadonlyArray<GmailMessage> = []) {
     modified: [] as Array<{ id: string; add: ReadonlyArray<string>; remove: ReadonlyArray<string> }>,
   };
   const client = GmailClient.of({
+    emailAddress: Effect.succeed("me@example.com"),
     historyId: Effect.sync(() => state.historyId),
     listMessages: (query) =>
       Effect.sync(() => {

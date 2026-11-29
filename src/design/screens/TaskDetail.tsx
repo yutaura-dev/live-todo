@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { EffectView, TaskDetailData } from "../../wireframes/detail-fixtures.js";
-import { attentionOf } from "../../wireframes/horizon.js";
+import { attentionOf, lateHeadingOf } from "../../wireframes/horizon.js";
 import type { Level } from "../../wireframes/model.js";
 import { AiText, AttentionPill, Button, Icon, Menu, Pill, SourceMarks, StopWorkButton, WorkingPill } from "../components.js";
 import { Plan } from "./Plan.js";
@@ -155,7 +155,7 @@ function TaskActions({ data }: { data: TaskDetailData }) {
   );
 }
 
-/** 優先度と期日。ふだんは 1 行だけを出し、変えるときだけ広げる。ラベル未定のときだけは選択肢を最初から出す */
+/** 優先度と期日。ふだんは 1 行だけを出し、変えるときだけ広げる。ラベル未定・期日に間に合わないときは、選択肢を最初から出す */
 function PriorityAndDue({ data }: { data: TaskDetailData }) {
   const [priority, setPriority] = useState(data.task.priority);
   const [editing, setEditing] = useState(false);
@@ -163,6 +163,36 @@ function PriorityAndDue({ data }: { data: TaskDetailData }) {
     setPriority({ status: "ユーザーが決めた", level, reason: "あなたが決めた" });
     setEditing(false);
   };
+  const [fixingDue, setFixingDue] = useState(false);
+  if (priority?.status === "期日の確認待ち（過ぎた）" || priority?.status === "期日の確認待ち（過ぎそう）") {
+    return (
+      <div className="ui-decide-box ui-decide-box--late">
+        <p className="ui-decide-title">{lateHeadingOf(priority.status)}</p>
+        <p className="ui-sub">
+          {priority.reason}。急いで着手するか、期日を直すかを決めてください
+        </p>
+        <div className="ui-decide-actions">
+          <Button onClick={() => setPriority({ status: "ユーザーが決めた", level: "今すぐ", reason: "期日に間に合わないが、今すぐ着手する" })}>今すぐ着手</Button>
+          <Button onClick={() => setPriority({ status: "ユーザーが決めた", level: "今日中", reason: "期日に間に合わないが、今日中に着手する" })}>今日中に着手</Button>
+          <Button aria-expanded={fixingDue} onClick={() => setFixingDue(true)}>
+            期日を直す
+          </Button>
+        </div>
+        {fixingDue && (
+          <div className="ui-field">
+            <label htmlFor="ui-due-fix">新しい期日</label>
+            <div className="ui-row">
+              <input id="ui-due-fix" className="ui-input" defaultValue={data.due ?? ""} placeholder="例: 12 月 4 日まで、来週中" />
+              {/* 期日を直すと材料が変わるので、アプリが優先度を決め直す（specs/prioritization.spec.ts の basisChanged） */}
+              <Button tone="primary" onClick={() => setPriority({ status: "未判定" })}>
+                直す
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
   if (priority?.status === "ラベル未定") {
     return (
       <div className="ui-decide-box">
@@ -178,7 +208,7 @@ function PriorityAndDue({ data }: { data: TaskDetailData }) {
       </div>
     );
   }
-  const decided = priority && priority.status !== "未判定" ? priority : null;
+  const decided = priority?.status === "アプリが決めた" || priority?.status === "ユーザーが決めた" ? priority : null;
   return (
     <section className="ui-priority" aria-label="優先度と期日">
       <div className="ui-priority-line">
