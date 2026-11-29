@@ -74,8 +74,10 @@ export class Receiver extends Context.Service<
         Effect.gen(function* () {
           const routing = yield* routings.find(item.id);
           if (Option.isNone(routing)) return { changedTaskIds: [], reroute: false, missed: false };
-          const owners = (yield* tasks.listForBoard()).filter((task) => task.sourceItemIds.includes(item.id));
-          const open = owners.filter((task) => task.status === "やること");
+          // ボードに出ない Task も数える。やらないことにした Task だけが持つ事実を、提案だけが持つ事実と取り違えて捨てないため
+          const owners = yield* tasks.listHolding(item.id);
+          // 完了待ちは終わっていない（routing.spec の「すべて終わった」に入れると、振り分け直して同じ件の Task をもう 1 つ作る）
+          const open = owners.filter((task) => task.status !== "終わった");
           // 持ち主の Task がない「振り分けた」事実は、提案だけが持っている。すべて終わったとして振り分け直すと、変わるたびに同じ事実から提案を重ねて作る
           if (owners.length === 0 && routing.value.status === "振り分けた") return { changedTaskIds: [], reroute: false, missed: false };
           const next = yield* Effect.orDie(factChanged(routing.value, sync, open.length > 0 ? "開いている Task がある" : "持ち主の Task がすべて終わった"));

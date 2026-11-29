@@ -12,7 +12,7 @@ import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { capture, remove, restore, update } from "../../../domain/source-item/source-item.js";
 import { route, startRouting } from "../../../domain/routing/routing.js";
-import { complete, create } from "../../../domain/task/task.js";
+import { complete, create, dismiss, type Task } from "../../../domain/task/task.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -216,3 +216,37 @@ describe(specOf(TaskSpec.receive) + "（受け取れなかった変化・また�
     ));
 });
 let seen: unknown;
+
+describe(specOf(RoutingSpec.factChanged) + "（持ち主の Task は、ボードに出ないものも含めて数える）", () => {
+  const seedWith = (close: (t: Task) => Effect.Effect<Task, unknown>) =>
+    Effect.gen(function* () {
+      const item = yield* seed();
+      const store = yield* TaskStore;
+      yield* store.save(yield* Effect.orDie(close(Option.getOrThrow(yield* store.find("t1")))));
+      return item;
+    });
+
+  it.effect("持ち主が完了待ちの Task だけなら、すべて終わったとはみなさず、振り分け直さずに受け取る", () =>
+    Effect.gen(function* () {
+      const item = yield* seedWith((t) => complete(t, { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがある", added: "足した項目はすべて済んだ" }));
+      const result = yield* (yield* Receiver).receive(item);
+      assert.isFalse(result.reroute);
+      assert.deepStrictEqual(Option.map(yield* routings.find("s1"), (r) => r.status), Option.some("振り分けた"));
+      assert.strictEqual((yield* task).brief, "PR が merge された。確かめて閉じる");
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
+          rewrite: () => answered({ title: null, brief: "PR が merge された。確かめて閉じる", plan: null }),
+        }),
+      ),
+    ));
+
+  it.effect("持ち主がやらないことにした Task だけなら、変化を黙って捨てず、振り分けをやり直す", () =>
+    Effect.gen(function* () {
+      const item = yield* seedWith((t) => dismiss(t, { kind: "user" }, "自分で片付けた", "頼んだものはない"));
+      const result = yield* (yield* Receiver).receive(item);
+      assert.isTrue(result.reroute);
+      assert.deepStrictEqual(Option.map(yield* routings.find("s1"), (r) => r.status), Option.some("未振り分け"));
+    }).pipe(Effect.provide(layerWith({}))));
+});
