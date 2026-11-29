@@ -4,7 +4,7 @@ import { DateTime, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as TaskSpec from "../../../../specs/task.spec.ts";
 import { arrivalImpactQuestion, priorityLevelQuestion } from "../../../llm/decision/questions/index.js";
-import { classified, decisionsTest } from "../../../llm/decision/test-double.js";
+import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
@@ -23,12 +23,13 @@ import { sequentialIds } from "../task-service.js";
 import { Receiver } from "./receiver.js";
 import { routings } from "./router.js";
 
-type Scripts = { impact?: () => ReturnType<typeof classified> | ReturnType<typeof unanswered>; rewrite?: () => ReturnType<typeof answered> | ReturnType<typeof unanswered> };
+type Impact = { stateChanges: ReturnType<typeof probability> | ReturnType<typeof unanswered>; needsRewrite: ReturnType<typeof probability> | ReturnType<typeof unanswered> };
+type Scripts = { impact?: () => Impact; rewrite?: () => ReturnType<typeof answered> | ReturnType<typeof unanswered> };
 const layerWith = (scripts: Scripts) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const d = decisionsTest({
-    ...(scripts.impact ? { [arrivalImpactQuestion.purpose]: () => ({ impact: scripts.impact!() }) } : {}),
-    [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }),
+    ...(scripts.impact ? { [arrivalImpactQuestion.purpose]: () => scripts.impact!() } : {}),
+    [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
   });
   const g = generationTest(scripts.rewrite ? { [rewriteTaskWriting.purpose]: () => scripts.rewrite!() } : {});
   const ai = AiServices.fromContext.pipe(Layer.provide(Layer.merge(d.layer, g.layer)));
@@ -60,7 +61,7 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
       const before = yield* task;
       yield* (yield* Receiver).receive(item);
       assert.strictEqual((yield* task).history.length, before.history.length);
-    }).pipe(Effect.provide(layerWith({ impact: () => classified({ 関係ない: 0.9, "列・終わり方が変わる": 0.05, "文章・計画が変わる": 0.05 }) }))));
+    }).pipe(Effect.provide(layerWith({ impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.05) }) }))));
 
   it.effect("文章・計画が変わるなら、Generation が今の状況を書き直し、どの出来事から来たかを残す", () =>
     Effect.gen(function* () {
@@ -72,7 +73,7 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
     }).pipe(
       Effect.provide(
         layerWith({
-          impact: () => classified({ 関係ない: 0.05, "列・終わり方が変わる": 0.05, "文章・計画が変わる": 0.9 }),
+          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
           rewrite: () => answered({ title: null, brief: "PR が merge された。確かめて閉じる", plan: null }),
         }),
       ),
@@ -82,13 +83,13 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
     Effect.gen(function* () {
       yield* (yield* Receiver).receive(yield* seed());
       assert.strictEqual((yield* task).brief, "判定できなかった事実の変化がある。確かめる");
-    }).pipe(Effect.provide(layerWith({ impact: () => classified({ 関係ない: 0.4, "列・終わり方が変わる": 0.2, "文章・計画が変わる": 0.4 }) }))));
+    }).pipe(Effect.provide(layerWith({ impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.5) }) }))));
 
   it.effect("Generation が書けなかったら、今の状況に「確かめる」を書く", () =>
     Effect.gen(function* () {
       yield* (yield* Receiver).receive(yield* seed());
       assert.strictEqual((yield* task).brief, "判定できなかった事実の変化がある。確かめる");
-    }).pipe(Effect.provide(layerWith({ impact: () => classified({ 関係ない: 0.05, "列・終わり方が変わる": 0.05, "文章・計画が変わる": 0.9 }), rewrite: () => unanswered("Invalid") }))));
+    }).pipe(Effect.provide(layerWith({ impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }), rewrite: () => unanswered("Invalid") }))));
 
   it.effect("持ち主の Task がすべて終わっていたら、振り分けをやり直す（未振り分けに戻す）", () =>
     Effect.gen(function* () {
@@ -107,7 +108,7 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
     }).pipe(
       Effect.provide(
         layerWith({
-          impact: () => classified({ 関係ない: 0.05, "列・終わり方が変わる": 0.05, "文章・計画が変わる": 0.9 }),
+          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
           rewrite: () => answered({ title: null, brief: "merge された", plan: null }),
         }),
       ),

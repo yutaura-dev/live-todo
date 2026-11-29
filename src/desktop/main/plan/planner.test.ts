@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { itemEffortQuestion, optionAspectsQuestion, priorityLevelQuestion, recommendationQuestion } from "../../../llm/decision/questions/index.js";
-import { classified, decisionsTest } from "../../../llm/decision/test-double.js";
+import { classified, decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
@@ -48,16 +48,12 @@ type DetailsInput = { options: ReadonlyArray<{ label: string; gains: ReadonlyArr
 /** 選択肢 0 は最初の観点が良く 2 つ目が悪い、選択肢 1 はその逆。ほかの観点は差がない */
 const tradeoffs = (input: unknown) => {
   const { options, aspects } = input as AspectsInput;
-  return Object.fromEntries(
-    options.flatMap((_o, o) =>
-      aspects.map((_a, a) => [
-        `option${o}_aspect${a}`,
-        a === 0 ? classified(o === 0 ? { 良い: 0.9, 差がない: 0.05, 悪い: 0.05 } : { 良い: 0.05, 差がない: 0.05, 悪い: 0.9 })
-          : a === 1 ? classified(o === 0 ? { 良い: 0.05, 差がない: 0.05, 悪い: 0.9 } : { 良い: 0.9, 差がない: 0.05, 悪い: 0.05 })
-          : classified({ 良い: 0.05, 差がない: 0.9, 悪い: 0.05 }),
-      ]),
+  return Object.fromEntries([
+    ...aspects.map((_a, a) => [`aspect${a}_differs`, probability(a <= 1 ? 0.95 : 0.05)]),
+    ...options.flatMap((_o, o) =>
+      aspects.map((_a, a) => [`option${o}_aspect${a}_better`, probability(a === 0 ? (o === 0 ? 0.95 : 0.05) : a === 1 ? (o === 0 ? 0.05 : 0.95) : 0.5)]),
     ),
-  );
+  ]);
 };
 const echoDetails = (input: unknown) =>
   answered({
@@ -74,7 +70,7 @@ const layerWith = (plan: () => ReturnType<typeof answered> | ReturnType<typeof u
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const d = decisionsTest({
     [itemEffortQuestion.purpose]: () => ({ effort }),
-    [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }),
+    [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
     [optionAspectsQuestion.purpose]: tradeoffs,
     [recommendationQuestion.purpose]: () => ({ recommendation: classified({ option0: 0.2, option1: 0.8 }) }),
     ...scripts.decisions,
@@ -211,8 +207,9 @@ describe("選ぶ分かれ道の、得るもの・失うものとおすすめ（a
           decisions: {
             [optionAspectsQuestion.purpose]: (input) => ({
               ...tradeoffs(input),
-              option0_aspect2: classified({ 良い: 0.4, 差がない: 0.3, 悪い: 0.3 }),
-              option1_aspect2: unanswered("Refused"),
+              aspect2_differs: probability(0.5),
+              option0_aspect2_better: probability(0.6),
+              option1_aspect2_better: unanswered("Refused"),
             }),
           },
         }),

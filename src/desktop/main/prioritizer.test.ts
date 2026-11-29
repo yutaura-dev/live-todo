@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
-import { classified, decisionsTest, probability } from "../../llm/decision/test-double.js";
+import { decisionsTest, probability } from "../../llm/decision/test-double.js";
 import { unanswered } from "../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../llm/shared/errors.js";
 import { complete, create, setDue, type Task } from "../../domain/task/task.js";
@@ -55,7 +55,7 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
 
   it.effect("期日がなければ、Decisions の答えのラベルにする", () => {
     const { layer } = withAi({
-      [priorityLevelQuestion.purpose]: () => ({ level: classified({ それより先でよい: 0.05, "30 日以内": 0.05, "10 日以内": 0.8, "3 日以内": 0.05, 今日中: 0.05, 今すぐ: 0 }) }),
+      [priorityLevelQuestion.purpose]: () => ({ now: probability(0.05), today: probability(0.05), within3: probability(0.05), within10: probability(0.9), within30: probability(0.95) }),
     });
     return Effect.gen(function* () {
       yield* (yield* Prioritizer).refresh(yield* newTask(null));
@@ -64,7 +64,7 @@ describe("Prioritizer（Task の優先度を、規則か Decisions で決める�
   });
 
   it.effect("Decisions に断られたら、低い優先度ではなくラベル未定にする（fail closed）", () => {
-    const { layer } = withAi({ [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }) });
+    const { layer } = withAi({ [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }) });
     return Effect.gen(function* () {
       const task = yield* (yield* Prioritizer).refresh(yield* newTask(null));
       assert.strictEqual((yield* prioritizationOf).status, "ラベル未定");

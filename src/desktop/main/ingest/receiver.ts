@@ -44,7 +44,7 @@ export class Receiver extends Context.Service<Receiver, { receive(item: SourceIt
           const lines = last?.kind === "removed" ? [...changedLines, { before: "Source に: ある", after: "Source に: 見えなくなった" }] : changedLines;
           const fact = factMaterialOf(item);
           const asked = yield* decisions.value.ask(arrivalImpactQuestion, { task: taskMaterialOf(task), arrival: "事実が変わった", fact, changedLines: lines });
-          const impact = interpretArrivalImpact(asked.answers.impact);
+          const impact = interpretArrivalImpact(asked.answers);
           if (impact === "関係ない") return task;
           if (impact === "迷った") return yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause));
           const written = yield* generation.value.write(rewriteTaskWriting, { task: taskMaterialOf(task), arrival: { kind: "事実が変わった", fact, changedLines: lines, agentOutcome: null } });

@@ -32,7 +32,7 @@ const layerWith = (scripts: Scripts) => {
   const fakeD = decisionsTest(scripts.decisions ?? {});
   const fakeG = generationTest(scripts.generation ?? {});
   const ai = scripts.ai === false ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(fakeD.layer, fakeG.layer)));
-  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
+  const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   return { decisions: fakeD, layer: Router.layer.pipe(Layer.provideMerge(Layer.mergeAll(prioritizer, sequentialIds("x")).pipe(Layer.provideMerge(stores)))) };
 };
 
@@ -88,7 +88,7 @@ describe("Router（届いた事実を振り分ける）", () => {
           decisions: {
             [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
             [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }),
-            [priorityLevelQuestion.purpose]: () => ({ level: unanswered("Refused") }),
+            [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
           },
           generation: {
             [extractWorkWriting.purpose]: () => answered({ works: [work] }),

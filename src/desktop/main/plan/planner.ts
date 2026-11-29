@@ -27,6 +27,7 @@ import {
 } from "../../../llm/decision/questions/index.js";
 import type { Generation } from "../../../llm/generation/generation.js";
 import { checkPointDetails, type HowDraft, type ItemDraft, type PlanDraft, planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
+import type { Answer } from "../../../llm/shared/answer.js";
 import type { AiUnreachableError } from "../../../llm/shared/errors.js";
 import type { TaskMaterial } from "../../../llm/shared/materials.js";
 import { ASPECTS, type Effort } from "../../../llm/shared/vocabulary.js";
@@ -153,7 +154,8 @@ const compareDecision = (definition: Definition, ai: Ai): Effect.Effect<Definiti
     }
     const drafts = options.map((option) => ({ label: option.label, then: thenOf(option) }));
     const asked = yield* ai.decisions.ask(optionAspectsQuestion, { task: ai.task, question: how.question, options: drafts, aspects: ASPECTS });
-    const aspects = interpretOptionAspects({ options: drafts, aspects: ASPECTS }, optionAspectAnswer(asked.answers));
+    // 観点の問いは選択肢と観点の数だけ作るので、答えの型はキーを持たない。どれも確率の問いなので、確率の答えとして読む
+    const aspects = interpretOptionAspects({ options: drafts, aspects: ASPECTS }, optionAspectAnswer(asked.answers as Readonly<Record<string, Answer<{ readonly probability: number }>>>));
     if (aspects.every((a) => a.gains.length + a.costs.length === 0)) return null;
     const withAspects = drafts.map((draft, i) => ({ ...draft, gains: aspects[i]!.gains.map((p) => p.aspect), costs: aspects[i]!.costs.map((p) => p.aspect) }));
     const written = yield* ai.generation.write(pointDetailsWriting, { task: ai.task, question: how.question, options: withAspects });
