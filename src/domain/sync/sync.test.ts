@@ -66,6 +66,12 @@ describe(specOf(Spec.resetCursor), () => {
       const reset = yield* resetCursor({ ...(yield* running()), cursor: { n: 9 } }, source, NOW);
       assert.deepStrictEqual([reset.status, reset.cursor, reset.nextRunAt], ["待っている", null, NOW]);
     }));
+  it.effect("捨てたあとの初めの取り込みで突き合わせることを覚えておき、取り込めたら忘れる", () =>
+    Effect.gen(function* () {
+      const reset = yield* resetCursor(yield* running(), source, NOW);
+      const next = yield* succeed(yield* start(reset, app, NOW), source, "ふつう", { n: 1 }, LATER);
+      assert.deepStrictEqual([reset.reconcile, next.reconcile], [true, false]);
+    }));
   it.effect(specOf(Spec.resetCursor, "Source だけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(resetCursor(yield* running(), app, NOW)), "Source だけ"); }));
   it.effect(specOf(Spec.resetCursor, "取り込んでいるときだけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(resetCursor(yield* waiting(), source, NOW)), "取り込んでいるときだけ"); }));
 });

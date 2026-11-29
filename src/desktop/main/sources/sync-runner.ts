@@ -1,13 +1,28 @@
 import { Context, DateTime, Duration, Effect, Layer, Option, Schema } from "effect";
 import { type Account, reject as rejectAccount } from "../../../domain/account/account.js";
-import { confirmRemoval as confirmSyncRemoval, end, fail, interrupt, massRemoval, reject, rejectRemoval as rejectSyncRemoval, restart, start, startSync, succeed, type Sync, type SyncError } from "../../../domain/sync/sync.js";
+import {
+  confirmRemoval as confirmSyncRemoval,
+  end,
+  fail,
+  interrupt,
+  massRemoval,
+  reject,
+  rejectRemoval as rejectSyncRemoval,
+  resetCursor,
+  restart,
+  start,
+  startSync,
+  succeed,
+  type Sync,
+  type SyncError,
+} from "../../../domain/sync/sync.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { lockSync, syncs } from "./syncs.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { Delivery } from "../ingest/delivery.js";
-import { Ingestor, ObservedChanges } from "../ingest/ingestor.js";
+import { Ingestor, type ObservedChange, ObservedChanges } from "../ingest/ingestor.js";
 import { accounts } from "./account-service.js";
 import { SourceGateway } from "./gateway.js";
 
@@ -93,6 +108,23 @@ export class SyncRunner extends Context.Service<
           if (latest?.status === "つないでいる") yield* accounts.save(yield* Effect.orDie(rejectAccount(latest, sync, rejectedAs(latest))));
         });
 
+      /**
+       * カーソルを捨てたあとの初めの取り込みで、「あり」の事実のうち今回届かなかったものを消えたにする（捨てている間に閉じた・消えたものを取りこぼさないため。sync.spec の succeed）。
+       * ほかの種類（見張りなど）にも見えている事実は、この種類から外すだけにする
+       */
+      const reconcileWith = (accountId: string, stream: string, fetchedChanges: ReadonlyArray<ObservedChange>) =>
+        Effect.gen(function* () {
+          const arrived = new Set(fetchedChanges.flatMap((change) => (change.kind === "upserted" ? [change.item.externalId] : [])));
+          const removals: ObservedChange[] = [];
+          const leaving: string[] = [];
+          for (const { externalId, item } of yield* items.presentOf(accountId)) {
+            if (arrived.has(externalId) || !item.streams.includes(stream)) continue;
+            if (item.streams.every((other) => other === stream)) removals.push({ kind: "removed", externalId });
+            else leaving.push(item.uri);
+          }
+          return { changes: [...fetchedChanges, ...removals], leaving };
+        });
+
       const fetchAndApply = (account: Account, started: Sync) =>
         Effect.gen(function* () {
           const fetched = yield* gateway.fetch(account, started.cursor).pipe(Effect.result);
@@ -101,6 +133,9 @@ export class SyncRunner extends Context.Service<
             if (reason === "トークンが通らない") {
               yield* updateRunning(account.id, (latest) => Effect.orDie(reject(latest, source)));
               yield* rejectStillConnected(account);
+            } else if (reason === "カーソルが使えない") {
+              const now = yield* nowIso;
+              yield* updateRunning(account.id, (latest) => Effect.orDie(resetCursor(latest, source, now)));
             } else {
               // 回数の上限で Source が時刻を言ったなら、それより前に取りに行っても断られるだけなので、その時刻まで待つ（sync.spec の fail）
               const told = reason === "回数の上限" ? fetched.failure.retryAt : undefined;
@@ -109,7 +144,8 @@ export class SyncRunner extends Context.Service<
             }
             return { accountId: account.id, result: "取り込めなかった", changedTaskIds: [] } as SyncOutcome;
           }
-          const changes = fetched.success.changes;
+          const stream = started.stream ?? streamOf(account);
+          const { changes, leaving } = started.reconcile ? yield* reconcileWith(account.id, stream, fetched.success.changes) : { changes: fetched.success.changes, leaving: [] };
           const removed = changes.filter((change) => change.kind === "removed").length;
           const nextRunAt = yield* after(INTERVAL);
           // 権限の範囲が変わって空の一覧が返った などで、まとめて消さないよう、反映もカーソルも止めて確かめる
@@ -118,6 +154,7 @@ export class SyncRunner extends Context.Service<
             return { accountId: account.id, result: "確かめてほしい", changedTaskIds: [] } as SyncOutcome;
           }
           const changed = yield* delivery.deliver(yield* ingestor.ingest(account.id, changes));
+          for (const uri of leaving) yield* ingestor.leave(uri, stream);
           // カーソルは、変化を事実に反映したあとで進める（反映だけが失敗して取りこぼさないように。sync.spec）
           yield* updateRunning(account.id, (latest) => Effect.orDie(succeed(latest, source, "ふつう", fetched.success.nextCursor, nextRunAt)));
           return { accountId: account.id, result: "取り込めた", changedTaskIds: changed } as SyncOutcome;

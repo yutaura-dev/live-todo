@@ -17,6 +17,9 @@ const Cursor = Schema.Struct({ messages: Schema.Record(Schema.String, Schema.Str
 /** gws のログイン先が、アカウントのメールアドレスと違う（別の受信トレイを、このアカウントの事実として取り込まない） */
 export class GmailAccountChangedError extends Schema.TaggedError<GmailAccountChangedError>()("GmailAccountChangedError", {}) {}
 
+/** 保存したカーソルが今の形で読めない。なかったものとして取り直すと、前の回にあったスレッドが外れたことを取りこぼすので、取り込みにカーソルを捨てさせる */
+export class GmailCursorUnreadableError extends Schema.TaggedError<GmailCursorUnreadableError>()("GmailCursorUnreadableError", {}) {}
+
 /** スレッド 1 つを、Source を知らない事実の形にする */
 export function gmailThreadObserved(origin: string, threadId: string, messages: ReadonlyArray<GmailThreadMessage>): Observed {
   const first = messages[0];
@@ -48,11 +51,12 @@ export function gmailThreadObserved(origin: string, threadId: string, messages: 
 }
 
 /** 受信トレイの今の姿を前の回と比べて、届いた・変わった・外れたスレッドを変化にする */
-export const fetchGmail = (origin: string, email: string, cursor: unknown): Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, GmailClientError | GmailAccountChangedError, GmailClient> =>
+export const fetchGmail = (origin: string, email: string, cursor: unknown): Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, GmailClientError | GmailAccountChangedError | GmailCursorUnreadableError, GmailClient> =>
   Effect.gen(function* () {
     const client = yield* GmailClient;
     if ((yield* client.emailAddress).toLowerCase() !== email.toLowerCase()) return yield* new GmailAccountChangedError();
     const decoded = Schema.decodeUnknownOption(Cursor)(cursor);
+    if (cursor !== null && Option.isNone(decoded)) return yield* new GmailCursorUnreadableError();
     const previous: Record<string, string> = Option.match(decoded, { onNone: () => ({}), onSome: (c) => c.messages });
     // 一覧より先に履歴の位置を読む（一覧を取っている間の変化を、次の回に拾うため）
     const historyId = yield* client.historyId;

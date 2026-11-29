@@ -287,12 +287,12 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
   const many = (n: number): ObservedChange[] =>
     Array.from({ length: n }, (_, i) => ({ kind: "upserted", item: { ...pr.item, externalId: `pr${i}`, uri: `github://me@github.com/acme/app/pull/${i}` } }) as ObservedChange);
   const gone = (n: number): ObservedChange[] => Array.from({ length: n }, (_, i) => ({ kind: "removed", externalId: `pr${i}` }));
-  const world = { changes: [] as ObservedChange[], fetched: 0, cursors: [] as unknown[], rejecting: false };
+  const world = { changes: [] as ObservedChange[], fetched: 0, cursors: [] as unknown[], rejecting: false, failWith: null as SourceFetchError | null };
   const scripted = (wrapDelivery?: (real: Delivery["Service"]) => Delivery["Service"]) =>
     layerWith(
       (cursor) =>
-        world.rejecting
-          ? Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))
+        world.rejecting || world.failWith !== null
+          ? Effect.fail(world.failWith ?? new SourceFetchError({ reason: "トークンが通らない" }))
           : Effect.sync(() => {
               world.fetched += 1;
               world.cursors.push(cursor);
@@ -309,6 +309,7 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
     world.fetched = 0;
     world.cursors = [];
     world.rejecting = false;
+    world.failWith = null;
   };
   const presentCount = Effect.gen(function* () {
     const store = yield* SourceItemStore;
@@ -351,6 +352,25 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
       yield* runner.runOnce();
       const record = Option.getOrThrow(yield* syncs.find("github-work"));
       assert.deepStrictEqual([record.status, yield* presentCount, world.fetched - fetchedBefore], ["止めている", 10, 0]);
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.resetCursor) + "：カーソルが使えなければ捨て、捨てたあとの初めの取り込みで届かなかった事実は消えたにする", () =>
+    Effect.gen(function* () {
+      reset(many(3));
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      world.failWith = new SourceFetchError({ reason: "カーソルが使えない" });
+      yield* TestClock.adjust("1 minute");
+      yield* runner.runOnce();
+      const dropped = Option.getOrThrow(yield* syncs.find("github-work"));
+      world.failWith = null;
+      world.changes = many(1);
+      yield* runner.runOnce();
+      const store = yield* SourceItemStore;
+      const presence = [];
+      for (const id of ["pr0", "pr1", "pr2"]) presence.push(Option.getOrUndefined(yield* store.findByExternal("github-work", id))?.presence);
+      assert.deepStrictEqual([dropped.status, dropped.cursor, world.cursors.at(-1), presence], ["待っている", null, null, ["あり", "消えた", "消えた"]]);
     }).pipe(Effect.provide(scripted())));
 
   it.effect(specOf(SyncSpec.interrupt) + "：起動したときに取り込んでいるのまま残っていたら、すぐやり直す", () =>

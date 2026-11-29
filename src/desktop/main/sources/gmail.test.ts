@@ -187,10 +187,11 @@ describe("Gmail の受信トレイを、スレッドごとの事実として取�
 });
 
 describe(specOf(SyncSpec.resetCursor), () => {
-  it.effect("読めないカーソル（古い形など）は、なかったものとして取り直す", () =>
+  it.effect("保存したカーソルが読めない（古い形など）なら、変化を届けずにカーソルが読めないとして返す（取り込みがカーソルを捨て、突き合わせからやり直す）", () =>
     Effect.gen(function* () {
-      const result = yield* run(inbox([mail("m1", "t1", "x")]), { broken: true });
-      assert.strictEqual(result.changes.length, 1);
+      const box = inbox([mail("m1", "t1", "x")]);
+      const error = yield* run(box, { broken: true }).pipe(Effect.flip);
+      assert.deepStrictEqual([error._tag, box.calls.list], ["GmailCursorUnreadableError", 0]);
     }));
 
   it.effect("履歴の起点が古すぎて差分を取れなければ、受信トレイのスレッドをすべて取り直す", () =>

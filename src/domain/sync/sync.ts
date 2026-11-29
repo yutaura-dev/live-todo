@@ -19,6 +19,8 @@ export const Sync = Schema.Struct({
   lastError: Schema.NullOr(Schema.String),
   /** 一度に大量に消えたので、確かめるまで反映を止めている変化と、そのあとのカーソル */
   pending: Schema.optionalKey(Schema.NullOr(Schema.Struct({ cursor: Schema.Unknown, changes: Schema.Unknown }))).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+  /** カーソルを捨てたので、次に取り込めたときに「あり」の事実と突き合わせ、届かなかったものを消えたにする */
+  reconcile: Schema.optionalKey(Schema.Boolean).pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 });
 export type Sync = typeof Sync.Type;
 export type SyncActor = { readonly kind: "app" } | { readonly kind: "source" } | { readonly kind: "user" };
@@ -26,7 +28,7 @@ export type SyncActor = { readonly kind: "app" } | { readonly kind: "source" } |
 /** アカウントをつないだので、取り込みを始める（すぐ初めの取り込みをする） */
 export const startSync = Effect.fn("Sync.initial")(function* (actor: SyncActor, accountId: string, stream: string, now: string) {
   yield* guard("sync", "initial")(actor.kind === "app", "アプリだけ");
-  return { id: accountId, status: "待っている", stream, cursor: null, nextRunAt: now, failures: 0, lastError: null, pending: null } satisfies Sync as Sync;
+  return { id: accountId, status: "待っている", stream, cursor: null, nextRunAt: now, failures: 0, lastError: null, pending: null, reconcile: false } satisfies Sync as Sync;
 });
 
 export const start = Effect.fn("Sync.start")(function* (sync: Sync, actor: SyncActor, now: string) {
@@ -43,7 +45,7 @@ export const succeed = Effect.fn("Sync.succeed")(function* (sync: Sync, actor: S
   yield* ensure(actor.kind === "source", "Source だけ");
   yield* ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
   if (removal === "一度に大量に消えた") return { ...sync, status: "ユーザー待ち" as const, pending: { cursor, changes } };
-  return { ...sync, status: "待っている" as const, cursor, nextRunAt, failures: 0, lastError: null };
+  return { ...sync, status: "待っている" as const, cursor, nextRunAt, failures: 0, lastError: null, reconcile: false };
 });
 
 export const fail = Effect.fn("Sync.fail")(function* (sync: Sync, actor: SyncActor, error: SyncError, nextRunAt: string) {
@@ -57,14 +59,14 @@ export const resetCursor = Effect.fn("Sync.resetCursor")(function* (sync: Sync, 
   const ensure = guard("sync", "resetCursor");
   yield* ensure(actor.kind === "source", "Source だけ");
   yield* ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
-  return { ...sync, status: "待っている" as const, cursor: null, nextRunAt: now };
+  return { ...sync, status: "待っている" as const, cursor: null, nextRunAt: now, reconcile: true };
 });
 
 export const confirmRemoval = Effect.fn("Sync.confirmRemoval")(function* (sync: Sync, actor: SyncActor, nextRunAt: string) {
   const ensure = guard("sync", "confirmRemoval");
   yield* ensure(actor.kind === "user", "ユーザーだけ");
   yield* ensure(sync.status === "ユーザー待ち", "ユーザー待ちのときだけ");
-  return { ...sync, status: "待っている" as const, cursor: sync.pending?.cursor ?? sync.cursor, nextRunAt, failures: 0, lastError: null, pending: null };
+  return { ...sync, status: "待っている" as const, cursor: sync.pending?.cursor ?? sync.cursor, nextRunAt, failures: 0, lastError: null, pending: null, reconcile: false };
 });
 
 /** 大量に消えたのは間違いだとする。そのまま次の回にやり直すと同じ消え方を確かめ続けるので、つなぎ直すまで止める */
