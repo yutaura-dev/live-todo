@@ -20,6 +20,8 @@ export const tasks = sqliteTable("tasks", {
   plan: text("plan"),
   /** 立て直す前の計画（JSON の配列） */
   previousPlans: text("previous_plans").notNull().default("[]"),
+  /** 定期の Task から作ったなら、どの決まりのどの回か（JSON） */
+  recurrence: text("recurrence"),
   lastSeenAt: text("last_seen_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),

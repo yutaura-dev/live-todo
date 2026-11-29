@@ -43,6 +43,18 @@ describe("Task を作る（spec の initial）", () => {
     Effect.gen(function* () {
       assert.strictEqual(yield* denied(create({ id: "t1", title: "  ", actor: user, origin: "手で足した" })), "何をするかが要る");
     }));
+
+  it.effect("定期の Task の回は、どの決まりのどの回かと、ひな形の計画を持って、アプリが作る", () =>
+    Effect.gen(function* () {
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "請求書を作って送る", effort: "normal", due: null, completes: true, how: { type: "human" } }] }, () => "a1");
+      const task = yield* create({ id: "t1", title: "請求書を送る（12 月分）", actor: app, origin: "定期の Task から作った", plan, recurrence: { recurringTaskId: "rt1", occurrence: "2026-12-01" } });
+      assert.deepStrictEqual({ recurrence: task.recurrence, completion: task.completion, items: task.plan?.nodes.length }, { recurrence: { recurringTaskId: "rt1", occurrence: "2026-12-01" }, completion: "まだ", items: 1 });
+    }));
+
+  it.effect("ほかのでき方の Task は、定期の Task の回ではない", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* byHand()).recurrence, null);
+    }));
 });
 
 describe(specOf(Spec.complete), () => {

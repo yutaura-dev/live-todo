@@ -1,6 +1,6 @@
 import { ScreenHead } from "../../design/AppShell.js";
 import { Button, Pill, SourceMarks } from "../../design/components.js";
-import type { BoardCard } from "../shared/api.js";
+import type { BoardCard, RecurringPreview } from "../shared/api.js";
 
 const COLUMNS = [
   { name: "Todo", status: "やること" },
@@ -9,7 +9,14 @@ const COLUMNS = [
 ] as const;
 
 /** カンバン。列は Task の status の 3 つ。やらないことにした Task は main 側で除いてから届く */
-export function Kanban(props: { cards: ReadonlyArray<BoardCard>; selectedId: string | null; onOpen: (id: string) => void; onAdd: () => void }) {
+export function Kanban(props: {
+  cards: ReadonlyArray<BoardCard>;
+  selectedId: string | null;
+  onOpen: (id: string) => void;
+  onAdd: () => void;
+  previews?: ReadonlyArray<RecurringPreview>;
+  onCreateNow?: (recurringTaskId: string) => void;
+}) {
   return (
     <>
       <ScreenHead
@@ -31,6 +38,18 @@ export function Kanban(props: { cards: ReadonlyArray<BoardCard>; selectedId: str
                 <span className="ui-sub ui-num">{cards.length}</span>
               </h2>
               <ul className="ui-column-cards">
+                {column.status === "やること" &&
+                  (props.previews ?? []).map((preview) => (
+                    // 予告は本当の Task ではないので、開けない・動かせない（recurring-task.spec）
+                    <li key={`preview-${preview.recurringTaskId}`} className="ui-kcard ui-kcard--preview">
+                      <Pill>予告</Pill>
+                      <p className="ui-kcard-title">{preview.title}</p>
+                      <p className="ui-kcard-foot ui-sub">{`${Number(preview.createOn.slice(5, 7))}/${Number(preview.createOn.slice(8, 10))} に作る予定`}</p>
+                      <Button size="sm" tone="quiet" onClick={() => props.onCreateNow?.(preview.recurringTaskId)}>
+                        今すぐ作る
+                      </Button>
+                    </li>
+                  ))}
                 {cards.map((card) => (
                   <li key={card.id} className={`ui-kcard${column.status === "終わった" ? " ui-kcard--done" : ""}`}>
                     {card.mark !== "なし" && (

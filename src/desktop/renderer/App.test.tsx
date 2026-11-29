@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach } from "vitest";
-import type { AiCommand, AiSettingsView, BoardCard, Command, InboxCommand, InboxView, LiveTodoApi, Reply, TaskView } from "../shared/api.js";
+import type { AiCommand, AiSettingsView, BoardCard, Command, InboxCommand, InboxView, LiveTodoApi, RecurringCommand, RecurringScreen, Reply, TaskView } from "../shared/api.js";
 import { App } from "./App.js";
 
 afterEach(cleanup);
@@ -56,14 +56,28 @@ const planRows: NonNullable<TaskView["plan"]> = [
 ];
 
 const emptyInbox: InboxView = { proposals: [], undecided: [], accounts: [], writes: [], autonomy: [] };
+const emptyRecurring: RecurringScreen = { rules: [], previews: [], pending: null };
+const invoiceRule: RecurringScreen["rules"][number] = {
+  id: "rt1",
+  status: "使っている",
+  title: "請求書を送る",
+  note: "",
+  steps: ["請求書を作る"],
+  schedule: { rule: { type: "毎月", day: 1 }, advanceDays: 0, dueAfterDays: 5 },
+  scheduleText: "毎月 1 日",
+  lastOccurrence: "11 月分",
+  next: { occurrence: "2026-12-01", label: "12 月分", createOn: "2026-12-01" },
+};
 
 function fakeApi(
   cards: BoardCard[],
   reply?: (command: Command) => Reply<TaskView> | undefined,
   ai: { settings?: AiSettingsView; configure?: (command: AiCommand) => Reply<AiSettingsView> } = {},
   inbox: InboxView = emptyInbox,
+  recurring: RecurringScreen = emptyRecurring,
 ) {
   const sent: Command[] = [];
+  const recurringSent: RecurringCommand[] = [];
   const aiSent: AiCommand[] = [];
   const inboxSent: InboxCommand[] = [];
   const api: LiveTodoApi = {
@@ -83,12 +97,17 @@ function fakeApi(
       inboxSent.push(command);
       return { ok: true, value: inbox };
     },
+    recurring: async (command) => {
+      if (command !== null) recurringSent.push(command);
+      if (command?._tag === "PendingRecurring") return { ok: true, value: { ...recurring, pending: { occurrence: "2026-11-01", label: "11 月分" } } };
+      return { ok: true, value: recurring };
+    },
     configureAi: async (command) => {
       aiSent.push(command);
       return ai.configure?.(command) ?? { ok: true, value: ai.settings ?? settingsWith("使える") };
     },
   };
-  return { api, sent, aiSent, inboxSent };
+  return { api, sent, aiSent, inboxSent, recurringSent };
 }
 
 const cards: BoardCard[] = [
@@ -468,5 +487,76 @@ describe("Claude Code に頼む", () => {
     const plan = await screen.findByRole("region", { name: "計画" });
     fireEvent.click(within(plan).getByRole("button", { name: "Claude Code に頼む" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "RequestAgent", taskId: "t1", itemId: "a4" }]));
+  });
+});
+
+describe("定期の Task", () => {
+  const openRecurring = async () => fireEvent.click(await screen.findByRole("button", { name: "定期" }));
+
+  it("決まりを、決まり方と次の回つきで並べる", async () => {
+    render(<App api={fakeApi(cards, undefined, {}, emptyInbox, { ...emptyRecurring, rules: [invoiceRule] }).api} />);
+    await openRecurring();
+    const item = (await screen.findByText("請求書を送る")).closest("li")!;
+    assert.include(item.textContent ?? "", "毎月 1 日");
+    assert.include(item.textContent ?? "", "次は 12 月分（12/1 に作る）");
+  });
+
+  it("決まりを足すと、直近の回を作るか聞き、選ばなければ見送って登録する", async () => {
+    const { api, recurringSent } = fakeApi(cards);
+    render(<App api={api} />);
+    await openRecurring();
+    fireEvent.click(await screen.findByRole("button", { name: "決まりを足す" }));
+    fireEvent.change(screen.getByLabelText("タイトル"), { target: { value: "請求書を送る" } });
+    fireEvent.change(screen.getByLabelText("手順（1 行に 1 つ）"), { target: { value: "請求書を作る\nメールで送る\n" } });
+    fireEvent.change(screen.getByLabelText("期日（予定日の何日後。空ならなし）"), { target: { value: "5" } });
+    assert.isNotNull(await screen.findByLabelText("直近の回（11 月分）も今すぐ作る"));
+    fireEvent.click(screen.getByRole("button", { name: "登録する" }));
+    await waitFor(() =>
+      assert.deepStrictEqual(recurringSent.at(-1), {
+        _tag: "DefineRecurring",
+        input: { title: "請求書を送る", note: "", steps: ["請求書を作る", "メールで送る"], schedule: { rule: { type: "毎月", day: 1 }, advanceDays: 0, dueAfterDays: 5 } },
+        latest: "見送る",
+      }),
+    );
+  });
+
+  it("直近の回も今すぐ作るを選ぶと、作るで登録する", async () => {
+    const { api, recurringSent } = fakeApi(cards);
+    render(<App api={api} />);
+    await openRecurring();
+    fireEvent.click(await screen.findByRole("button", { name: "決まりを足す" }));
+    fireEvent.change(screen.getByLabelText("タイトル"), { target: { value: "週報" } });
+    fireEvent.change(screen.getByLabelText("決まり方"), { target: { value: "毎週" } });
+    fireEvent.change(screen.getByLabelText("曜日"), { target: { value: "金" } });
+    fireEvent.click(await screen.findByLabelText("直近の回（11 月分）も今すぐ作る"));
+    fireEvent.click(screen.getByRole("button", { name: "登録する" }));
+    await waitFor(() => {
+      const last = recurringSent.at(-1);
+      assert.deepStrictEqual(last?._tag === "DefineRecurring" ? [last.input.schedule.rule, last.latest] : last, [{ type: "毎週", weekday: "金" }, "作る"]);
+    });
+  });
+
+  it("止める・消すは、決まりの口に送る（消すときは確かめる）", async () => {
+    const { api, recurringSent } = fakeApi(cards, undefined, {}, emptyInbox, { ...emptyRecurring, rules: [invoiceRule] });
+    render(<App api={api} />);
+    await openRecurring();
+    fireEvent.click(await screen.findByRole("button", { name: "止める" }));
+    await waitFor(() => assert.deepStrictEqual(recurringSent.at(-1), { _tag: "PauseRecurring", id: "rt1" }));
+    fireEvent.click(screen.getByRole("button", { name: "消す" }));
+    fireEvent.click(await screen.findByRole("button", { name: "消すことにする" }));
+    await waitFor(() => assert.deepStrictEqual(recurringSent.at(-1), { _tag: "RemoveRecurring", id: "rt1" }));
+  });
+
+  it("カンバンの Todo に予告を出し、今すぐ作るで次の回を作る（予告は開けない）", async () => {
+    const preview = { recurringTaskId: "rt1", title: "請求書を送る（12 月分）", createOn: "2026-12-01" };
+    const { api, recurringSent } = fakeApi(cards, undefined, {}, emptyInbox, { ...emptyRecurring, rules: [invoiceRule], previews: [preview] });
+    render(<App api={api} />);
+    await openKanban();
+    const todo = await screen.findByRole("region", { name: /Todo/ });
+    const ghost = (await within(todo).findByText("請求書を送る（12 月分）")).closest("li")!;
+    assert.include(ghost.textContent ?? "", "12/1 に作る予定");
+    assert.isNull(within(ghost).queryByRole("button", { name: "請求書を送る（12 月分）" }));
+    fireEvent.click(within(ghost).getByRole("button", { name: "今すぐ作る" }));
+    await waitFor(() => assert.deepStrictEqual(recurringSent.at(-1), { _tag: "CreateRecurringNow", id: "rt1" }));
   });
 });

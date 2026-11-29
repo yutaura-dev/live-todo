@@ -8,7 +8,7 @@ import { Duration, Schedule } from "effect";
 import { StoreDatabase } from "../../store/database.js";
 import { CHANNELS } from "../shared/api.js";
 import { liveConnector } from "./ai/connector-live.js";
-import { handleAiCommand, handleCommand, handleInbox, handleQuery, syncOnce } from "./ipc.js";
+import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, recurringOnce, syncOnce } from "./ipc.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { WriteProvider } from "./writes/write-provider.js";
 import { WriteService } from "./writes/write-service.js";
@@ -82,6 +82,7 @@ app.whenReady().then(async () => {
   ipcMain.handle(CHANNELS.query, (_event, raw: unknown) => runtime.runPromise(handleQuery(raw)));
   ipcMain.handle(CHANNELS.ai, (_event, raw: unknown) => runtime.runPromise(handleAiCommand(raw)));
   ipcMain.handle(CHANNELS.inbox, (_event, raw: unknown) => runtime.runPromise(handleInbox(raw)));
+  ipcMain.handle(CHANNELS.recurring, (_event, raw: unknown) => runtime.runPromise(handleRecurring(raw)));
   await runtime.runPromise(
     Effect.gen(function* () {
       const service = yield* TaskService;
@@ -104,6 +105,8 @@ app.whenReady().then(async () => {
       yield* (yield* TaskService).refreshAll();
     }).pipe(Effect.repeat(Schedule.spaced(REFRESH_EVERY))),
   );
+  // 定期の Task は、起動したときと 1 時間おきに、直近の回をまだ作っていなければ作る（recurring-task.spec）
+  runtime.runFork(recurringOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("定期の Task を作れなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))));
   // 取り込みは 30 秒おきに見に行く（アカウントごとの間隔と失敗のときの延ばし方は SyncRunner が決める）
   runtime.runFork(syncOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("取り込めなかった", cause)), Effect.repeat(Schedule.spaced(SYNC_TICK))));
   createWindow();

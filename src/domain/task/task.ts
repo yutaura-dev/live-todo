@@ -38,6 +38,8 @@ export const Task = Schema.Struct({
   /** 立て直す前の計画（済んだことは消さずに残す。今の完了条件には数えない） */
   previousPlans: Schema.Array(PlanGroupSchema),
   history: Schema.Array(TaskActivity),
+  /** 定期の Task から作ったなら、どの決まりのどの回か（回は予定日）。同じ決まりの同じ回は、Task が 1 つまで */
+  recurrence: Schema.NullOr(Schema.Struct({ recurringTaskId: Schema.String, occurrence: Schema.String })),
   lastSeenAt: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
@@ -82,6 +84,8 @@ export const create = Effect.fn("Task.create")(function* (input: {
   due?: DueDate | null;
   blocksOthers?: boolean;
   sourceItemIds?: ReadonlyArray<string>;
+  plan?: PlanGroup | null;
+  recurrence?: { readonly recurringTaskId: string; readonly occurrence: string } | null;
 }) {
   const ensure = guard("initial");
   yield* ensure(input.actor.kind === CREATED_BY[input.origin], "事実から自動で作るのは AI、提案を受け入れる・手で足す・切り出すのはユーザー、定期の Task の回はアプリだけ");
@@ -93,14 +97,15 @@ export const create = Effect.fn("Task.create")(function* (input: {
     status: "やること",
     closure: null,
     pendingReason: null,
-    completion: "未定",
+    completion: completionOf(input.plan ?? null),
     title: input.title.trim(),
     brief: input.brief ?? null,
     due: input.due ?? null,
     blocksOthers: input.blocksOthers ?? false,
     sourceItemIds: [...(input.sourceItemIds ?? [])],
-    plan: null,
+    plan: input.plan ?? null,
     previousPlans: [],
+    recurrence: input.recurrence ?? null,
     history: [{ kind: "できた", by: BY[input.actor.kind], occurredAt: now, changes: [], cause: input.origin }],
     lastSeenAt: null,
     createdAt: now,

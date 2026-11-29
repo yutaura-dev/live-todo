@@ -5,9 +5,9 @@ import "./tokens.css";
 import "./components.css";
 import "./screens.css";
 
-export type View = "見通し" | "提案" | "承認" | "カンバン" | "設定";
+export type View = "見通し" | "提案" | "承認" | "カンバン" | "定期" | "設定";
 
-const VIEWS: View[] = ["見通し", "提案", "承認", "カンバン", "設定"];
+const VIEWS: View[] = ["見通し", "提案", "承認", "カンバン", "定期", "設定"];
 
 export type Counts = Partial<Record<View, number>>;
 

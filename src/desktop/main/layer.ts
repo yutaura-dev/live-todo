@@ -21,6 +21,7 @@ import type { WriteProvider } from "./writes/write-provider.js";
 import { WriteService } from "./writes/write-service.js";
 import { TaskService, type TaskIds } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
+import { RecurringService } from "./recurring/recurring-service.js";
 import type { AgentRunner } from "../../llm/agent/agent.js";
 
 /** main プロセスの層の組み立て（起動とテストで同じ形にする）。AI につなぐ口（connector）は、起動とテストで差し替える */
@@ -51,5 +52,6 @@ export const desktopLayer = (options: {
     sync,
     WriteService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.writer(stores)))),
     AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent))),
+    RecurringService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.calendar))),
   );
 };

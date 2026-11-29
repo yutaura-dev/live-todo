@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
-import { AiCommand, Command, InboxCommand, type InboxView, Query, type Reply } from "../shared/api.js";
+import { AiCommand, Command, InboxCommand, type InboxView, Query, RecurringCommand, type RecurringScreen, type Reply } from "../shared/api.js";
+import { RecurringService } from "./recurring/recurring-service.js";
 import { ProposalService } from "./proposals/proposal-service.js";
 import { AccountService } from "./sources/account-service.js";
 import { SyncRunner } from "./sources/sync-runner.js";
@@ -12,6 +13,7 @@ const decodeCommand = Schema.decodeUnknownEffect(Command);
 const decodeQuery = Schema.decodeUnknownEffect(Query);
 const decodeAiCommand = Schema.decodeUnknownEffect(AiCommand);
 const decodeInboxCommand = Schema.decodeUnknownEffect(InboxCommand);
+const decodeRecurringCommand = Schema.decodeUnknownEffect(RecurringCommand);
 
 export const handleCommand = (raw: unknown) =>
   Effect.gen(function* () {
@@ -139,3 +141,42 @@ export const handleInbox = (raw: unknown) =>
     }
     return { ok: true, value: yield* inboxView } as Reply<InboxView>;
   }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as Reply<InboxView>)));
+
+/** 定期の Task の画面。null が届いたら今の姿を返し、操作が届いたら当てて、作った Task を知らせてから今の姿を返す */
+export const handleRecurring = (raw: unknown) =>
+  Effect.gen(function* () {
+    const recurring = yield* RecurringService;
+    const tasks = yield* TaskService;
+    let pending: RecurringScreen["pending"] = null;
+    if (raw !== null) {
+      const decoded = yield* decodeRecurringCommand(raw).pipe(Effect.option);
+      if (decoded._tag === "None") return { ok: false, reason: "操作の形が正しくありません" } as Reply<RecurringScreen>;
+      const command = decoded.value;
+      if (command._tag === "PendingRecurring") pending = yield* recurring.pending(command.id, command.schedule);
+      else {
+        const result =
+          command._tag === "DefineRecurring"
+            ? yield* recurring.define(command.input, command.latest)
+            : command._tag === "EditRecurring"
+              ? yield* recurring.edit(command.id, command.input, command.latest)
+              : command._tag === "PauseRecurring"
+                ? yield* recurring.pause(command.id)
+                : command._tag === "ResumeRecurring"
+                  ? yield* recurring.resume(command.id, command.latest)
+                  : command._tag === "RemoveRecurring"
+                    ? yield* recurring.remove(command.id)
+                    : yield* recurring.createNow(command.id);
+        if (!result.ok) return result as Reply<RecurringScreen>;
+        for (const id of result.value.created) yield* tasks.notify(id);
+      }
+    }
+    return { ok: true, value: { rules: yield* recurring.list(), previews: yield* recurring.previews(), pending } } as Reply<RecurringScreen>;
+  }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as Reply<RecurringScreen>)));
+
+/** 直近の回をまだ作っていない定期の Task の決まりから、Task を作って知らせる（起動したとき・1 時間おき） */
+export const recurringOnce = Effect.gen(function* () {
+  const created = yield* (yield* RecurringService).check();
+  const tasks = yield* TaskService;
+  for (const id of created) yield* tasks.notify(id);
+  return created;
+});

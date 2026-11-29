@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell, type View } from "../../design/AppShell.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
-import type { AiCommand, AiSettingsView, BoardCard, InboxCommand, InboxView, LiveTodoApi, TaskView } from "../shared/api.js";
+import type { AiCommand, AiSettingsView, BoardCard, InboxCommand, InboxView, LiveTodoApi, RecurringCommand, RecurringScreen, TaskView } from "../shared/api.js";
+import { Recurring } from "./Recurring.js";
 import { Approvals } from "./Approvals.js";
 import { Proposals } from "./Proposals.js";
 import { AddTaskDialog } from "./AddTaskDialog.js";
@@ -19,6 +20,7 @@ export function App({ api }: { api: LiveTodoApi }) {
   const [adding, setAdding] = useState(false);
   const [ai, setAi] = useState<AiSettingsView | null>(null);
   const [inbox, setInbox] = useState<InboxView>({ proposals: [], undecided: [], accounts: [], writes: [], autonomy: [] });
+  const [recurring, setRecurring] = useState<RecurringScreen>({ rules: [], previews: [], pending: null });
   const locked = ai !== null && ai.status !== "使える";
   // 知らせを受けたときに開いている Task を読み直すため（reload を作り直さずに今の選択を読む）
   const selectedId = useRef<string | null>(null);
@@ -36,10 +38,11 @@ export function App({ api }: { api: LiveTodoApi }) {
   };
 
   const reload = useCallback(async () => {
-    const [board, current] = await Promise.all([api.board(), api.inbox()]);
+    const [board, current, rules] = await Promise.all([api.board(), api.inbox(), api.recurring(null)]);
     if (board.ok) setCards(board.value);
     else setProblem(board.reason);
     if (current.ok) setInbox(current.value);
+    if (rules.ok) setRecurring(rules.value);
     const openId = selectedId.current;
     if (openId !== null) {
       const task = await api.task(openId);
@@ -54,6 +57,20 @@ export function App({ api }: { api: LiveTodoApi }) {
     await reload();
     return null;
   };
+
+  const sendRecurring = useCallback(
+    async (command: RecurringCommand) => {
+      const reply = await api.recurring(command);
+      if (!reply.ok) return reply.reason;
+      // 作るか見送るかを聞くための読み出しでは、画面の今の姿を変えない
+      if (command._tag !== "PendingRecurring") {
+        setRecurring(reply.value);
+        await reload();
+      }
+      return reply.value;
+    },
+    [api, reload],
+  );
 
   // 頼んだだけでは書き込まない。中身を確かめて承認するよう、承認の画面へ移る
   const requestWrite = async (itemId: string) => {
@@ -139,7 +156,20 @@ export function App({ api }: { api: LiveTodoApi }) {
       ) : view === "見通し" ? (
         <Horizon cards={cards} selectedId={selected?.id ?? null} onOpen={(id) => void open(id)} onAdd={() => setAdding(true)} onSetPriority={(id, level) => void setPriority(id, level)} />
       ) : view === "カンバン" ? (
-        <Kanban cards={cards} selectedId={selected?.id ?? null} onOpen={(id) => void open(id)} onAdd={() => setAdding(true)} />
+        <Kanban
+          cards={cards}
+          selectedId={selected?.id ?? null}
+          onOpen={(id) => void open(id)}
+          onAdd={() => setAdding(true)}
+          previews={recurring.previews}
+          onCreateNow={(id) =>
+            void sendRecurring({ _tag: "CreateRecurringNow", id }).then((result) => {
+              if (typeof result === "string") setProblem(result);
+            })
+          }
+        />
+      ) : view === "定期" ? (
+        <Recurring screen={recurring} send={sendRecurring} />
       ) : (
         <p className="ui-empty">「{view}」はまだ作っていません</p>
       )}

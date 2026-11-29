@@ -173,6 +173,52 @@ export const AutonomyView = Schema.Struct({
 export type AutonomyView = typeof AutonomyView.Type;
 
 /** 提案・事実・アカウントの操作（どれもユーザーが行う） */
+/** 定期の Task の決まり方（spec の Schedule）。前倒し・期日は日数 */
+export const RecurringScheduleInput = Schema.Struct({
+  rule: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("毎日") }),
+    Schema.Struct({ type: Schema.Literal("毎週"), weekday: Schema.Literals(["月", "火", "水", "木", "金", "土", "日"]) }),
+    Schema.Struct({ type: Schema.Literal("毎月"), day: Schema.Number }),
+    Schema.Struct({ type: Schema.Literal("毎年"), month: Schema.Number, day: Schema.Number }),
+  ]),
+  advanceDays: Schema.Number,
+  dueAfterDays: Schema.NullOr(Schema.Number),
+});
+const RecurringText = Schema.String.check(Schema.isMaxLength(2000));
+export const RecurringInputSchema = Schema.Struct({ title: RecurringText, note: RecurringText, steps: Schema.Array(RecurringText).check(Schema.isMaxLength(50)), schedule: RecurringScheduleInput });
+const LatestChoice = Schema.Literals(["作る", "見送る"]);
+
+export const RecurringView = Schema.Struct({
+  id: Id,
+  status: Schema.Literals(["使っている", "止めている"]),
+  title: Schema.String,
+  note: Schema.String,
+  steps: Schema.Array(Schema.String),
+  schedule: RecurringScheduleInput,
+  scheduleText: Schema.String,
+  /** 最後に作った（または見送った）回の見せ方 */
+  lastOccurrence: Schema.NullOr(Schema.String),
+  next: Schema.Struct({ occurrence: Schema.String, label: Schema.String, createOn: Schema.String }),
+});
+export type RecurringView = typeof RecurringView.Type;
+/** Todo のレーンに出す予告（本当の Task ではない） */
+export const RecurringPreview = Schema.Struct({ recurringTaskId: Id, title: Schema.String, createOn: Schema.String });
+export type RecurringPreview = typeof RecurringPreview.Type;
+
+export const RecurringCommand = Schema.Union([
+  Schema.TaggedStruct("DefineRecurring", { input: RecurringInputSchema, latest: LatestChoice }),
+  Schema.TaggedStruct("EditRecurring", { id: Id, input: RecurringInputSchema, latest: LatestChoice }),
+  Schema.TaggedStruct("PauseRecurring", { id: Id }),
+  Schema.TaggedStruct("ResumeRecurring", { id: Id, latest: LatestChoice }),
+  Schema.TaggedStruct("RemoveRecurring", { id: Id }),
+  Schema.TaggedStruct("CreateRecurringNow", { id: Id }),
+  /** 作るか見送るかを聞くために、直近の回が作る対象になるかを読む */
+  Schema.TaggedStruct("PendingRecurring", { id: Schema.NullOr(Id), schedule: RecurringScheduleInput }),
+]);
+export type RecurringCommand = typeof RecurringCommand.Type;
+export const RecurringScreen = Schema.Struct({ rules: Schema.Array(RecurringView), previews: Schema.Array(RecurringPreview), pending: Schema.NullOr(Schema.Struct({ occurrence: Schema.String, label: Schema.String })) });
+export type RecurringScreen = typeof RecurringScreen.Type;
+
 export const InboxCommand = Schema.Union([
   Schema.TaggedStruct("AcceptProposal", { id: Id }),
   Schema.TaggedStruct("DeclineProposal", { id: Id }),
@@ -227,6 +273,8 @@ export interface LiveTodoApi {
   configureAi(command: AiCommand): Promise<Reply<AiSettingsView>>;
   inbox(): Promise<Reply<InboxView>>;
   inboxCommand(command: InboxCommand): Promise<Reply<InboxView>>;
+  /** 定期の Task の画面（null で今の姿を読む） */
+  recurring(command: RecurringCommand | null): Promise<Reply<RecurringScreen>>;
   /** main 側で Task が変わったら呼ばれる。戻り値で購読をやめる */
   onChanged(listener: () => void): () => void;
 }
