@@ -667,6 +667,27 @@ describe(specOf(RoutingSpec.route) + "（別の事実から出た提案と同じ
     });
   const shape = Effect.map(proposals.all(), (all) => all.map((p) => [p.id, p.sourceItemIds]).sort());
 
+  it.effect("同じ件かを聞いているあいだに、その提案が見送られたら、足さずに新しい提案として並べる", () => {
+    let docs: DocumentStore["Service"] | undefined;
+    const { layer } = newTaskLayer(() =>
+      Effect.gen(function* () {
+        // AI の答えを待つあいだに、ユーザーが提案を見送った
+        const store = docs!;
+        const current = Option.getOrThrow(yield* proposals.find("p0").pipe(Effect.provideService(DocumentStore, store)));
+        yield* proposals.save(yield* Effect.orDie(decline(current, { kind: "user" }))).pipe(Effect.provideService(DocumentStore, store));
+        return { sameCase: probability(0.9) };
+      }).pipe(Effect.orDie),
+    );
+    return Effect.gen(function* () {
+      docs = yield* DocumentStore;
+      yield* seededFrom({ kind: "新しい Task", targetTaskId: null });
+      yield* (yield* Router).route(yield* arrive);
+      const all = (yield* proposals.all()).map((p) => [p.id, p.status, p.sourceItemIds] as const);
+      assert.deepStrictEqual(all.find(([id]) => id === "p0"), ["p0", "見送った", ["s0"]]);
+      assert.isTrue(all.some(([id, status, facts]) => id !== "p0" && status === "提案中" && facts.includes("s1")));
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("同じ件だと確信が高ければ、新しい提案は作らず、その提案に事実と判定の記録を足す", () => {
     const { decisions, layer } = newTaskLayer(() => ({ sameCase: probability(0.9) }));
     return Effect.gen(function* () {
