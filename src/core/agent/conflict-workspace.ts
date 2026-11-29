@@ -48,7 +48,7 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
     cwd: string,
     conflicted: ReadonlyArray<string>,
     options?: { anyChanges?: boolean; message?: string; repository?: string; headRef?: string; headSha?: string },
-  ): Effect.Effect<{ commitSha: string; diff: string; numstat?: string }, ConflictWorkspaceError>;
+  ): Effect.Effect<{ commitSha: string; diff: string; changed?: ReadonlyArray<{ path: string; binary: boolean }> }, ConflictWorkspaceError>;
   /** ユーザーが承認したあとだけ呼ぶ。PR のブランチが直し始めたときから動いていたら push しない（force はしない） */
   /** commitSha: 承認画面で見せた commit。その commit を名指しで push する */
   push(cwd: string, repository: string, headRef: string, expectedHeadSha: string, commitSha: string, token: string): Effect.Effect<void, ConflictWorkspaceError>;
@@ -144,9 +144,16 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
             yield* text(commands.commit[0], commands.commit[1], "commit できない", baseEnv);
             const commitSha = (yield* git(cwd, ["rev-parse", "HEAD"], "commit を読めない")).trim();
             const diff = yield* git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "HEAD^1", "HEAD"], "差分を読めない");
-            // 見せる差分は切り詰めるので、変えたファイルとバイナリかは、切り詰めない numstat で確かめさせる
-            const numstat = yield* git(cwd, ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "HEAD^1", "HEAD"], "変えたファイルを読めない");
-            return { commitSha, diff: truncateDiff(diff), numstat };
+            // 見せる差分は切り詰めるので、変えたファイルは切り詰めずに一覧で返す。バイナリかは git の属性（AI が書き換えられる）に頼らず、
+            // commit した blob の中身をそのまま見て、NUL バイトがあるかで決める
+            const names = (yield* git(cwd, ["diff", "--name-only", "-z", "HEAD^1", "HEAD"], "変えたファイルを読めない")).split("\0").filter((name) => name !== "");
+            const changed: Array<{ path: string; binary: boolean }> = [];
+            for (const path of names) {
+              // 消したファイルは HEAD に blob がないので、中身を持ち出す心配はない
+              const content = yield* git(cwd, ["cat-file", "-p", `HEAD:${path}`], "変えたファイルを読めない").pipe(Effect.orElseSucceed(() => ""));
+              changed.push({ path, binary: content.includes("\0") });
+            }
+            return { commitSha, diff: truncateDiff(diff), changed };
           }
           for (const path of conflicted) {
             const content = yield* fs.readFileString(`${cwd}/${path}`).pipe(Effect.orElseSucceed(() => ""));

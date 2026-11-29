@@ -8,13 +8,11 @@ export class FixWorkspaceError extends Schema.TaggedError<FixWorkspaceError>()("
 export type PreparedFix = { readonly cwd: string; readonly repository: string; readonly headRef: string; readonly headSha: string };
 export type CommittedFix = { readonly commitSha: string; readonly diff: string; readonly files: ReadonlyArray<string> };
 
-/** 切り詰めていない numstat から、変えたファイルと、バイナリを変えたか（バイナリは行数が - になる）を読む */
-export const changesOfNumstat = (numstat: string) => {
-  const parsed = numstat.split("\n").flatMap((line) => {
-    const match = /^(\S+)\t(\S+)\t(.+)$/.exec(line);
-    return match === null ? [] : [{ binary: match[1] === "-" && match[2] === "-", file: match[3]! }];
-  });
-  return { files: parsed.map((row) => row.file), binary: parsed.some((row) => row.binary) };
+/** push する候補にしない理由（なければ null）。バイナリと .gitattributes の変更は、中身を確かめられない・確かめをすり抜けられるので断る */
+export const refusalOf = (changed: ReadonlyArray<{ path: string; binary: boolean }>): string | null => {
+  if (changed.some((file) => file.path === ".gitattributes" || file.path.endsWith("/.gitattributes"))) return ".gitattributes を変えたので、push する候補にしない";
+  const binary = changed.filter((file) => file.binary).map((file) => file.path);
+  return binary.length > 0 ? `バイナリのファイル（${binary.join(", ")}）を変えたので、push する候補にしない` : null;
 };
 
 /** パスに使う Task の ID（.. や / で作業場所の外を指させない） */
@@ -53,11 +51,10 @@ export class FixWorkspace extends Context.Service<
                 Effect.mapError(failed),
                 Effect.flatMap((c) => {
                   // 変えたものを確かめられないなら、push する候補にしない（fail closed）
-                  if (c.numstat === undefined) return Effect.fail(new FixWorkspaceError({ message: "変えたファイルを確かめられない" }));
-                  const changes = changesOfNumstat(c.numstat);
-                  // バイナリは中身を確かめられないので、読んだものを埋め込んで持ち出させないよう、候補にしない
-                  if (changes.binary) return Effect.fail(new FixWorkspaceError({ message: "バイナリのファイルを変えたので、push する候補にしない" }));
-                  return Effect.succeed({ commitSha: c.commitSha, diff: c.diff, files: changes.files });
+                  if (c.changed === undefined) return Effect.fail(new FixWorkspaceError({ message: "変えたファイルを確かめられない" }));
+                  const refusal = refusalOf(c.changed);
+                  if (refusal !== null) return Effect.fail(new FixWorkspaceError({ message: refusal }));
+                  return Effect.succeed({ commitSha: c.commitSha, diff: c.diff, files: c.changed.map((file) => file.path) });
                 }),
               ),
         });

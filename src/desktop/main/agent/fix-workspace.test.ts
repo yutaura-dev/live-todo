@@ -1,11 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
-import { changesOfNumstat, isSafeTaskId } from "./fix-workspace.js";
+import { isSafeTaskId, refusalOf } from "./fix-workspace.js";
 
 describe("直す作業の作業場所", () => {
-  it("切り詰めていない numstat で、変えたファイルとバイナリの変更を読む（切り詰めた差分の後ろに隠させない）", () => {
-    const numstat = ["3\t1\tsrc/a.ts", "-\t-\tassets/x.png", "0\t0\tdocs/{old.md => new.md}"].join("\n");
-    assert.deepStrictEqual(changesOfNumstat(numstat), { files: ["src/a.ts", "assets/x.png", "docs/{old.md => new.md}"], binary: true });
-    assert.deepStrictEqual(changesOfNumstat("1\t0\tsrc/a.ts\n"), { files: ["src/a.ts"], binary: false });
+  it("中身に NUL バイトのあるファイルはバイナリとして断る（git の属性に頼らず、blob をそのまま見る）", () => {
+    assert.strictEqual(refusalOf([{ path: "src/a.ts", binary: false }, { path: "assets/x.png", binary: true }]), "バイナリのファイル（assets/x.png）を変えたので、push する候補にしない");
+  });
+
+  it(".gitattributes を変えた commit は断る（属性で、バイナリをテキストに見せかけられないように）", () => {
+    assert.strictEqual(refusalOf([{ path: "sub/.gitattributes", binary: false }]), ".gitattributes を変えたので、push する候補にしない");
+  });
+
+  it("テキストのファイルだけなら断らない", () => {
+    assert.strictEqual(refusalOf([{ path: "src/a.ts", binary: false }]), null);
   });
 
   it("パスに使う Task の ID は、英数字とハイフンだけを受け付ける（.. や / で作業場所の外を指させない）", () => {
