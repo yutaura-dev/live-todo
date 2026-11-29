@@ -7,6 +7,7 @@ export const gitHubClientStub = (overrides: Partial<GitHubClient["Service"]> = {
     listNotifications: () => Effect.succeed({ notifications: [], truncated: false }),
     getSubject: () => Effect.succeed(Option.none()),
     searchMyOpenPullRequests: Effect.succeed<unknown>({ items: [] }),
+    searchReviewRequestedPullRequests: Effect.succeed<unknown>({ items: [] }),
     getPullRequest: () => Effect.succeed(Option.none()),
     listCheckRuns: () => Effect.succeed<unknown>({ check_runs: [] }),
     listReviews: () => Effect.succeed<unknown>([]),

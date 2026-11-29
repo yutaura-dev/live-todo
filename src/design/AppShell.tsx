@@ -5,9 +5,9 @@ import "./tokens.css";
 import "./components.css";
 import "./screens.css";
 
-export type View = "見通し" | "提案" | "承認" | "カンバン" | "設定";
+export type View = "見通し" | "提案" | "承認" | "カンバン" | "定期" | "設定";
 
-const VIEWS: View[] = ["見通し", "提案", "承認", "カンバン", "設定"];
+const VIEWS: View[] = ["見通し", "提案", "承認", "カンバン", "定期", "設定"];
 
 export type Counts = Partial<Record<View, number>>;
 
@@ -75,7 +75,7 @@ export function AppShell(props: {
               取り込めていません
             </p>
           ) : (
-            <p className="ui-rail-status ui-num">9:02 に取り込みました</p>
+            <p className="ui-rail-status ui-num">{props.sync?.text ?? "9:02 に取り込みました"}</p>
           )}
         </div>
       </nav>

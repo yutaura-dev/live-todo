@@ -542,3 +542,102 @@
   outline-offset: 0;
   border-color: var(--c-ruri);
 }
+
+
+.ui-dialog--wide {
+  inline-size: min(600px, calc(100vw - 32px));
+}
+
+.ui-dialog:has(> .ui-dialog-foot)[open] {
+  display: flex;
+  flex-direction: column;
+  max-block-size: calc(100vh - 64px);
+}
+
+.ui-dialog-body--scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ui-dialog-foot {
+  padding: var(--sp-3) var(--sp-6);
+  border-block-start: 1px solid var(--c-rule);
+}
+
+.ui :where(fieldset) {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ui :where(legend) {
+  padding: 0;
+}
+
+.ui-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  color: var(--c-ink-sub);
+  font-size: var(--fs-12);
+  font-weight: var(--fw-bold);
+}
+
+.ui-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-step-mark {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+  border: 1px solid var(--c-rule-strong);
+  border-radius: 50%;
+  font-size: 11px;
+}
+
+.ui-step[aria-current="step"] {
+  color: var(--c-ruri);
+}
+
+.ui-step[aria-current="step"] .ui-step-mark {
+  border-color: var(--c-ruri);
+  background: var(--c-ruri);
+  color: var(--c-on-ruri);
+}
+
+.ui-step--done .ui-step-mark {
+  border-color: var(--c-ruri-line);
+  color: var(--c-ruri);
+}
+
+.ui-spinner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--c-ink-sub);
+  font-size: var(--fs-12);
+  font-weight: var(--fw-bold);
+}
+
+.ui-spinner-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--c-ruri);
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: ui-spinner-pulse 1.2s var(--ease-out) infinite;
+  }
+}
+
+@keyframes ui-spinner-pulse {
+  50% {
+    opacity: 0.25;
+    scale: 0.7;
+  }
+}

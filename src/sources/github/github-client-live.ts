@@ -247,6 +247,15 @@ export const GitHubClientLive = (options: GitHubClientLiveOptions) =>
           ),
           Effect.map(({ items }) => ({ items })),
         ),
+        searchReviewRequestedPullRequests: resolveUrl("/search/issues", {
+          q: "is:pr is:open review-requested:@me archived:false",
+          per_page: PER_PAGE,
+        }).pipe(
+          Effect.flatMap((url) =>
+            collectPages(url, (body, pageUrl) => decodeBody(SearchBody, pageUrl)(body).pipe(Effect.map((page) => page.items))),
+          ),
+          Effect.map(({ items }) => ({ items })),
+        ),
         listCheckRuns: (repository, sha) => {
           const repoPath = repository.split("/").map(encodeURIComponent).join("/");
           return resolveUrl(`/repos/${repoPath}/commits/${encodeURIComponent(sha)}/check-runs`, { per_page: PER_PAGE }).pipe(

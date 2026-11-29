@@ -140,6 +140,16 @@ describe("GitHubClientLive", () => {
       assert.strictEqual(requests[0]?.url.searchParams.get("q"), "is:pr is:open author:@me archived:false");
     }));
 
+  it.effect("自分にレビュー依頼が来ている open な PR を検索する", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeGitHub(() => ({ body: { total_count: 1, items: [{ number: 7 }] } }));
+
+      const result = yield* withClient(layer, (client) => client.searchReviewRequestedPullRequests);
+
+      assert.deepStrictEqual(result, { items: [{ number: 7 }] });
+      assert.strictEqual(requests[0]?.url.searchParams.get("q"), "is:pr is:open review-requested:@me archived:false");
+    }));
+
   it.effect("check run は repo と commit から API のパスを組み立て、check_runs をまとめて返す", () =>
     Effect.gen(function* () {
       const { requests, layer } = fakeGitHub(() => ({ body: { total_count: 1, check_runs: [{ name: "test" }] } }));

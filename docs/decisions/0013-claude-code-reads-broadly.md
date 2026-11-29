@@ -26,6 +26,7 @@ Task への質問（「ぴあ会員は何の目的で登録したか」など）
   - コマンドは sandbox の中で動かす。書き込めるのは作業場所だけ、通信は使う API（Google・GitHub）だけ。アプリの秘密情報・DB・設定・ほかの Task の作業場所、`~/.ssh` などは読ませない
   - gh は証明書の確認に macOS の仕組み（trustd）を使うので、GitHub を読ませるときは `enableWeakerNetworkIsolation` を付ける
 - 外部への書き込みは、これまでどおりユーザーの承認を経てアプリが行う（charter）
+- 作り直しのアプリでは、作業場所を閉じ込める sandbox ができるまで、渡す道具を Web の 2 つ（WebSearch・WebFetch）だけにする（ファイルを読む道具で `.env.local` や `~/.ssh` を読めてしまうため）。sandbox ができたら、上のとおりに広げる
 - 2026-11-26 に、アプリと同じ引数で、gws で Gmail を読めること・`gws gmail users messages trash` と `gh pr comment` が拒否されること・gh で GitHub を読めることを確かめた
 
 ## Alternatives Considered
