@@ -18,13 +18,15 @@ export const TaskProposal = Schema.Struct({
   createdAt: Schema.String,
   /** 提案のもとになった作業（事実が変わったときに、同じ判定をし直すため）。持つ前に保存した提案も読めるよう、なくてもよい */
   work: Schema.optional(Schema.NullOr(Schema.Struct({ title: Schema.String, detail: Schema.String }))),
+  /** 切り出す提案で、寄せ先から切り出す Action Item（task-proposal.spec の plan）。持つ前に保存した提案も読めるよう、なくてもよい */
+  itemIds: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
 });
 export type TaskProposal = typeof TaskProposal.Type;
 
 export type ProposalActor = { readonly kind: "agent" } | { readonly kind: "user" };
 
 export const propose = Effect.fn("TaskProposal.propose")(function* (
-  input: { id: string; kind: ProposalKind; title: string; brief: string; targetTaskId: string | null; sourceItemId: string; judgment: string; work?: { title: string; detail: string } | null },
+  input: { id: string; kind: ProposalKind; title: string; brief: string; targetTaskId: string | null; sourceItemId: string; judgment: string; work?: { title: string; detail: string } | null; itemIds?: ReadonlyArray<string> | null },
   actor: ProposalActor,
 ) {
   yield* guard("task-proposal", "initial")(actor.kind === "agent", "AI だけ");
@@ -39,6 +41,7 @@ export const propose = Effect.fn("TaskProposal.propose")(function* (
     judgment: input.judgment,
     createdAt: DateTime.formatIso(yield* DateTime.now),
     work: input.work ?? null,
+    itemIds: input.itemIds ?? null,
   };
   return proposal;
 });

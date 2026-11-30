@@ -8,6 +8,8 @@ import { FixWorkspace } from "../agent/fix-workspace.js";
 import { accounts } from "../sources/account-service.js";
 import { GitHubRateLimitedError, GitHubRequestError } from "../../../sources/github/github-adapter.js";
 import { mergeOutcomeOf, paramsOf, WriteProvider, type WriteOutcome } from "./write-provider.js";
+import { GitHubClient } from "../../../sources/github/github-adapter.js";
+import { gitHubClientStub } from "../../../sources/github/test-client.js";
 
 const kindOf = (outcome: WriteOutcome) => (outcome.ok ? null : outcome.kind);
 
@@ -117,5 +119,31 @@ describe("直した内容の push を書き込む前の確かめ（承認した�
     Effect.gen(function* () {
       const { outcome, pushed } = yield* pushWith(doneRun(), "head2");
       assert.deepStrictEqual([outcome.ok, pushed], [false, []]);
+    }));
+});
+
+
+const mergeWith = (status: number) => {
+  const docs = DocumentStore.layer.pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+  const workspace = Layer.succeed(FixWorkspace, FixWorkspace.of({ prepare: () => Effect.die("呼ばない"), commit: () => Effect.die("呼ばない"), push: () => Effect.die("呼ばない") }));
+  const client = () => Layer.succeed(GitHubClient, gitHubClientStub({ mergePullRequest: () => Effect.fail(new GitHubRequestError({ message: "断られた", status })) }));
+  const layer = WriteProvider.live({ LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "tok" }, { client }).pipe(Layer.provideMerge(Layer.mergeAll(docs, workspace)));
+  return Effect.gen(function* () {
+    yield* accounts.save({ id: "github-work", status: "つないでいる", origin: "github://me@github.com", label: "会社", scope: { kind: "github", secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN", login: "me", teams: [] }, problem: null });
+    const outcome = yield* (yield* WriteProvider).execute(PR, "github.merge", { method: "squash" }, "head1");
+    const account = Option.getOrThrow(yield* accounts.find("github-work"));
+    return { kind: kindOf(outcome), account: { status: account.status, problem: account.problem } };
+  }).pipe(Effect.provide(layer));
+};
+
+describe("merge でトークンが通らないと分かったら、アカウントをつなぎ直しが要るにする（account.spec の reject。気づいたのはアプリ）", () => {
+  it.effect("GitHub が 401 で断ったら、merge は書き込めなかったにし、アカウントをトークンが切れたでつなぎ直しが要るにする", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* mergeWith(401), { kind: "権限が足りない", account: { status: "つなぎ直しが要る", problem: "トークンが切れた" } });
+    }));
+
+  it.effect("403 はトークンは通っていて権限が足りないだけなので、アカウントはつないでいるのまま", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* mergeWith(403), { kind: "権限が足りない", account: { status: "つないでいる", problem: null } });
     }));
 });

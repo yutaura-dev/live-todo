@@ -615,8 +615,8 @@ describe(specOf(TaskSpec.satisfyCompletion) + "（完了条件を満たしても
       assert.deepStrictEqual({ status: task.status, completion: task.completion }, { status: "やること", completion: "満たした" });
       const found = yield* splitProposals;
       assert.deepStrictEqual(
-        found.map((p) => ({ status: p.status, title: p.title, targetTaskId: p.targetTaskId, sourceItemIds: p.sourceItemIds })),
-        [{ status: "提案中", title: "リリースノートを書く", targetTaskId: "t1", sourceItemIds: ["s9"] }],
+        found.map((p) => ({ status: p.status, title: p.title, targetTaskId: p.targetTaskId, sourceItemIds: p.sourceItemIds, itemIds: p.itemIds })),
+        [{ status: "提案中", title: "リリースノートを書く", targetTaskId: "t1", sourceItemIds: ["s9"], itemIds: ["added1"] }],
       );
     }).pipe(Effect.provide(layerWith(single))));
 

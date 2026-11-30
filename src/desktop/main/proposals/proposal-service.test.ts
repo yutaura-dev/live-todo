@@ -5,6 +5,7 @@ import { propose } from "../../../domain/proposal/task-proposal.js";
 import { route, startRouting } from "../../../domain/routing/routing.js";
 import { capture } from "../../../domain/source-item/source-item.js";
 import { create } from "../../../domain/task/task.js";
+import { appendItem, fromDrafts, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -22,7 +23,13 @@ const prioritizer = Prioritizer.layer.pipe(Layer.provide(AiServices.fromContext)
 const core = Layer.mergeAll(prioritizer, sequentialIds("t"), AiServices.fromContext).pipe(Layer.provideMerge(stores));
 const layer = ProposalService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)))));
 
-const seed = (kind: "新しい Task" | "既存の Task に足す") =>
+const planWith = (...items: ReadonlyArray<{ id: string; title: string; addedFrom: string | null }>) =>
+  items.reduce(
+    (plan, item) => appendItem(plan, { id: item.id, status: "まだ", definition: { title: item.title, effort: "normal", due: null, completes: false, how: { type: "human" } }, addedFrom: item.addedFrom, chosen: null }),
+    fromDrafts({ type: "serial", items: [] }, () => "").plan,
+  );
+
+const seed = (kind: "新しい Task" | "既存の Task に足す", options: { planned?: boolean } = {}) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
     const item = yield* capture(
@@ -30,9 +37,14 @@ const seed = (kind: "新しい Task" | "既存の Task に足す") =>
       { kind: "sync" },
     );
     yield* (yield* SourceItemStore).save(item, { accountId: "a", externalId: "pr42" });
-    yield* (yield* TaskStore).save(yield* create({ id: "t0", title: "ログインを直す", actor: { kind: "user" }, origin: "手で足した" }));
+    yield* (yield* TaskStore).save(
+      yield* create({ id: "t0", title: "ログインを直す", actor: { kind: "user" }, origin: "手で足した", ...(options.planned ? { plan: planWith({ id: "i0", title: "原因を調べる", addedFrom: null }) } : {}) }),
+    );
     yield* proposals.save(
-      yield* propose({ id: "p1", kind, title: "PR #42 をレビューする", brief: "頼まれた", targetTaskId: kind === "新しい Task" ? null : "t0", sourceItemId: "s1", judgment: "j" }, { kind: "agent" }),
+      yield* propose(
+        { id: "p1", kind, title: "PR #42 をレビューする", brief: "頼まれた", targetTaskId: kind === "新しい Task" ? null : "t0", sourceItemId: "s1", judgment: "j", work: { title: "PR #42 をレビューする", detail: "頼まれた" } },
+        { kind: "agent" },
+      ),
     );
   });
 
@@ -51,6 +63,46 @@ describe("ProposalService（提案を受け入れる・見送る、決められ�
       yield* seed("既存の Task に足す");
       yield* (yield* ProposalService).accept("p1");
       assert.deepStrictEqual(Option.getOrThrow(yield* (yield* TaskStore).find("t0")).sourceItemIds, ["s1"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("既存の Task に足す提案を受け入れると、寄せ先の計画に、提案の作業を事実から足した項目として足す", () =>
+    Effect.gen(function* () {
+      yield* seed("既存の Task に足す", { planned: true });
+      const reply = yield* (yield* ProposalService).accept("p1");
+      assert.isTrue(reply.ok);
+      const task = Option.getOrThrow(yield* (yield* TaskStore).find("t0"));
+      const items = itemsOf(task.plan!, { activeOnly: true }).map((item) => ({ title: item.definition.title, addedFrom: item.addedFrom, status: item.status }));
+      assert.deepStrictEqual(items, [
+        { title: "原因を調べる", addedFrom: null, status: "まだ" },
+        { title: "PR #42 をレビューする", addedFrom: "s1", status: "まだ" },
+      ]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("切り出す提案を受け入れると、寄せ先の Task から提案の項目を新しい Task に切り出す", () =>
+    Effect.gen(function* () {
+      yield* seed("新しい Task");
+      yield* (yield* TaskStore).save(
+        yield* create({ id: "t9", title: "リリースする", actor: { kind: "user" }, origin: "手で足した", sourceItemIds: ["s1"], plan: planWith({ id: "i1", title: "告知する", addedFrom: null }, { id: "i2", title: "PR #42 をレビューする", addedFrom: "s1" }) }),
+      );
+      yield* proposals.save(yield* propose({ id: "p2", kind: "切り出す", title: "PR #42 をレビューする", brief: "残っている", targetTaskId: "t9", sourceItemId: "s1", judgment: "j", itemIds: ["i2"] }, { kind: "agent" }));
+      const reply = yield* (yield* ProposalService).accept("p2");
+      assert.isTrue(reply.ok);
+      const created = Option.getOrThrow(yield* (yield* TaskStore).find(reply.ok ? reply.value.taskId : ""));
+      const source = Option.getOrThrow(yield* (yield* TaskStore).find("t9"));
+      assert.deepStrictEqual(
+        { title: created.title, facts: created.sourceItemIds, items: itemsOf(created.plan!).map((i) => i.id), left: itemsOf(source.plan!).map((i) => i.id) },
+        { title: "PR #42 をレビューする", facts: ["s1"], items: ["i2"], left: ["i1"] },
+      );
+      assert.strictEqual(Option.getOrThrow(yield* proposals.find("p2")).status, "受け入れた");
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("切り出す項目を持たない切り出す提案は、受け入れずに提案のまま置く（何を切り出すか分からないので）", () =>
+    Effect.gen(function* () {
+      yield* seed("新しい Task", { planned: true });
+      yield* proposals.save(yield* propose({ id: "p3", kind: "切り出す", title: "残り", brief: "残っている", targetTaskId: "t0", sourceItemId: "s1", judgment: "j" }, { kind: "agent" }));
+      const reply = yield* (yield* ProposalService).accept("p3");
+      assert.deepStrictEqual(reply, { ok: false, reason: "何を切り出すか分からない提案です。Task の画面から切り出してください" });
+      assert.strictEqual(Option.getOrThrow(yield* proposals.find("p3")).status, "提案中");
     }).pipe(Effect.provide(layer)));
 
   it.effect("見送った提案は、閉じた一覧に残す（もとの事実が開いている間は消さない）", () =>

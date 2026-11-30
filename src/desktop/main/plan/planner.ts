@@ -365,6 +365,7 @@ export class Planner extends Context.Service<
                 targetTaskId: task.id,
                 sourceItemId: sources[0]!,
                 judgment,
+                itemIds: remaining.map((item) => item.id),
               },
               agent,
             ),

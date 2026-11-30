@@ -377,6 +377,24 @@ describe("アカウント", () => {
     assert.isNotNull(await screen.findByText(/取り込みを止めています。外して足し直すと/));
   });
 
+  it("sync.spec の判断表「取り込めないことを知らせるか」で知らせるときは、どの画面でも左のレールに取り込めていない印を出す", async () => {
+    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } }] };
+    render(<App api={fakeApi(cards, undefined, {}, failing).api} />);
+    assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
+  });
+
+  it("つなぎ直しが要るアカウントがあるときも、左のレールに取り込めていない印を出す", async () => {
+    const expired: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る", problem: "トークンが切れた", secrets: [] }] };
+    render(<App api={fakeApi(cards, undefined, {}, expired).api} />);
+    assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
+  });
+
+  it("取り込めているあいだは、取り込めていない印を出さない", async () => {
+    render(<App api={fakeApi(cards).api} />);
+    await screen.findByText("請求書を送る");
+    assert.isNull(screen.queryByRole("alert"));
+  });
+
   it("続けて取り込めていないアカウントは、理由と続いた回数を出す", async () => {
     const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } }] };
     const { api } = fakeApi(cards, undefined, {}, inbox);

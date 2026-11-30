@@ -11,6 +11,10 @@ import { factViewOf } from "../materials.js";
 import { Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 import { Planner } from "../plan/planner.js";
+import { AiServices } from "../ai/ai-services.js";
+import type { Decisions } from "../../../llm/decision/decisions.js";
+import { splitTaskOut } from "../task-service.js";
+import { addWorkToTarget } from "./add-to-target.js";
 
 const user = { kind: "user" } as const;
 
@@ -37,6 +41,7 @@ export class ProposalService extends Context.Service<
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
       const planner = yield* Planner;
+      const ai = yield* AiServices;
 
       const newTask = (input: { title: string; brief: string | null; sourceItemIds: ReadonlyArray<string>; origin: "提案を受け入れた" | "手で足した" }) =>
         Effect.gen(function* () {
@@ -100,8 +105,28 @@ export class ProposalService extends Context.Service<
           let taskId: string;
           if (proposal.kind === "新しい Task" || proposal.targetTaskId === null) {
             taskId = yield* newTask({ title: proposal.title, brief: proposal.brief, sourceItemIds: proposal.sourceItemIds, origin: "提案を受け入れた" });
+          } else if (proposal.kind === "切り出す") {
+            const itemIds = proposal.itemIds ?? [];
+            // 切り出す項目を持たない（持たせる前に保存した）提案は、寄せ先の何を切り出すか当て推量しない
+            if (itemIds.length === 0) return { ok: false, reason: "何を切り出すか分からない提案です。Task の画面から切り出してください" } as const;
+            const split = yield* splitTaskOut({ store: tasks, prioritizer, ids }, { id: proposal.targetTaskId, itemIds, title: proposal.title });
+            if (!split.ok) return split;
+            taskId = split.value;
           } else {
-            if (!(yield* attachTo(proposal.targetTaskId, proposal.sourceItemIds))) return { ok: false, reason: "寄せ先の Task が、もう開いていません" } as const;
+            const target = yield* tasks.find(proposal.targetTaskId);
+            if (Option.isNone(target)) return { ok: false, reason: "寄せ先の Task が、もう開いていません" } as const;
+            if (target.value.plan === null) {
+              // 計画のない寄せ先には足す場所がないので、事実を持たせて計画を立て直す（新しい Task として受け入れたときと同じ）
+              if (!(yield* attachTo(proposal.targetTaskId, proposal.sourceItemIds))) return { ok: false, reason: "寄せ先の Task が、もう開いていません" } as const;
+              yield* planner.revise(Option.getOrElse(yield* tasks.find(proposal.targetTaskId), () => target.value));
+            } else {
+              const targetTaskId = proposal.targetTaskId;
+              const attempt = (decisions: Decisions["Service"] | null) =>
+                addWorkToTarget({ store: tasks, items, prioritizer, ids }, { proposal, targetTaskId, work: proposal.work ?? { title: proposal.title }, actor: user, decisions });
+              // ユーザーが決めた受け入れは、AI に届かなくても止めない（手間は重いほうに倒す。Decisions を渡さなければ聞かない）
+              const added = yield* attempt(Option.getOrNull(yield* ai.decisions)).pipe(Effect.catchTag("AiUnreachableError", () => attempt(null).pipe(Effect.catchTag("AiUnreachableError", Effect.die))));
+              if (!added) return { ok: false, reason: "寄せ先の Task が、もう開いていません" } as const;
+            }
             taskId = proposal.targetTaskId;
           }
           yield* proposals.save(accepted.value);

@@ -60,6 +60,31 @@ const NOT_FOUND = "Task が見つかりません";
 export const factsOfSplit = (task: Task, items: ReadonlyArray<{ readonly addedFrom: string | null }>) =>
   items.some((item) => item.addedFrom === null) ? task.sourceItemIds : [...new Set(items.map((item) => item.addedFrom!))];
 
+/**
+ * Task の項目を切り出して新しい Task にする（Task の画面の「切り出す」と、切り出す提案を受け入れたとき。task.spec の splitOut）。
+ * できた Task の ID を返す
+ */
+export const splitTaskOut = (
+  deps: { readonly store: TaskStore["Service"]; readonly prioritizer: Prioritizer["Service"]; readonly ids: TaskIds["Service"] },
+  input: { readonly id: string; readonly itemIds: ReadonlyArray<string>; readonly title: string },
+) =>
+  Effect.gen(function* () {
+    const { store, prioritizer, ids } = deps;
+    const found = yield* store.find(input.id);
+    if (Option.isNone(found)) return failed(NOT_FOUND);
+    const split = yield* splitOut(found.value, user, input.itemIds).pipe(Effect.result);
+    if (split._tag === "Failure") return failed(split.failure.reason);
+    const plan = split.success.items.reduce((acc, item) => appendItem(acc, item), fromDrafts({ type: "serial", items: [] }, () => "").plan);
+    const created = yield* create({ id: yield* ids.next, title: input.title, actor: user, origin: "切り出した", sourceItemIds: factsOfSplit(found.value, split.success.items), plan }).pipe(Effect.result);
+    if (created._tag === "Failure") return failed(created.failure.reason);
+    // 受け取る側を先に保存する（もとの Task から先に外すと、そのあとで失敗したときに項目が宙に浮くため）。優先度は Task を指すので、Task を保存してから決め直す
+    yield* store.save(created.success);
+    yield* store.update(created.success.id, prioritizer.refresh);
+    const source = yield* store.update(input.id, (task) => Effect.flatMap(splitOut(task, user, input.itemIds), (latest) => prioritizer.refresh(latest.task))).pipe(Effect.result);
+    if (source._tag === "Failure") return "reason" in source.failure ? failed(source.failure.reason) : yield* Effect.fail(source.failure);
+    return { ok: true, value: created.success.id } as Reply<string>;
+  });
+
 const priorityOf = (p: Prioritization | undefined): PriorityView =>
   p === undefined ? { status: "未判定", level: null, reason: null } : { status: p.status, level: p.priority?.level ?? null, reason: p.priority?.reason ?? null };
 
@@ -283,20 +308,10 @@ export class TaskService extends Context.Service<
             case "CompleteTask":
               return yield* apply(input.id, (task) => complete(task, user, "自分で完了にした", completionFacts(task)));
             case "SplitOut": {
-              const found = yield* store.find(input.id);
-              if (Option.isNone(found)) return failed(NOT_FOUND);
-              const split = yield* splitOut(found.value, user, input.itemIds).pipe(Effect.result);
-              if (split._tag === "Failure") return failed(split.failure.reason);
-              const plan = split.success.items.reduce((acc, item) => appendItem(acc, item), fromDrafts({ type: "serial", items: [] }, () => "").plan);
-              const created = yield* create({ id: yield* ids.next, title: input.title, actor: user, origin: "切り出した", sourceItemIds: factsOfSplit(found.value, split.success.items), plan }).pipe(Effect.result);
-              if (created._tag === "Failure") return failed(created.failure.reason);
-              // 受け取る側を先に保存する（もとの Task から先に外すと、そのあとで失敗したときに項目が宙に浮くため）。優先度は Task を指すので、Task を保存してから決め直す
-              yield* store.save(created.success);
-              yield* store.update(created.success.id, prioritizer.refresh);
-              const source = yield* store.update(input.id, (task) => Effect.flatMap(splitOut(task, user, input.itemIds), (latest) => prioritizer.refresh(latest.task))).pipe(Effect.result);
-              if (source._tag === "Failure") return "reason" in source.failure ? failed(source.failure.reason) : yield* Effect.fail(source.failure);
+              const split = yield* splitTaskOut({ store, prioritizer, ids }, input);
+              if (!split.ok) return split;
               yield* notify(input.id);
-              return yield* saved(yield* store.find(created.success.id));
+              return yield* saved(yield* store.find(split.value));
             }
             case "MergeInto": {
               const [from, into] = [yield* store.find(input.id), yield* store.find(input.into)];
