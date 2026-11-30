@@ -4,7 +4,7 @@ import { Effect, Layer } from "effect";
 import { StoreDatabase } from "../../store/database.js";
 import { StoreCorrupted } from "../../store/task-store.js";
 import { AgentService } from "./agent/agent-service.js";
-import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, syncOnce } from "./ipc.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, routeOnce, syncOnce } from "./ipc.js";
 import { WatchService } from "./watch/watch-service.js";
 import { AccountService } from "./sources/account-service.js";
 import { WriteService } from "./writes/write-service.js";
@@ -107,12 +107,47 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const agents = yield* AgentService;
       const ran: string[] = [];
       const outcomes = yield* syncOnce.pipe(
-        Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, runOnce: () => Effect.sync(() => (ran.push("取り込み"), [])), retryPending: () => Effect.sync(() => (ran.push("やり直し"), [])) })),
+        Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, runOnce: () => Effect.sync(() => (ran.push("取り込み"), [])), routePending: () => Effect.sync(() => void ran.push("振り分け")) })),
         Effect.provideService(WatchService, WatchService.of({ runOnce: () => Effect.sync(() => (ran.push("見張り"), [])) })),
         Effect.provideService(WriteService, WriteService.of({ ...writes, autoRun: () => Effect.sync(() => (ran.push("書き込み"), [])) })),
         Effect.provideService(AgentService, AgentService.of({ ...agents, autoStart: () => Effect.sync(() => (ran.push("Claude Code"), [])) })),
       );
       assert.deepStrictEqual([outcomes, ran], [[], []]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("取り込みの回は、振り分けを待たない（振り分けは routeOnce が別に回す）", () =>
+    Effect.gen(function* () {
+      const runner = yield* SyncRunner;
+      let routed = 0;
+      yield* syncOnce.pipe(
+        Effect.provideService(AiServices, yield* aiActive),
+        Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, runOnce: () => Effect.succeed([]), routePending: () => Effect.sync(() => void (routed += 1)) })),
+      );
+      assert.strictEqual(routed, 0);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("振り分けるたびに画面に知らせ、変わった Task の Claude Code の作業と承認待ちの書き込みを片付けに行く", () =>
+    Effect.gen(function* () {
+      const runner = yield* SyncRunner;
+      const agents = yield* AgentService;
+      const writes = yield* WriteService;
+      const seen: string[] = [];
+      let announced = 0;
+      yield* routeOnce(Effect.sync(() => void (announced += 1))).pipe(
+        Effect.provideService(AiServices, yield* aiActive),
+        Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, routePending: (onRouted) => Effect.andThen(onRouted(["t1"]), onRouted([])) })),
+        Effect.provideService(AgentService, AgentService.of({ ...agents, settleFinished: (taskId) => Effect.sync(() => void seen.push(`settle:${taskId}`)) })),
+        Effect.provideService(WriteService, WriteService.of({ ...writes, withdrawSkipped: (taskId) => Effect.sync(() => void seen.push(`withdraw:${taskId}`)) })),
+      );
+      assert.deepStrictEqual([seen, announced], [["settle:t1", "withdraw:t1"], 2]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("AI 設定が使えないあいだは、振り分けない", () =>
+    Effect.gen(function* () {
+      const runner = yield* SyncRunner;
+      let routed = 0;
+      yield* routeOnce(Effect.void).pipe(Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, routePending: () => Effect.sync(() => void (routed += 1)) })));
+      assert.strictEqual(routed, 0);
     }).pipe(Effect.provide(layer)));
 
   it.effect("自動でやってよい範囲を決め直したら、待ち行列の Claude Code の作業も決め直しに行く（autonomy-policy.spec）", () =>

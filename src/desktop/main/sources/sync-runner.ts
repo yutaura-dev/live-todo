@@ -61,7 +61,8 @@ export class SyncRunner extends Context.Service<
     confirmRemoval(id: string): Effect.Effect<Reply<null>, StoreCorrupted>;
     /** 一度に大量に消えたのは間違いだとして、反映せずに止める */
     rejectRemoval(id: string): Effect.Effect<Reply<null>, StoreCorrupted>;
-    retryPending(): Effect.Effect<ReadonlyArray<string>, StoreCorrupted>;
+    /** 取り込んで未振り分けで置いた事実を振り分ける（Delivery.routePending。取り込みの回とは別に回す） */
+    routePending(onRouted: (changedTaskIds: ReadonlyArray<string>) => Effect.Effect<void>): Effect.Effect<void, StoreCorrupted>;
     /** 取り込む範囲を変えた（account.spec の changeScope）。範囲の外になった事実は消し、広げたなら初めの取り込みからやり直す */
     rescope(accountId: string, outOfScope: ReadonlyArray<string>, widened: boolean): Effect.Effect<void, StoreCorrupted>;
   }
@@ -250,7 +251,7 @@ export class SyncRunner extends Context.Service<
           }),
         ).pipe(Effect.provideService(DocumentStore, docs));
 
-      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, rescope, retryPending: () => delivery.retryPending() });
+      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, rescope, routePending: (onRouted) => delivery.routePending(onRouted) });
     }),
   );
 }
