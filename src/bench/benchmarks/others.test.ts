@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { probability } from "../../llm/decision/test-double.js";
+import { arrivalImpactCases } from "../datasets/others/arrival-impact.js";
 import { answered, unanswered } from "../../llm/shared/answer.js";
 import {
   arrivalImpactOutcome,
@@ -23,12 +24,13 @@ describe("残りの問いの答えを、アプリの振る舞いにする", () =
     const p = (x: number) => answered({ probability: x });
     assert.deepStrictEqual(
       [
-        arrivalImpactOutcome({ stateChanges: p(0.1), needsRewrite: p(0.1) }),
-        arrivalImpactOutcome({ stateChanges: p(0.9), needsRewrite: p(0.9) }),
-        arrivalImpactOutcome({ stateChanges: p(0.1), needsRewrite: p(0.9) }),
-        arrivalImpactOutcome({ stateChanges: p(0.5), needsRewrite: p(0.1) }),
+        arrivalImpactOutcome({ nothingLeft: p(0.1), stateChanges: p(0.1), needsRewrite: p(0.1) }),
+        arrivalImpactOutcome({ nothingLeft: p(0.9), stateChanges: p(0.9), needsRewrite: p(0.9) }),
+        arrivalImpactOutcome({ nothingLeft: p(0.1), stateChanges: p(0.9), needsRewrite: p(0.9) }),
+        arrivalImpactOutcome({ nothingLeft: p(0.1), stateChanges: p(0.1), needsRewrite: p(0.9) }),
+        arrivalImpactOutcome({ nothingLeft: p(0.1), stateChanges: p(0.5), needsRewrite: p(0.1) }),
       ],
-      ["何も変えない", "列を変え、今の状況は Generation が書く", "Generation が書く", "今の状況に「確かめる」を書く"],
+      ["何も変えない", "もう要らなくなったとして終える", "列が変わるかを確かめる", "Generation が書く", "今の状況に「確かめる」を書く"],
     );
   });
 
@@ -82,5 +84,13 @@ describe("残りの問いの答えを、アプリの振る舞いにする", () =
 describe("残りの問いのベンチマークのデータ", () => {
   it("作ったデータは、どの問いもデータの決まりを満たす（過学習の検査を含む）", () => {
     for (const benchmark of otherBenchmarks()) assert.deepStrictEqual(benchmark.check(), [], benchmark.name);
+  });
+});
+
+describe("実データのケース（残りの問い）", () => {
+  it("届いた事実で何が変わるかには、その問いの実データのケースも足す", () => {
+    const real = { benchmark: "task.arrival-impact", case: { ...arrivalImpactCases[0]!, id: "arr-real-01", origin: "実データ" as const } };
+    const arrival = otherBenchmarks({ real: [real] }).find((b) => b.name === "task.arrival-impact")!;
+    assert.isTrue(arrival.cases.some((c) => c.id === "arr-real-01"));
   });
 });
