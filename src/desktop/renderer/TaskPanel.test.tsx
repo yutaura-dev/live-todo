@@ -9,6 +9,7 @@ afterEach(cleanup);
 
 const task: TaskView = {
   id: "t1",
+  number: 12,
   title: "ログインを直す",
   brief: null,
   status: "やること",
@@ -28,6 +29,13 @@ const task: TaskView = {
   history: [],
   createdAt: "2026-11-28T09:00:00.000Z",
 };
+
+describe("TaskPanel の見出し", () => {
+  it("Task の番号を出す", () => {
+    render(<TaskPanel task={task} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+    screen.getByText("#12");
+  });
+});
 
 describe("TaskPanel の事実", () => {
   it("事実ごとに、この Task から外せる（task.spec の detachFact）", () => {

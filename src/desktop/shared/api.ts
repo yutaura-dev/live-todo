@@ -57,6 +57,8 @@ export type PriorityView = typeof PriorityView.Type;
 
 export const BoardCard = Schema.Struct({
   id: Schema.String,
+  /** 画面で Task を指す番号（#12 の形で見せる。task.spec の number） */
+  number: Schema.NullOr(Schema.Number),
   title: Schema.String,
   status: TaskStatus,
   mark: Mark,
@@ -106,6 +108,7 @@ export const RecurringScheduleInput = Schema.Struct({
 });
 export const TaskView = Schema.Struct({
   id: Schema.String,
+  number: Schema.NullOr(Schema.Number),
   title: Schema.String,
   brief: Schema.NullOr(Schema.String),
   status: TaskStatus,

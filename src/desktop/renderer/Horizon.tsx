@@ -1,3 +1,4 @@
+import { TaskNumber } from "./TaskNumber.js";
 import type { CSSProperties } from "react";
 import { ScreenHead } from "../../design/AppShell.js";
 import { Button, Icon, Pill } from "../../design/components.js";
@@ -58,7 +59,7 @@ function Band(props: {
   const title = GROUP_TITLES[group.key];
   const open = (card: BoardCard) => (
     <button type="button" className="ui-task-open" aria-current={props.selectedId === card.id ? "true" : undefined} onClick={() => props.onOpen(card.id)}>
-      {card.title}
+      <TaskNumber number={card.number} hidden /> {card.title}
     </button>
   );
   const marks = (card: BoardCard) => card.mark !== "なし" && <Pill tone={card.mark === "新着" ? "ruri" : "seiji"}>{card.mark === "新着" ? "新着" : "更新"}</Pill>;

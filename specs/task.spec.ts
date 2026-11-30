@@ -25,6 +25,12 @@ export type Task = {
   completion: Completion;
   /** Task を見分ける ID */
   id: string;
+  /**
+   * 画面で Task を指す番号（#12 のように見せる。ボードのカードと Task の画面の見出しに出す）。
+   * 作った順に 1 から振り、あとから変えない。ほかの Task と重ならない（作るときに、それまでの最大に 1 を足す）。
+   * ID とは別に持つ理由: ID は重ならないことだけを決めた長い文字列で、人が口にしたり覚えたりできないため
+   */
+  number: number;
   /** 何をするか（Source の言葉ではなく、自分にとっての意味で） */
   title: string;
   /** 今の状況と次の一手 */
@@ -160,6 +166,7 @@ const created: Task = {
   pendingReason: null,
   completion: "未定",
   id: "t1",
+  number: 1,
   title: "依存更新の PR を確かめて merge する",
   brief: null,
   plan: null,
@@ -513,6 +520,8 @@ export const inputs = {
 
 export const invariants = {
   "終わり方を持つのは、終わった Task だけ": (task: Task) => (task.status === "終わった") === (task.closure !== null),
+  "番号は 1 からの整数": (task: Task) => Number.isInteger(task.number) && task.number >= 1,
+  "番号は、作ったあと変わらない": (before: Task, after: Task) => before.number === after.number,
 };
 
 /** 更新マークと新着（保存せず、履歴と最後に見た時刻から導いて見せる） */
@@ -740,6 +749,7 @@ export const scenarios = {
 };
 
 export const reviewed = {
+  "unused-field:number": "番号は画面で Task を指すためのもので、どの操作の可否にも使わない（作るときに振るだけ）。作ったあと変わらないことを、不変条件で確かめるために読んでいる",
   "equivalent-states:終わった · { outcome: done, reason: 自分で完了にした } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: dismissed, reason: 絞り込みの外になった } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: dismissed, reason: もう要らなくなった } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: merged } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: done, reason: 自分で完了にした } · pendingReason=なし · 満たした · recurringDraft=なし/終わった · { outcome: dismissed, reason: 絞り込みの外になった } · pendingReason=なし · 満たした · recurringDraft=なし/終わった · { outcome: dismissed, reason: もう要らなくなった } · pendingReason=なし · 満たした · recurringDraft=なし/終わった · { outcome: done, reason: 完了条件を満たした } · pendingReason=なし · 満たした · recurringDraft=なし/終わった · { outcome: merged } · pendingReason=なし · 満たした · recurringDraft=なし": "終わった Task は、どう終わったか（やり終えた・やらないことにした・まとめた）・完了条件の記録を見せるだけで、できること（やり直す）は同じ（自分で片付けた Task は AI では戻らない、だけが違う）",
   "equivalent-states:終わった · { outcome: dismissed, reason: 自分で片付けた } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: dismissed, reason: 自分で片付けた } · pendingReason=なし · 満たした · recurringDraft=なし": "終わった Task は、どう終わったか（やり終えた・やらないことにした・まとめた）・完了条件の記録を見せるだけで、できること（やり直す）は同じ（自分で片付けた Task は AI では戻らない、だけが違う）",
   "equivalent-states:終わった · { outcome: done, reason: 自分で完了にした } · pendingReason=なし · 未定 · {…}/終わった · { outcome: dismissed, reason: 絞り込みの外になった } · pendingReason=なし · 未定 · {…}/終わった · { outcome: dismissed, reason: もう要らなくなった } · pendingReason=なし · 未定 · {…}/終わった · { outcome: merged } · pendingReason=なし · 未定 · {…}/終わった · { outcome: done, reason: 自分で完了にした } · pendingReason=なし · 満たした · {…}/終わった · { outcome: dismissed, reason: 絞り込みの外になった } · pendingReason=なし · 満たした · {…}/終わった · { outcome: dismissed, reason: もう要らなくなった } · pendingReason=なし · 満たした · {…}/終わった · { outcome: done, reason: 完了条件を満たした } · pendingReason=なし · 満たした · {…}/終わった · { outcome: merged } · pendingReason=なし · 満たした · {…}": "終わった Task は、どう終わったか（やり終えた・やらないことにした・まとめた）・完了条件の記録を見せるだけで、できること（やり直す）は同じ（自分で片付けた Task は AI では戻らない、だけが違う）",

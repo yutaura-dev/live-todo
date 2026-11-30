@@ -44,7 +44,7 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       const service = yield* TaskService;
       const created = yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       assert.deepStrictEqual(created.ok ? { id: created.value.id, status: created.value.status, mark: created.value.mark } : created, { id: "t1", status: "やること", mark: "新着" });
-      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", title: "請求書を送る", status: "やること", mark: "新着", due: null, blocksOthers: false, priority: undecided, sources: [] }] });
+      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", number: 1, title: "請求書を送る", status: "やること", mark: "新着", due: null, blocksOthers: false, priority: undecided, sources: [] }] });
     }).pipe(Effect.provide(layer)));
 
   it.effect("開くと新着が消え、完了にすると終わった列に移る", () =>
@@ -53,7 +53,16 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       yield* service.command({ _tag: "ViewTask", id: "t1" });
       yield* service.command({ _tag: "CompleteTask", id: "t1" });
-      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", title: "請求書を送る", status: "終わった", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] }] });
+      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", number: 1, title: "請求書を送る", status: "終わった", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] }] });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("Task の画面にも、作った順の番号を出す", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      const second = yield* service.command({ _tag: "CreateTask", title: "PR を見る", brief: null });
+      const viewed = yield* service.task("t2");
+      assert.deepStrictEqual([second.ok && second.value.number, viewed.ok && viewed.value.number], [2, 2]);
     }).pipe(Effect.provide(layer)));
 
   it.effect("やらないことにした Task は、ボードから消える", () =>
