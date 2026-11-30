@@ -25,6 +25,7 @@ import { Receiver } from "../ingest/receiver.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { Planner } from "../plan/planner.js";
+import { SlackLogin } from "./slack-login.js";
 import { AccountService, accounts } from "./account-service.js";
 import { SecretVault } from "../secrets/secret-vault.js";
 import { SourceFetchError, SourceGateway } from "./gateway.js";
@@ -54,7 +55,7 @@ function layerWith(
   wrapDelivery: (real: Delivery["Service"]) => Delivery["Service"] = (real) => real,
 ) {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: (_account, cursor) => fetch(cursor) }));
+  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), githubRepositories: () => Effect.succeed(Option.none()), gmailSignIn: () => Effect.succeed(false), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: (_account, cursor) => fetch(cursor) }));
   const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest({ [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }), ...scripts.decisions }).layer, generationTest(scripts.generation).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway, SecretVault.memory()).pipe(Layer.provideMerge(stores));
@@ -63,7 +64,7 @@ function layerWith(
   const ingestor = Ingestor.layer.pipe(Layer.provide(deps));
   const receiver = Receiver.layer.pipe(Layer.provide(deps));
   const delivery = Layer.effect(Delivery, Effect.gen(function* () { return wrapDelivery(yield* Delivery); })).pipe(Layer.provide(Delivery.layer.pipe(Layer.provide(Layer.mergeAll(deps, router, receiver)))));
-  return Layer.mergeAll(SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(deps, ingestor, delivery))), AccountService.layer.pipe(Layer.provide(deps))).pipe(Layer.provideMerge(router));
+  return Layer.mergeAll(SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(deps, ingestor, delivery))), AccountService.layer.pipe(Layer.provide(Layer.mergeAll(deps, SlackLogin.unavailable)))).pipe(Layer.provideMerge(router));
 }
 
 const slackSession = { token: Redacted.make("xoxc-test"), cookie: Redacted.make("xoxd-test") };
@@ -742,4 +743,32 @@ describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Gma
       assert.deepStrictEqual([reply.ok, yield* statusOfGmail], [false, "つなぎ直しが要る"]);
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, () => Option.some(world.email))));
   });
+});
+
+describe(specOf(AccountSpec.changeScope) + "（範囲を変えたあとの取り込み）", () => {
+  it.effect("範囲を狭めたら、範囲から外れた事実を範囲の外になったとして消す（source-item.spec の remove）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      const changed = yield* (yield* AccountService).changeScope("github-work", ["acme/api"]);
+      if (!changed.ok) return assert.fail(changed.reason);
+      assert.deepStrictEqual(changed.value.outOfScope, ["pr42"]);
+      yield* (yield* SyncRunner).rescope("github-work", changed.value.outOfScope, changed.value.widened);
+      const item = Option.getOrThrow(yield* (yield* SourceItemStore).findByExternal("github-work", "pr42"));
+      assert.strictEqual(item.presence, "消えた");
+      assert.strictEqual(yield* (yield* SourceItemStore).countPresent("github-work"), 0);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: { since: "2026-11-28T00:00:00Z" } })))));
+
+  it.effect("範囲を広げたら、カーソルを捨てて、初めの取り込みからやり直す（新しい範囲の、前から開いているものを取り込む）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const service = yield* AccountService;
+      yield* service.changeScope("github-work", ["acme/api"]);
+      yield* (yield* SyncRunner).runOnce();
+      const widened = yield* service.changeScope("github-work", null);
+      if (!widened.ok) return assert.fail(widened.reason);
+      yield* (yield* SyncRunner).rescope("github-work", widened.value.outOfScope, widened.value.widened);
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.isNull(record.cursor);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: { since: "2026-11-28T00:00:00Z" } })))));
 });

@@ -177,7 +177,7 @@ export function App({ api }: { api: LiveTodoApi }) {
             onClose={() => setSelected(null)} />}
     >
       {ai === null ? null : locked || view === "設定" ? (
-        <Settings settings={ai} onConfigure={configureAi} accounts={inbox.accounts} autonomy={inbox.autonomy} onInbox={sendInbox} />
+        <Settings settings={ai} onConfigure={configureAi} accounts={inbox.accounts} autonomy={inbox.autonomy} onInbox={sendInbox} onAccount={(command) => api.account(command)} />
       ) : view === "提案" ? (
         <Proposals inbox={inbox} openTasks={cards.filter((card) => card.status === "やること")} onCommand={(command) => void sendInbox(command)} />
       ) : view === "承認" ? (

@@ -4,7 +4,7 @@ import { Effect, Layer } from "effect";
 import { StoreDatabase } from "../../store/database.js";
 import { StoreCorrupted } from "../../store/task-store.js";
 import { AgentService } from "./agent/agent-service.js";
-import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, syncOnce } from "./ipc.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, syncOnce } from "./ipc.js";
 import { WatchService } from "./watch/watch-service.js";
 import { AccountService } from "./sources/account-service.js";
 import { WriteService } from "./writes/write-service.js";
@@ -143,7 +143,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const accounts = yield* AccountService;
       const forgotten: string[] = [];
       const reply = yield* handleInbox({ _tag: "RemoveAccount", id: "github-me" }).pipe(
-        Effect.provideService(AccountService, AccountService.of({ ...accounts, remove: () => Effect.succeed({ ok: true, value: { id: "github-me", label: "me", origin: "github://me@github.com", status: "外した", problem: null, secret: "まだ" } } as const) })),
+        Effect.provideService(AccountService, AccountService.of({ ...accounts, remove: () => Effect.succeed({ ok: true, value: { id: "github-me", label: "me", origin: "github://me@github.com", who: "me@github.com", scopeText: "自分が関わる PR・issue すべて", repositories: null, status: "外した", problem: null, secret: "まだ" } } as const) })),
         Effect.provideService(WriteService, WriteService.of({ ...writes, forgetAccount: (origin) => Effect.sync(() => void forgotten.push(origin)) })),
       );
       assert.deepStrictEqual([reply.ok, forgotten], [true, ["github://me@github.com"]]);
@@ -187,5 +187,29 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       assert.deepStrictEqual(defined.ok ? defined.value.rules.map((rule) => rule.title) : defined, ["請求書を送る"]);
       assert.deepStrictEqual(yield* (yield* TaskService).board().pipe(Effect.map((board) => (board.ok ? board.value.map((card) => card.title) : board))), ["請求書を送る（11 月分）"]);
       assert.deepStrictEqual(yield* handleRecurring({ _tag: "PauseRecurring", id: "nope" }), { ok: false, reason: "定期の Task が見つかりません" });
+    }).pipe(Effect.provide(layer)));
+});
+
+describe("IPC（アカウントをつなぐ・範囲を変える・外す前の確かめ）", () => {
+  it.effect("つなぐ操作も、形を確かめてから AccountService に渡す", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* handleAccount({ _tag: "ConnectGitHub", token: 42 }), { ok: false, reason: "操作の形が正しくありません" });
+      assert.deepStrictEqual(yield* handleAccount({ _tag: "ConnectGitHub", token: " " }), { ok: false, reason: "トークンを入れてください" });
+      assert.deepStrictEqual(yield* handleAccount({ _tag: "ConnectSlack", workspace: "" }), { ok: false, reason: "Slack のログインが終わりませんでした。ログイン画面をもう一度開いてください" });
+      assert.deepStrictEqual(yield* handleAccount({ _tag: "RemovalPreview", id: "nope" }), { ok: false, reason: "アカウントが見つかりません" });
+      assert.deepStrictEqual(yield* handleAccount({ _tag: "ScopePreview", id: "nope", repositories: ["acme/*"] }), { ok: false, reason: "アカウントが見つかりません" });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("つないだ相手を足す・やめる・範囲を変える操作は、受信箱の操作として受け取る", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* handleInbox({ _tag: "FinishAddAccount", pendingId: "pending-9", label: "", repositories: null }), { ok: false, reason: "つないだときの情報が見つかりません。もう一度つないでください" });
+      assert.isTrue((yield* handleInbox({ _tag: "CancelAddAccount", pendingId: "pending-9" })).ok);
+      assert.deepStrictEqual(yield* handleInbox({ _tag: "ChangeAccountScope", id: "nope", repositories: null }), { ok: false, reason: "アカウントが見つかりません" });
+      assert.deepStrictEqual(yield* handleInbox({ _tag: "ReconnectSlackWithLogin", id: "nope" }), { ok: false, reason: "アカウントが見つかりません" });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("名前（英小文字）を添えて足す古い操作は、もう受け取らない", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* handleInbox({ _tag: "AddGitHubAccount", key: "work", label: "x", token: "ghp" }), { ok: false, reason: "操作の形が正しくありません" });
     }).pipe(Effect.provide(layer)));
 });

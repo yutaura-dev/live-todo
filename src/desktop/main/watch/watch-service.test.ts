@@ -25,6 +25,7 @@ import { Receiver } from "../ingest/receiver.js";
 import { Router } from "../ingest/router.js";
 import { connect as connectAccount, reject } from "../../../domain/account/account.js";
 import { AccountService, accounts } from "../sources/account-service.js";
+import { SlackLogin } from "../sources/slack-login.js";
 import { SourceGateway } from "../sources/gateway.js";
 import { SecretVault } from "../secrets/secret-vault.js";
 import { ConditionChecker, type ConditionVerdict } from "./condition-checker.js";
@@ -51,7 +52,7 @@ const involved = Layer.succeed(
       }),
   }),
 );
-const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => Effect.succeed(Option.some({ login: "me", teams: [] })), gmailEmail: () => Effect.succeed(Option.none()), slackUser: () => Effect.succeed(Option.none()), fetch: () => Effect.succeed({ changes: [], nextCursor: null }) }));
+const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => Effect.succeed(Option.some({ login: "me", teams: [] })), githubRepositories: () => Effect.succeed(Option.none()), gmailSignIn: () => Effect.succeed(false), gmailEmail: () => Effect.succeed(Option.none()), slackUser: () => Effect.succeed(Option.none()), fetch: () => Effect.succeed({ changes: [], nextCursor: null }) }));
 const checker = Layer.succeed(
   ConditionChecker,
   ConditionChecker.of({
@@ -87,7 +88,7 @@ const layer = Layer.suspend(() => {
   const receiver = Receiver.layer.pipe(Layer.provide(planner));
   const delivery = Delivery.layer.pipe(Layer.provide(Layer.mergeAll(planner, router, receiver)));
   const ingestor = Ingestor.layer.pipe(Layer.provide(planner));
-  const accountsLayer = AccountService.layer.pipe(Layer.provide(planner));
+  const accountsLayer = AccountService.layer.pipe(Layer.provide(Layer.mergeAll(planner, SlackLogin.unavailable)));
   return WatchService.layer.pipe(Layer.provideMerge(Layer.mergeAll(planner, checker, involved, delivery, ingestor, accountsLayer)));
 });
 

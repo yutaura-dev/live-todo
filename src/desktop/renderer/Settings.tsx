@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ScreenHead } from "../../design/AppShell.js";
-import { Button, Icon, Pill, Problem } from "../../design/components.js";
-import type { AccountView, AiCommand, AiPlatformView, AiSettingsView, AutonomyView, InboxCommand } from "../shared/api.js";
-import { Accounts } from "./Accounts.js";
+import { Button, Icon, Pill, Problem, Spinner } from "../../design/components.js";
+import type { AccountCommand, AccountReply, AccountView, AiCommand, AiPlatformView, AiSettingsView, AutonomyView, InboxCommand, Reply } from "../shared/api.js";
+import { Accounts, needsAttention } from "./Accounts.js";
 import { Autonomy } from "./Autonomy.js";
 
 const ROLES = [
@@ -11,53 +11,128 @@ const ROLES = [
   { use: "agent", name: "Agent", description: "調査や修正などの込み入った作業" },
 ] as const;
 
-/** 設定（AI とアカウント）。AI 設定が使えるまでは、この画面だけを出す */
+const SECTIONS = ["AI", "自動でやってよい範囲", "アカウント"] as const;
+
+type UseView = AiSettingsView["uses"]["decisions"];
+const credentialOf = (view: UseView, platformId: string | undefined) => view.platforms.find((platform) => platform.id === platformId)?.credential ?? null;
+
+/**
+ * 設定（AI・自動でやってよい範囲・アカウント）。1 つの長い画面に並べ、左の目次で飛ぶ。AI 設定がそろうまでは、AI だけを開ける。
+ * タブで分けない理由: 設定は「上から順に整える」ことが多く、どこまで済んだかを 1 画面で見渡したいため（デザインの Settings と同じ）
+ */
 export function Settings(props: {
   settings: AiSettingsView;
   onConfigure: (command: AiCommand) => Promise<string | null>;
   accounts: ReadonlyArray<AccountView>;
   autonomy?: ReadonlyArray<AutonomyView>;
   onInbox: (command: InboxCommand) => Promise<string | null>;
+  onAccount: (command: AccountCommand) => Promise<Reply<AccountReply>>;
 }) {
   const { settings } = props;
+  const aiSection = useRef<HTMLElement>(null);
+  const setup = settings.status === "初期設定中";
+  const ready = ROLES.filter((role) => settings.uses[role.use].selected !== null).length;
+  const troubles = props.accounts.filter(needsAttention).length;
+  // 前の使い道で同じつなぎ先のキーを保存していれば、あとの使い道では「同じキー」と出す（置き換えるのは前の使い道で）
+  const savedCredentials = ROLES.map((role) => ({ name: role.name, label: credentialOf(settings.uses[role.use], settings.uses[role.use].selected?.platform)?.label ?? null }));
+  const fix = (use: string) => {
+    const role = aiSection.current?.querySelector<HTMLElement>(`[aria-label="${use}"]`);
+    (role?.querySelector<HTMLElement>("input[type=password]") ?? role?.querySelector<HTMLElement>("input") ?? role?.querySelector<HTMLElement>("select") ?? role)?.focus();
+  };
   return (
     <>
       <ScreenHead title="設定" />
-      {settings.status === "初期設定中" && (
-        <div className="ui-notice" role="alert">
-          <p>AI の 3 つの使い道をすべて設定して確かめるまで、アプリは使えません</p>
+      {setup && (
+        <div className="ui-notice ui-setup" role="status">
+          <div className="ui-stack-4">
+            <p className="ui-list-title">AI の 3 つの使い道をそろえると、アプリを使えます</p>
+            <p className="ui-sub">ほかの設定は、そろってから開けます</p>
+          </div>
+          <div className="ui-setup-meter" aria-label={`3 つのうち ${ready} つを確かめた`}>
+            {ROLES.map((role) => (
+              <span key={role.use} className={settings.uses[role.use].selected !== null ? "ui-setup-meter-on" : undefined} />
+            ))}
+            <span className="ui-sub ui-num" aria-hidden="true">
+              {ready} / {ROLES.length}
+            </span>
+          </div>
         </div>
       )}
       {settings.problem && (
-        <Problem title={`${settings.problem.use} の認証が通りません（${settings.problem.reason}）`}>
-          <p>直すまで、取り込み・判定・AI の作業を止めています。API キーを確かめて、確かめ直してください</p>
+        <Problem
+          title={`${settings.problem.use} の認証が通りません（${settings.problem.reason}）`}
+          actions={
+            <Button tone="primary" size="sm" onClick={() => fix(settings.problem?.use ?? "")}>
+              {settings.problem.use} を直す
+            </Button>
+          }
+        >
+          <p>直すまで、取り込み・判定・AI の作業を止めています</p>
         </Problem>
       )}
-      <section className="ui-settings-section" aria-labelledby="settings-ai">
-        <h2 id="settings-ai" className="ui-settings-title">
-          AI
-        </h2>
-        <p className="ui-sub">会社の PC には、会社が許可した AI だけを設定してください。使い道ごとに、プラットフォーム・モデル・認証情報の順に選びます。API キーはつなぎ先（OpenAI・Anthropic・Azure）ごとに 1 つ、この Mac のキーチェーンで暗号化して預かります（預けたあとは画面に出しません）</p>
-        <ul className="ui-roles">
-          {ROLES.map((role) => (
-            <Role key={role.use} role={role} view={settings.uses[role.use]} broken={settings.problem?.use === role.name} onConfigure={props.onConfigure} />
-          ))}
-        </ul>
-      </section>
-      {settings.status === "使える" && props.autonomy && props.autonomy.length > 0 && <Autonomy rows={props.autonomy} onInbox={props.onInbox} />}
-      {settings.status === "使える" && <Accounts accounts={props.accounts} onCommand={props.onInbox} />}
+      <div className="ui-settings">
+        <nav className="ui-settings-nav" aria-label="設定の項目">
+          {SECTIONS.map((section) =>
+            setup && section !== "AI" ? (
+              <span key={section} className="ui-settings-nav-off" aria-disabled="true">
+                {section}
+              </span>
+            ) : (
+              <a key={section} href={`#settings-${section}`}>
+                {section}
+                {section === "アカウント" && troubles > 0 && (
+                  <span className="ui-settings-count ui-num" aria-label={`直すものが ${troubles} 件`}>
+                    {troubles}
+                  </span>
+                )}
+              </a>
+            ),
+          )}
+        </nav>
+        <div className="ui-settings-body">
+          <section ref={aiSection} id="settings-AI" className="ui-settings-section" aria-labelledby="settings-ai">
+            <div className="ui-stack-4">
+              <h2 id="settings-ai" className="ui-settings-title">
+                AI
+              </h2>
+              <p className="ui-sub">
+                会社の PC には、会社が許可した AI だけを設定してください。使い道ごとに、プラットフォーム・モデル・認証情報の順に選びます。API キーはつなぎ先（OpenAI・Anthropic・Azure）ごとに 1 つ、この Mac のキーチェーンで暗号化して預かります（預けたあとは画面に出しません）
+              </p>
+            </div>
+            <ul className="ui-roles">
+              {ROLES.map((role, index) => (
+                <Role
+                  key={role.use}
+                  role={role}
+                  view={settings.uses[role.use]}
+                  broken={settings.problem?.use === role.name}
+                  earlier={savedCredentials.slice(0, index)}
+                  onConfigure={props.onConfigure}
+                />
+              ))}
+            </ul>
+          </section>
+          {!setup && (
+            <>
+              <Autonomy rows={props.autonomy ?? []} onInbox={props.onInbox} />
+              <Accounts accounts={props.accounts} onCommand={props.onInbox} onAccount={props.onAccount} />
+            </>
+          )}
+        </div>
+      </div>
     </>
   );
 }
 
 /** 選び直したプラットフォームで、最初に入れておくモデル（保存したものと同じプラットフォームなら、保存したモデル） */
-const initialModel = (view: AiSettingsView["uses"]["decisions"], platform: AiPlatformView | undefined) =>
+const initialModel = (view: UseView, platform: AiPlatformView | undefined) =>
   platform?.model == null ? "" : view.selected?.platform === platform.id && view.selected.model !== null ? view.selected.model : (platform.model.candidates[0] ?? "");
 
 function Role(props: {
   role: (typeof ROLES)[number];
-  view: AiSettingsView["uses"]["decisions"];
+  view: UseView;
   broken: boolean;
+  earlier: ReadonlyArray<{ name: string; label: string | null }>;
   onConfigure: (command: AiCommand) => Promise<string | null>;
 }) {
   const { role, view } = props;
@@ -67,10 +142,13 @@ function Role(props: {
   const storedEndpoint = platform?.credential?.endpoint?.value ?? "";
   const [endpoint, setEndpoint] = useState(storedEndpoint);
   const [apiKey, setApiKey] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [replacing, setReplacing] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const state = view.selected === null ? "missing" : props.broken ? "broken" : "ok";
   const credential = platform?.credential ?? null;
+  const sharedWith = credential === null ? undefined : props.earlier.find((other) => other.label === credential.label)?.name;
+  const askKey = credential !== null && (!credential.keyStored || replacing || props.broken || failed !== null);
+  const state = checking ? "checking" : failed !== null || props.broken ? "broken" : view.selected === null ? "missing" : "ok";
   const id = `ai-${role.use}`;
   const modelMissing = platform?.model != null && model.trim() === "";
   const keyMissing = credential !== null && !credential.keyStored && apiKey.trim() === "";
@@ -82,7 +160,8 @@ function Role(props: {
     setModel(initialModel(view, chosen));
     setEndpoint(chosen?.credential?.endpoint?.value ?? "");
     setApiKey("");
-    setProblem(null);
+    setReplacing(false);
+    setFailed(null);
   };
 
   const check = async () => {
@@ -99,9 +178,24 @@ function Role(props: {
     };
     // 通っても通らなくても、入れたキーは画面に残さない（通らなければ貼り付け直してもらう）
     setApiKey("");
-    setProblem(await props.onConfigure(command));
+    const problem = await props.onConfigure(command);
+    setFailed(problem);
+    if (problem === null) setReplacing(false);
     setChecking(false);
   };
+
+  const label =
+    state === "checking"
+      ? "確かめています…"
+      : props.broken
+        ? "置き換えて確かめる"
+        : askKey
+          ? "確かめて保存する"
+          : state === "ok"
+            ? "確かめ直す"
+            : state === "broken"
+              ? "もう一度確かめる"
+              : "確かめて使う";
 
   return (
     <li className={`ui-role ui-role--${state}`} aria-label={role.name}>
@@ -114,15 +208,14 @@ function Role(props: {
           </span>
         )}
         {state === "missing" && <Pill tone="ruri">まだ設定していない</Pill>}
-        {state === "broken" && <Pill tone="bengara">認証が通らない</Pill>}
+        {state === "checking" && <Spinner label="確かめています" />}
+        {state === "broken" && <Pill tone="bengara">{failed !== null ? "通らなかった" : "認証が通らない"}</Pill>}
       </div>
       <p className="ui-sub">{role.description}</p>
       <div className="ui-field">
-        <label htmlFor={`${id}-platform`}>
-          プラットフォーム
-        </label>
+        <label htmlFor={`${id}-platform`}>プラットフォーム</label>
         <span className="ui-select">
-          <select id={`${id}-platform`} aria-label={`${role.name} のプラットフォーム`} value={platformId} onChange={(event) => choosePlatform(event.target.value)}>
+          <select id={`${id}-platform`} aria-label={`${role.name} のプラットフォーム`} value={platformId} disabled={checking} onChange={(event) => choosePlatform(event.target.value)}>
             <option value="" disabled>
               選んでください
             </option>
@@ -146,6 +239,7 @@ function Role(props: {
             autoComplete="off"
             spellCheck={false}
             value={model}
+            disabled={checking}
             onChange={(event) => setModel(event.target.value)}
           />
           <datalist id={`${id}-models`}>
@@ -156,7 +250,7 @@ function Role(props: {
           <p className="ui-sub">{platform.model.label === "デプロイメント名" ? "Azure で付けたデプロイメント名を入れてください" : "候補から選ぶか、候補にないモデル名を入れてください"}</p>
         </div>
       )}
-      {credential && credential.endpoint && (
+      {credential?.endpoint != null && (
         <div className="ui-field">
           <label htmlFor={`${id}-endpoint`}>{credential.label} のエンドポイント</label>
           <input
@@ -167,26 +261,54 @@ function Role(props: {
             spellCheck={false}
             placeholder="https://<リソース名>.openai.azure.com"
             value={endpoint}
+            disabled={checking}
             onChange={(event) => setEndpoint(event.target.value)}
           />
           <p className="ui-sub">API キーを送る先なので、Azure のホストだけを受け付けます。Decisions と Generation で同じものを使います</p>
         </div>
       )}
-      {credential && (
-        <div className="ui-field">
-          <label htmlFor={`${id}-key`}>{credential.label} の API キー</label>
-          <input id={`${id}-key`} className="ui-input" type="password" autoComplete="off" spellCheck={false} value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
-          <p className="ui-sub">
-            {credential.keyStored
-              ? `${credential.label} の API キーは預かっています。新しいキーを入れると、確かめて通ったときに置き換えます`
-              : `${credential.label} の API キーを入れてください。確かめて通ったときだけ預かります`}
+      {platform !== undefined && credential === null && <p className="ui-role-secret ui-sub">ターミナルで claude にログインしておく</p>}
+      {credential !== null &&
+        (askKey ? (
+          <div className="ui-field">
+            <label htmlFor={`${id}-key`}>{credential.label} の API キー</label>
+            <input
+              id={`${id}-key`}
+              className="ui-input ui-input--secret"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="貼り付ける"
+              value={apiKey}
+              aria-invalid={failed !== null}
+              disabled={checking}
+              onChange={(event) => setApiKey(event.target.value)}
+            />
+            <p className="ui-sub">
+              {credential.keyStored ? `${credential.label} の API キーは預かっています。新しいキーを入れると、確かめて通ったときに置き換えます` : `${credential.label} の API キーを入れてください。確かめて通ったときだけ預かります`}
+            </p>
+          </div>
+        ) : (
+          <p className="ui-role-secret ui-keychain">
+            <Icon name="lock" size={14} />
+            <span>
+              {credential.label} の API キーは保存済み{sharedWith !== undefined ? `（${sharedWith} と同じキー）` : ""}
+            </span>
+            {sharedWith === undefined && (
+              <button type="button" className="ui-text-button ui-push-end" onClick={() => setReplacing(true)}>
+                置き換える
+              </button>
+            )}
           </p>
+        ))}
+      {(failed !== null || props.broken) && (
+        <div className="ui-role-problem" role="alert">
+          <p className="ui-role-problem-title">
+            <Icon name="warn" size={14} />
+            {failed ?? "認証が通りません"}
+          </p>
+          {failed === null && <p className="ui-sub">新しいキーを貼り付けると、前のキーと置き換えます</p>}
         </div>
-      )}
-      {problem && (
-        <p className="ui-role-problem" role="alert">
-          {problem}
-        </p>
       )}
       <Button
         tone={state === "ok" ? "quiet" : "primary"}
@@ -195,7 +317,7 @@ function Role(props: {
         disabled={platform === undefined || checking || modelMissing || keyMissing || endpointMissing}
         onClick={() => void check()}
       >
-        {checking ? "確かめています" : state === "ok" ? "確かめ直す" : "確かめて使う"}
+        {label}
       </Button>
     </li>
   );
