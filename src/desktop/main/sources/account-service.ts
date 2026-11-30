@@ -190,7 +190,10 @@ export class AccountService extends Context.Service<
           // 確かめているあいだに外された・つなぎ直されたかもしれないので、確かめる前の写しではなく読み直したものをつなぐ
           const current = yield* accounts.find(id);
           if (Option.isNone(current)) return { ok: false, reason: "アカウントが見つかりません" } as const;
-          const connected = yield* connect(current.value, user, "通った").pipe(Effect.result);
+          const record = Option.getOrUndefined(yield* syncs.find(id));
+          // 止めている取り込みのうち想定外の応答で止めたのは、大量に消えたのを間違いとしたもの（sync.spec の rejectRemoval）だけ
+          const stopped = record?.status === "止めている" && record.lastError === "想定外の応答" ? "間違いとして止めている" : "止めていない";
+          const connected = yield* connect(current.value, user, "通った", stopped).pipe(Effect.result);
           if (connected._tag === "Failure") return { ok: false, reason: connected.failure.reason } as const;
           yield* accounts.save(connected.success);
           yield* resumeSync(id);

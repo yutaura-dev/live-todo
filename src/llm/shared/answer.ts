@@ -13,7 +13,7 @@ export const answered = <A>(value: A): Answered<A> => ({ _tag: "Answered", value
 export const unanswered = (reason: UnansweredReason): Unanswered => ({ _tag: "Unanswered", reason });
 
 /** AI に届かなかった理由。答えの中身とは関係がないので、次の同期でやり直す */
-export type UnreachableReason = "Authentication" | "Permission" | "RateLimit" | "Quota" | "Network" | "Provider" | "Request" | "Unknown";
+export type UnreachableReason = "Authentication" | "Permission" | "RateLimit" | "Quota" | "Network" | "Provider" | "InvalidResponse" | "Request" | "Unknown";
 export type Unreachable = { readonly _tag: "Unreachable"; readonly reason: UnreachableReason };
 
 /**
@@ -37,8 +37,10 @@ export function fromAiError(error: AiError.AiError): Unanswered | Unreachable {
     case "NetworkError":
       return { _tag: "Unreachable", reason: "Network" };
     case "InternalProviderError":
-    case "InvalidResponseError":
       return { _tag: "Unreachable", reason: "Provider" };
+    // 届かなかった側に入れるが、続けて壊れたら呼ぶ側が止められるよう、ほかの不調と分けておく
+    case "InvalidResponseError":
+      return { _tag: "Unreachable", reason: "InvalidResponse" };
     case "InvalidRequestError":
     case "UnsupportedSchemaError":
       return { _tag: "Unreachable", reason: "Request" };

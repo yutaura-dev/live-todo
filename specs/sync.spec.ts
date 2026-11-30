@@ -238,13 +238,7 @@ export const decisions = {
   },
 };
 
-export const questions = [
-  {
-    ask: "「大量に消えたのは間違い」で止めた取り込み（止めている・アカウントはつないでいる）は、どうやって再開するか？ rejectRemoval は「範囲や権限を直してつなぎ直したら再開する」とするが、account.spec の connect は「つないでいない・つなぎ直しが要るときだけ」なので、つないでいるアカウントはつなぎ直せない",
-    about: rejectRemoval,
-    note: "今の実装は、アカウントを外して足し直すと（restore → connect）続きのカーソルから再開する。つないでいるままつなぎ直せるようにするか、rejectRemoval でアカウントをつなぎ直しが要るにするか、取り込みだけを再開する操作を足すかを決めたい",
-  },
-];
+export const questions = [];
 
 export const scenarios = {
   "一度に大量に消えたら、反映を止めてユーザーに確かめる": [

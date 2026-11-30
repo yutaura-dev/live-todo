@@ -33,7 +33,7 @@ export type Task = {
   plan: Plan | null;
   /** 期日（ない・分からなければ null）。事実から Generation が読み取り、ユーザーが直すこともできる。優先度の材料になる */
   due: DueDate | null;
-  /** 自分の返事が他の人を止めているか（PR のレビュー・返信するだけのもの・自分がブロッカーになっているもの）。事実から Decisions が判定する。優先度の材料になる */
+  /** 自分の返事が他の人を止めているか（PR のレビュー・返信するだけのもの・自分がブロッカーになっているもの）。事実から Decisions が判定する。優先度の材料になる。Decisions が迷った・断ったときは、後回しにしないよう止めているとみなす */
   blocksOthers: boolean;
   /** この Task についての事実（Source Item）。事実とのつながりの持ち主は Task（振り分けが決めて、Task に持たせる）。1 つの事実を、いくつの Task が持ってもよい。事実が変わっても Task は直接は動かず、変化を受け取って Task の言葉に置き換える */
   sourceItemIds: string[];
@@ -215,6 +215,7 @@ export const actors: Record<string, Actor> = {
  * 自分で完了にする（いつでもできる）か、完了条件をすべて満たした。
  * 完了条件で自動で終えるのは、事実から計画に足した項目がすべて済んだときだけ。まだのものが残っていれば閉じずに、切り出しを提案する（足した項目が黙って消えないように）。
  * AI が作業中でも終えられる。画面では「作業を止めますか」と確かめ、終えたらアプリが作業をやめる（理由はやらなくなった）。
+ * 終えた Task のまだの Action Item は、やったことの記録として変えずに残す。その承認待ちの書き込みは取りやめ、承認させない（外へ書き込まない）。
  */
 export function complete(
   task: Task,
@@ -519,14 +520,15 @@ function translateBy(input: {
   届いたもの: "事実" | "書き込めなかった" | "AI の作業の成果";
   "Decisions の答え": "使わない" | "関係ない" | "列・終わり方が変わる" | "文章・計画が変わる" | "迷った（閾値の間・refusal・形に合わない）";
   "Generation の答え": "書けた" | "返らない・形に合わない";
-}): "規則で今の状況を書く" | "Generation が書く" | "列を変え、今の状況は Generation が書く" | "何も変えない" | "今の状況に「確かめる」を書く" {
+}): "規則で今の状況を書く" | "Generation が書く" | "何も変えない" | "今の状況に「確かめる」を書く" {
   if (input.届いたもの === "書き込めなかった") return "規則で今の状況を書く";
   const generated = input["Generation の答え"] === "書けた";
   if (input.届いたもの === "AI の作業の成果") return generated ? "Generation が書く" : "今の状況に「確かめる」を書く";
   const answer = input["Decisions の答え"];
   if (answer === "関係ない") return "何も変えない";
   if (!generated) return "今の状況に「確かめる」を書く";
-  if (answer === "列・終わり方が変わる") return "列を変え、今の状況は Generation が書く";
+  // どの列へ変えるかは AI に決めさせず、ユーザーが決める（AI が黙って Task を終える・戻すと、気づかないうちに todo が消える）
+  if (answer === "列・終わり方が変わる") return "今の状況に「確かめる」を書く";
   if (answer === "文章・計画が変わる") return "Generation が書く";
   return "今の状況に「確かめる」を書く";
 }
@@ -543,7 +545,7 @@ export const decisions = {
       { input: { 届いたもの: "書き込めなかった", "Decisions の答え": "使わない", "Generation の答え": "書けた" }, expect: "規則で今の状況を書く" },
       { input: { 届いたもの: "AI の作業の成果", "Decisions の答え": "使わない", "Generation の答え": "書けた" }, expect: "Generation が書く" },
       { input: { 届いたもの: "事実", "Decisions の答え": "関係ない", "Generation の答え": "書けた" }, expect: "何も変えない" },
-      { input: { 届いたもの: "事実", "Decisions の答え": "列・終わり方が変わる", "Generation の答え": "書けた" }, expect: "列を変え、今の状況は Generation が書く" },
+      { input: { 届いたもの: "事実", "Decisions の答え": "列・終わり方が変わる", "Generation の答え": "書けた" }, expect: "今の状況に「確かめる」を書く" },
       { input: { 届いたもの: "事実", "Decisions の答え": "文章・計画が変わる", "Generation の答え": "書けた" }, expect: "Generation が書く" },
       { input: { 届いたもの: "事実", "Decisions の答え": "迷った（閾値の間・refusal・形に合わない）", "Generation の答え": "書けた" }, expect: "今の状況に「確かめる」を書く" },
       { input: { 届いたもの: "AI の作業の成果", "Decisions の答え": "使わない", "Generation の答え": "返らない・形に合わない" }, expect: "今の状況に「確かめる」を書く" },
@@ -769,19 +771,7 @@ export const reviewed = {
 
 export const questions = [
   {
-    ask: "他の人を止めているかを Decisions が迷った・断られたとき、止めているとみなして今日中以上にするか、止めていないとして期日で決めるか、優先度をラベル未定にしてユーザーに聞くか（今は、後回しにしないよう止めているとみなしている）",
-    about: attachFact,
-  },
-  {
-    ask: "事実の変化で「列・終わり方が変わる」と判定したとき、どの列へ変えるか（もう要らなくなったとしてやらないことにする・まだ終わっていなかったとしてやり直す）を何で決めるか。Decisions に列ごとの問いを足すか、Generation の出力に列を持たせるか。決まるまでは列を変えず、今の状況に「確かめる」を書く",
-    about: receive,
-  },
-  {
     ask: "AI が、頼まれなくても自分から「定期の Task にしませんか」と下書きを置くのはいつか（似た Task が何回終わったら、など）。今は、ユーザーが Task の画面で頼んだときだけ置く",
     note: "自分から置くと、毎回の Task の画面に下書きが出て邪魔になるおそれがある。置く頃合いを決めるまでは、頼まれたときだけにする",
-  },
-  {
-    ask: "やり終えた（complete・finishCompletion）・まとめた（mergeInto）Task の、まだの Action Item はやらなくする（skip）か。dismiss は links で skip を決めているが、ほかの終わり方は決まっていない。今は Action Item は変えず、その承認待ちの書き込みだけを取りやめ、承認させない（fail closed）",
-    about: complete,
   },
 ];

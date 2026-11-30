@@ -84,7 +84,11 @@ export function initial(actor: Actor, kind: ProposalKind): TaskProposal {
   };
 }
 
-/** 関係する事実を足す（同じ件の事実が、受け入れる前に続けて届いた。新しい提案は作らない） */
+/**
+ * 関係する事実を足す（同じ件の事実が、受け入れる前に続けて届いた。新しい提案は作らない）
+ *
+ * 同じ件とみなすのは、同じ事実から出た、同じ種類・同じ寄せ先・同じ題の提案だけ。別の事実が同じ件かを AI に推し量らせると、別の依頼をまとめて黙って消すおそれがあるので、迷うものは別の提案にしてユーザーに見せる
+ */
 export function addFact(proposal: TaskProposal, actor: Actor): TaskProposal {
   ensure(actor.kind === "agent", "AI だけ");
   ensure(proposal.status === "提案中", "提案中のときだけ");
@@ -189,10 +193,6 @@ export const reviewed = {
 };
 
 export const questions = [
-  {
-    ask: "届いた事実が、すでにある提案と「同じ件」かを何で見分けるか（同じスレッド・同じ PR などの識別子か、Decisions に「この事実はこの提案と同じ件か」を聞くか）。決まるまでは、同じ事実から出た同じ題の提案だけを同じ件とみなし、ほかは別の提案にする",
-    about: addFact,
-  },
   {
     ask: "「確率が中間」の幅（提案にする範囲）と、確信が上がって自動で受け入れる閾値は、初めはいくつにするか？（提案が毎朝いくつも溜まるようなら、幅を狭める）",
     about: autoAccept,

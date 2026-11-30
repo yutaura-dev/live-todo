@@ -30,6 +30,8 @@ const guard = (operation: string) => (holds: boolean, reason: string) => (holds 
 export const initialSettings: AiSettings = { status: "初期設定中", uses: { decisions: null, generation: null, agent: null }, problem: null };
 
 /** 使い道を 1 つ設定する・選び直す・直す。3 つとも設定して確かめたら使える（認証が通らなかったものを直したときも） */
+const USE_KEY = { Decisions: "decisions", Generation: "generation", Agent: "agent" } as const satisfies Record<AiProblem["use"], AiUse>;
+
 export const configure = Effect.fn("AiSettings.configure")(function* (settings: AiSettings, actor: AiSettingsActor, use: AiUse, choice: Choice, check: "通った" | "通らない") {
   const ensure = guard("configure");
   yield* ensure(actor.kind === "user", "ユーザーだけ");
@@ -37,6 +39,8 @@ export const configure = Effect.fn("AiSettings.configure")(function* (settings: 
   const uses = { ...settings.uses, [use]: choice };
   const complete = uses.decisions !== null && uses.generation !== null && uses.agent !== null;
   if (!complete) return { ...settings, uses };
+  // 通らなかった使い道が残っているのに使えるに戻すと、次に呼ぶまで黙って動いてしまう
+  if (settings.status === "使えない" && settings.problem !== null && USE_KEY[settings.problem.use] !== use) return { ...settings, uses };
   return { status: "使える" as const, uses, problem: null };
 });
 
