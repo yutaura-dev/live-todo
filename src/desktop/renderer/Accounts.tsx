@@ -109,6 +109,7 @@ export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onComman
         <ScopeAndName
           connection={dialog.connection}
           onCommand={props.onCommand}
+          onAccount={props.onAccount}
           onDone={close}
           onBack={() => {
             forget(dialog.connection);
@@ -588,15 +589,23 @@ function RepositoryScope(props: { mode: "all" | "selected"; text: string; onMode
   );
 }
 
-function ScopeAndName(props: { connection: Connection; onCommand: OnCommand; onDone: () => void; onBack: () => void; onClose: () => void }) {
+function ScopeAndName(props: { connection: Connection; onCommand: OnCommand; onAccount: OnAccount; onDone: () => void; onBack: () => void; onClose: () => void }) {
   const { connection } = props;
   const [label, setLabel] = useState(connection.suggestedLabel);
   const [mode, setMode] = useState<"all" | "selected">("all");
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [repositories, setRepositories] = useState<ReadonlyArray<string> | null>(null);
+  const requested = useRef(false);
   const patterns = linesOf(text);
-  const matched = connection.repositories === null ? null : connection.repositories.filter((repository) => matches(patterns, repository));
+  const matched = repositories === null ? null : repositories.filter((repository) => matches(patterns, repository));
+  // 一覧は範囲を選んだときに初めて頼む（つなぐ段で取りに行くと、リポジトリが多いアカウントで待たせるため）
+  useEffect(() => {
+    if (mode !== "selected" || requested.current || connection.source !== "github") return;
+    requested.current = true;
+    void props.onAccount({ _tag: "PendingRepositories", pendingId: connection.pendingId }).then((reply) => setRepositories(reply.ok && reply.value._tag === "Repositories" ? reply.value.names : []));
+  }, [mode]);
   const add = async () => {
     setAdding(true);
     const result = await props.onCommand({ _tag: "FinishAddAccount", pendingId: connection.pendingId, label: label.trim(), repositories: connection.source === "github" && mode === "selected" ? patterns : null });
@@ -635,13 +644,15 @@ function ScopeAndName(props: { connection: Connection; onCommand: OnCommand; onD
           onText={setText}
           preview={
             mode === "selected" &&
-            matched !== null &&
-            patterns.length > 0 && (
+            patterns.length > 0 &&
+            (matched === null ? (
+              <span className="ui-sub">当てはまるリポジトリを数えています</span>
+            ) : (
               <span className="ui-sub">
                 当てはまるリポジトリ {matched.length}
                 {matched.length > 0 && `（${matched.slice(0, 3).join("・")}${matched.length > 3 ? " ほか" : ""}）`}
               </span>
-            )
+            ))
           }
         />
       )}

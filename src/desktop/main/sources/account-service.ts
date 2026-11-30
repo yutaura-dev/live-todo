@@ -1,4 +1,4 @@
-import { Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from "effect";
+import { Context, DateTime, Effect, Layer, Option, Redacted, Ref, Result, Schema } from "effect";
 import { Account, type AccountSecret, addAccount, changeScope as changeAccountScope, connect, removeAccount, restoreAccount } from "../../../domain/account/account.js";
 import { isRepositoryPattern, makeRepositoryFilter } from "../../../sources/github/repository-filter.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
@@ -7,6 +7,7 @@ import { SlackLogin } from "./slack-login.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
+import type { GitHubViewer } from "./github.js";
 import { GitHubScope, GmailScope, SlackScope, type SlackSession, SourceGateway } from "./gateway.js";
 import { SecretVault } from "../secrets/secret-vault.js";
 import { end, notifyFailure, restart, resume, type Sync, SyncError } from "../../../domain/sync/sync.js";
@@ -40,14 +41,13 @@ export type AccountConnection = {
   who: string;
   suggestedLabel: string;
   same: { id: string; label: string; status: Account["status"] } | null;
-  repositories: ReadonlyArray<string> | null;
 };
 
 /** 範囲を変える前に見せる数（リポジトリの一覧が取れなければ before・after は null） */
 export type ScopePreview = { before: number | null; after: number | null; sample: ReadonlyArray<string>; removedFacts: number };
 
 type Pending =
-  | { kind: "github"; key: string; suggestedLabel: string; token: Redacted.Redacted<string> }
+  | { kind: "github"; key: string; suggestedLabel: string; token: Redacted.Redacted<string>; viewer: GitHubViewer; repositories?: ReadonlyArray<string> }
   | { kind: "gmail"; key: string; suggestedLabel: string }
   | { kind: "slack"; key: string; suggestedLabel: string; workspace: string; userAgent: string; token: Redacted.Redacted<string>; cookie: Redacted.Redacted<string> };
 
@@ -150,7 +150,8 @@ export class AccountService extends Context.Service<
   {
     list(): Effect.Effect<ReadonlyArray<AccountView>, StoreCorrupted>;
     /** token: 画面で入れたトークン。確かめて通ったときだけ預かる */
-    addGitHub(input: { key: string; label: string; token: Redacted.Redacted<string>; repositories?: ReadonlyArray<string> | null }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
+    /** viewer: つなぐ段で確かめた持ち主（渡せば GitHub に確かめ直さない） */
+    addGitHub(input: { key: string; label: string; token: Redacted.Redacted<string>; repositories?: ReadonlyArray<string> | null; viewer?: GitHubViewer }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     /** gws でログインしている Gmail をつなぐ（トークンは gws が持つ） */
     addGmail(input: { key: string; label: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     /** Slack のワークスペースを、画面で入れたブラウザのセッションでつなぐ（ADR-0010）。確かめて通ったときだけ預かる */
@@ -170,6 +171,8 @@ export class AccountService extends Context.Service<
     /** つないだ相手を、名前と範囲を決めて足す（前に外したアカウントなら戻す）。名前が空なら、つないだ相手からの案を使う */
     finishAdd(pendingId: string, input: { label: string; repositories: ReadonlyArray<string> | null }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     cancelAdd(pendingId: string): Effect.Effect<void>;
+    /** つないだ GitHub のトークンで見えるリポジトリ（範囲を選ぶときに当てはまる数を見せるため。取れなければ空） */
+    pendingRepositories(pendingId: string): Effect.Effect<Reply<ReadonlyArray<string>>>;
     /** GitHub の取り込む範囲を変える。範囲の外になった事実（externalId）と、広げたか（初めの取り込みからやり直すか）を返す */
     changeScope(id: string, repositories: ReadonlyArray<string> | null): Effect.Effect<Reply<{ account: AccountView; outOfScope: ReadonlyArray<string>; widened: boolean }>, StoreCorrupted>;
     scopePreview(id: string, repositories: ReadonlyArray<string> | null): Effect.Effect<Reply<ScopePreview>, StoreCorrupted>;
@@ -210,7 +213,7 @@ export class AccountService extends Context.Service<
         Effect.forEach(entries, ([name, value]) => vault.put(name, value), { discard: true }).pipe(Effect.as(true), Effect.catchTag("SecretVaultError", () => Effect.succeed(false)));
       const withDocs = <A, E>(effect: Effect.Effect<A, E, DocumentStore>) => Effect.provideService(effect, DocumentStore, docs);
 
-      const addGitHub = (input: { key: string; label: string; token: Redacted.Redacted<string>; repositories?: ReadonlyArray<string> | null }) =>
+      const addGitHub = (input: { key: string; label: string; token: Redacted.Redacted<string>; repositories?: ReadonlyArray<string> | null; viewer?: GitHubViewer }) =>
         Effect.gen(function* () {
           if (!KEY.test(input.key)) return { ok: false, reason: "名前は英小文字・数字・ハイフンで書いてください" } as const;
           const repositories = normalizeRepositories(input.repositories ?? null);
@@ -220,8 +223,9 @@ export class AccountService extends Context.Service<
           if (token === undefined) return { ok: false, reason: "トークンを入れてください" } as const;
           // 預けられないトークンで外に問い合わせない（spec の connect は、確かめる前に断る）
           if (!(yield* vault.canStore)) return KEYCHAIN_UNAVAILABLE;
-          const checked = yield* gateway.githubViewer(token).pipe(Effect.result);
           const tokenRejected = { ok: false, reason: GITHUB_ENTERED_REJECTED } as const;
+          // つなぐ段で確かめたばかりなら、確かめ直さない（チームの一覧までたどるので、待たせることになる）
+          const checked = input.viewer === undefined ? yield* gateway.githubViewer(token).pipe(Effect.result) : Result.succeed(Option.some(input.viewer));
           if (checked._tag === "Failure")
             return checked.failure.reason === "トークンが通らない" ? tokenRejected : ({ ok: false, reason: `GitHub に届きませんでした（${checked.failure.reason}）。少しあとでもう一度足してください` } as const);
           const viewer = checked.success;
@@ -428,11 +432,8 @@ export class AccountService extends Context.Service<
           const viewer = checked.success.value;
           const origin = `github://${viewer.login}@github.com`;
           const same = yield* sameOf(origin);
-          const repositories = Option.getOrNull(yield* gateway.githubRepositories(token));
-          return yield* hold(
-            { kind: "github", key: yield* keyFor("github", viewer.login, same), suggestedLabel: `GitHub（${viewer.login}）`, token },
-            { who: whoOf(origin), same, repositories },
-          );
+          // リポジトリの一覧はここでは取らない（最大 10 ページたどるので、範囲を選ぶまで待たせない）
+          return yield* hold({ kind: "github", key: yield* keyFor("github", viewer.login, same), suggestedLabel: `GitHub（${viewer.login}）`, token, viewer }, { who: whoOf(origin), same });
         });
 
       const connectGmail = (input: { signIn: boolean }) =>
@@ -442,7 +443,7 @@ export class AccountService extends Context.Service<
           if (Option.isNone(email)) return { ok: false, reason: "Gmail を読めません。Google にサインインしてから、もう一度確かめてください" } as const;
           const origin = `gmail://${email.value}`;
           const same = yield* sameOf(origin);
-          return yield* hold({ kind: "gmail", key: yield* keyFor("gmail", email.value, same), suggestedLabel: `Gmail（${email.value}）` }, { who: whoOf(origin), same, repositories: null });
+          return yield* hold({ kind: "gmail", key: yield* keyFor("gmail", email.value, same), suggestedLabel: `Gmail（${email.value}）` }, { who: whoOf(origin), same });
         });
 
       const connectSlackSession = (input: { workspace: string; userAgent: string; token: Redacted.Redacted<string>; cookie: Redacted.Redacted<string>; team?: string }) =>
@@ -463,7 +464,7 @@ export class AccountService extends Context.Service<
           const name = workspace.replace(/\.slack\.com$/, "");
           return yield* hold(
             { kind: "slack", key: yield* keyFor("slack", name, same), suggestedLabel: `Slack（${input.team ?? name}）`, workspace, userAgent, token, cookie },
-            { who: whoOf(origin), same, repositories: null },
+            { who: whoOf(origin), same },
           );
         });
 
@@ -481,7 +482,7 @@ export class AccountService extends Context.Service<
           const label = input.label.trim() === "" ? entry.suggestedLabel : input.label.trim();
           const reply =
             entry.kind === "github"
-              ? yield* addGitHub({ key: entry.key, label, token: entry.token, repositories: input.repositories })
+              ? yield* addGitHub({ key: entry.key, label, token: entry.token, repositories: input.repositories, viewer: entry.viewer })
               : entry.kind === "gmail"
                 ? yield* addGmail({ key: entry.key, label })
                 : yield* addSlack({ key: entry.key, label, workspace: entry.workspace, userAgent: entry.userAgent, token: entry.token, cookie: entry.cookie });
@@ -491,6 +492,17 @@ export class AccountService extends Context.Service<
             return next;
           });
           return reply;
+        });
+
+      const pendingRepositories = (pendingId: string) =>
+        Effect.gen(function* () {
+          const entry = (yield* Ref.get(pending)).get(pendingId);
+          if (entry === undefined) return { ok: false, reason: "つないだときの情報が見つかりません。もう一度つないでください" } as const;
+          if (entry.kind !== "github") return { ok: true, value: [] as ReadonlyArray<string> } as const;
+          if (entry.repositories !== undefined) return { ok: true, value: entry.repositories } as const;
+          const repositories = Option.getOrElse(yield* gateway.githubRepositories(entry.token), () => [] as ReadonlyArray<string>);
+          yield* Ref.update(pending, (map) => (map.has(pendingId) ? new Map(map).set(pendingId, { ...entry, repositories }) : map));
+          return { ok: true, value: repositories } as const;
         });
 
       const cancelAdd = (pendingId: string) =>
@@ -573,6 +585,7 @@ export class AccountService extends Context.Service<
         connectSlackManually: (input) => withDocs(connectSlackSession(input)),
         finishAdd: (pendingId, input) => withDocs(finishAdd(pendingId, input)),
         cancelAdd,
+        pendingRepositories,
         changeScope: (id, repositories) => withDocs(changeScope(id, repositories)),
         scopePreview: (id, repositories) => withDocs(scopePreview(id, repositories)),
         removalPreview: (id) => withDocs(removalPreview(id)),

@@ -359,6 +359,8 @@ export const AccountCommand = Schema.Union([
   Schema.TaggedStruct("ConnectSlackManually", { workspace: Schema.String.check(Schema.isMaxLength(200)), userAgent: Schema.String.check(Schema.isMaxLength(1000)), token: SecretText, cookie: SecretText }),
   Schema.TaggedStruct("ScopePreview", { id: Id, repositories: Repositories }),
   Schema.TaggedStruct("RemovalPreview", { id: Id }),
+  /** つないだ GitHub で見えるリポジトリを読む（範囲で「選んだ組織・リポジトリだけ」を選んだときだけ。リポジトリが多いと時間がかかるため） */
+  Schema.TaggedStruct("PendingRepositories", { pendingId: Id }),
 ]);
 export type AccountCommand = typeof AccountCommand.Type;
 
@@ -371,8 +373,9 @@ export const AccountReply = Schema.Union([
     who: Schema.String,
     suggestedLabel: Schema.String,
     same: Schema.NullOr(Schema.Struct({ id: Schema.String, label: Schema.String, status: AccountStatus })),
-    repositories: Schema.NullOr(Schema.Array(Schema.String)),
   }),
+  /** つないだ GitHub のトークンで見えるリポジトリ（範囲を選ぶときに、当てはまる数を見せるため） */
+  Schema.TaggedStruct("Repositories", { names: Schema.Array(Schema.String) }),
   /** 範囲を変えたら当てはまるリポジトリの数（一覧が取れなければ null）と、範囲の外として消える事実の数 */
   Schema.TaggedStruct("ScopePreview", { before: Schema.NullOr(Schema.Number), after: Schema.NullOr(Schema.Number), sample: Schema.Array(Schema.String), removedFacts: Schema.Number }),
   Schema.TaggedStruct("RemovalPreview", { facts: Schema.Number, pendingWrites: Schema.Number }),

@@ -197,6 +197,7 @@ describe("IPC（アカウントをつなぐ・範囲を変える・外す前の�
       assert.deepStrictEqual(yield* handleAccount({ _tag: "ConnectGitHub", token: " " }), { ok: false, reason: "トークンを入れてください" });
       assert.deepStrictEqual(yield* handleAccount({ _tag: "ConnectSlack", workspace: "" }), { ok: false, reason: "Slack のログインが終わりませんでした。ログイン画面をもう一度開いてください" });
       assert.deepStrictEqual(yield* handleAccount({ _tag: "RemovalPreview", id: "nope" }), { ok: false, reason: "アカウントが見つかりません" });
+      assert.deepStrictEqual(yield* handleAccount({ _tag: "PendingRepositories", pendingId: "pending-9" }), { ok: false, reason: "つないだときの情報が見つかりません。もう一度つないでください" });
       assert.deepStrictEqual(yield* handleAccount({ _tag: "ScopePreview", id: "nope", repositories: ["acme/*"] }), { ok: false, reason: "アカウントが見つかりません" });
     }).pipe(Effect.provide(layer)));
 

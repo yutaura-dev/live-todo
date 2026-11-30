@@ -40,7 +40,7 @@ const account = (overrides: Partial<AccountView> = {}): AccountView => ({
 
 const connection = (overrides: Partial<Extract<AccountReply, { _tag: "Connection" }>> = {}): Reply<AccountReply> => ({
   ok: true,
-  value: { _tag: "Connection", pendingId: "pending-1", source: "github", who: "yutaura@github.com", suggestedLabel: "GitHub（yutaura）", same: null, repositories: ["acme/api", "acme/web", "acme/infra", "me/dotfiles"], ...overrides },
+  value: { _tag: "Connection", pendingId: "pending-1", source: "github", who: "yutaura@github.com", suggestedLabel: "GitHub（yutaura）", same: null, ...overrides },
 });
 
 function setup(options: {
@@ -257,7 +257,10 @@ describe("アカウントを足す（種類を選ぶ → つなぐ → 範囲と
   });
 
   it("GitHub は、トークンで相手を確かめてから、名前の案と範囲を決めて足す（英小文字の名前は聞かない）", async () => {
-    const { accountSent, inboxSent } = setup();
+    let listed: (reply: Reply<AccountReply>) => void = () => {};
+    const { accountSent, inboxSent } = setup({
+      account: (command) => (command._tag === "PendingRepositories" ? new Promise((resolve) => (listed = resolve)) : Promise.resolve(connection())),
+    });
     fireEvent.click(openAdd().getByRole("radio", { name: /^GitHub/ }));
     fireEvent.click(screen.getByRole("button", { name: "次へ" }));
     const connect = within(screen.getByRole("dialog", { name: "GitHub をつなぐ" }));
@@ -269,13 +272,17 @@ describe("アカウントを足す（種類を選ぶ → つなぐ → 範囲と
     fireEvent.click(connect.getByRole("button", { name: "確かめて次へ" }));
     const scope = within(await screen.findByRole("dialog", { name: "範囲と名前を決める" }));
     assert.deepStrictEqual(accountSent, [{ _tag: "ConnectGitHub", token: "ghp_entered" }]);
+    assert.isNull(scope.queryByText(/当てはまるリポジトリ/));
     assert.isNotNull(scope.getByText("yutaura@github.com としてつながりました"));
     assert.isNull(screen.queryByLabelText(/英小文字/));
     assert.strictEqual((scope.getByLabelText("画面に出す名前") as HTMLInputElement).value, "GitHub（yutaura）");
     fireEvent.change(scope.getByLabelText("画面に出す名前"), { target: { value: "会社の GitHub" } });
     fireEvent.click(scope.getByLabelText("選んだ組織・リポジトリだけ"));
+    assert.deepStrictEqual(accountSent.at(-1), { _tag: "PendingRepositories", pendingId: "pending-1" });
     fireEvent.change(scope.getByLabelText("リポジトリの形（1 行に 1 つ）"), { target: { value: "acme/*" } });
-    assert.isNotNull(scope.getByText("当てはまるリポジトリ 3（acme/api・acme/web・acme/infra）"));
+    assert.isNotNull(scope.getByText("当てはまるリポジトリを数えています"));
+    listed({ ok: true, value: { _tag: "Repositories", names: ["acme/api", "acme/web", "acme/infra", "me/dotfiles"] } });
+    assert.isNotNull(await scope.findByText("当てはまるリポジトリ 3（acme/api・acme/web・acme/infra）"));
     fireEvent.click(scope.getByRole("button", { name: "足して取り込み始める" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "FinishAddAccount", pendingId: "pending-1", label: "会社の GitHub", repositories: ["acme/*"] }]));
     await waitFor(() => assert.isNull(screen.queryByRole("dialog")));
@@ -335,7 +342,7 @@ describe("アカウントを足す（種類を選ぶ → つなぐ → 範囲と
     const login = within(screen.getByRole("dialog", { name: "Slack にログインする" }));
     assert.isNotNull(login.getByText("ログインを待っています"));
     assert.deepStrictEqual(accountSent, [{ _tag: "ConnectSlack", workspace: "" }]);
-    finish(connection({ source: "slack", who: "acme.slack.com", suggestedLabel: "Slack（Acme）", repositories: null }));
+    finish(connection({ source: "slack", who: "acme.slack.com", suggestedLabel: "Slack（Acme）" }));
     const scope = within(await screen.findByRole("dialog", { name: "範囲と名前を決める" }));
     assert.strictEqual((scope.getByLabelText("画面に出す名前") as HTMLInputElement).value, "Slack（Acme）");
     assert.isNull(scope.queryByText("取り込む範囲"));
@@ -357,7 +364,7 @@ describe("アカウントを足す（種類を選ぶ → つなぐ → 範囲と
   });
 
   it("Gmail は、ブラウザで Google にサインインしてから、サインインしたアカウントでつなぐ", async () => {
-    const { accountSent } = setup({ account: async () => connection({ source: "gmail", who: "me@gmail.com", suggestedLabel: "Gmail（me@gmail.com）", repositories: null }) });
+    const { accountSent } = setup({ account: async () => connection({ source: "gmail", who: "me@gmail.com", suggestedLabel: "Gmail（me@gmail.com）" }) });
     fireEvent.click(openAdd().getByRole("radio", { name: /^Gmail/ }));
     fireEvent.click(screen.getByRole("button", { name: "次へ" }));
     const connect = within(screen.getByRole("dialog", { name: "Google にサインインする" }));
