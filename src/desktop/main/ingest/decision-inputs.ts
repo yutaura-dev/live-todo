@@ -1,9 +1,9 @@
-import { DateTime, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { AnswerRecord } from "../../../llm/shared/record.js";
-import { DocumentStore, documentsOf } from "../../../store/document-store.js";
+import { DocumentStore } from "../../../store/document-store.js";
 
 /**
- * 振り分けで AI に渡した材料と答えの写し（routing.spec）。判定がおかしかったとき、あとから同じ入力で判定をやり直す（ベンチマークのケースにする）ために、手元にだけ残す。
+ * 振り分けで AI に渡した材料と答えの写し。判定がおかしかったとき、あとから同じ入力で判定をやり直す（ベンチマークのケースにする）ために、改善の記録に書く（ADR-0026）。
  * 判定の記録（CallRecord）には入れない理由: 記録は振り分け・提案と一緒に読まれ、本文を持たない決まりなので。
  * 同じ材料（事実・Task）は問いをまたいで何度も渡すので、値ごとに 1 つだけ pool に持ち、呼び出しからは鍵で指す。
  */
@@ -19,13 +19,6 @@ const Call = Schema.Struct({
 });
 export const DecisionInput = Schema.Struct({ id: Schema.String, sourceItemId: Schema.String, at: Schema.String, pool: Schema.Record(Schema.String, Schema.String), calls: Schema.Array(Call) });
 export type DecisionInput = typeof DecisionInput.Type;
-
-export const decisionInputs = documentsOf("decision-input", DecisionInput);
-
-/** 残す数。1 件は事実 1 つと開いている Task の数だけの材料で、数十 KB になる */
-export const DECISION_INPUT_LIMIT = 300;
-// 消すのは数十回に 1 回にする（毎回すべての写しを読み直すと、振り分けのたびに重くなるため）
-const PRUNE_EVERY = 25;
 
 export type Noted = { role: "Decisions" | "Generation"; purpose: string; version: number; input: Record<string, unknown>; answers: Record<string, AnswerRecord>; output?: unknown };
 
@@ -57,7 +50,7 @@ export function packDecisionInput(sourceItemId: string, at: string, noted: Reado
 }
 
 /** 写しから、呼び出しごとの入力と答えを組み立て直す */
-export const materialsOf = (kept: DecisionInput) =>
+export const materialsOf = (kept: Pick<DecisionInput, "pool" | "calls">) =>
   kept.calls.map((call) => ({
     role: call.role,
     purpose: call.purpose,
@@ -67,21 +60,8 @@ export const materialsOf = (kept: DecisionInput) =>
     output: call.output === null ? null : (JSON.parse(kept.pool[call.output] ?? "null") as unknown),
   }));
 
-/** 新しいものから limit 件だけ残し、古いものを消す */
-export const keepNewestDecisionInputs = (limit: number) =>
-  Effect.gen(function* () {
-    const all = yield* decisionInputs.all();
-    const docs = yield* DocumentStore;
-    for (const old of all.toSorted((a, b) => b.at.localeCompare(a.at)).slice(limit)) yield* docs.remove("decision-input", old.id);
-  });
-
-let savedSincePrune = 0;
-/** 振り分け 1 回の写しを残す（同じ事実を振り分け直したら、新しい写しに置き換える） */
-export const saveDecisionInputs = (sourceItemId: string, noted: ReadonlyArray<Noted>) =>
-  Effect.gen(function* () {
-    if (noted.length === 0) return;
-    yield* decisionInputs.save(packDecisionInput(sourceItemId, DateTime.formatIso(yield* DateTime.now), noted));
-    if (++savedSincePrune < PRUNE_EVERY) return;
-    savedSincePrune = 0;
-    yield* keepNewestDecisionInputs(DECISION_INPUT_LIMIT);
-  });
+/** 前の版が DB の documents に残した写しを消す（記録はファイルに移したので、DB に本文の写しを残さない。ADR-0026） */
+export const clearKeptInputsInStore = Effect.gen(function* () {
+  const docs = yield* DocumentStore;
+  for (const kept of yield* docs.list("decision-input")) yield* docs.remove("decision-input", kept.id);
+});

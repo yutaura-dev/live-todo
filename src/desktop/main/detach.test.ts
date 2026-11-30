@@ -23,6 +23,7 @@ import { routings } from "./ingest/router.js";
 import { Planner } from "./plan/planner.js";
 import { Calendar, Prioritizer } from "./prioritizer.js";
 import { sequentialIds, TaskService } from "./task-service.js";
+import { improvementLogMemory } from "./improvement/improvement-log.js";
 
 type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0] };
 const layerWith = (scripts: Scripts) => {
@@ -152,4 +153,26 @@ describe(specOf(RoutingSpec.removeTask) + "（外した事実の振り分け）"
       yield* detach;
       assert.deepStrictEqual(Option.map(yield* routings.find("s1"), (r) => r.status), Option.some("振り分けた"));
     }).pipe(Effect.provide(layerWith({ decisions: { [detachNeedsReplanQuestion.purpose]: () => step(0.05) } }).layer)));
+});
+
+describe("改善の記録（ADR-0026）: ユーザーが AI の紐づけを直したことを残す", () => {
+  it.effect("事実を外すと、どの Task から外したかを記録に書く", () => {
+    const { layer } = layerWith({ decisions: { [detachNeedsReplanQuestion.purpose]: () => step(0.05) } });
+    const improvement = improvementLogMemory();
+    return Effect.gen(function* () {
+      yield* seed();
+      yield* detach;
+      assert.deepStrictEqual(improvement.entries, [{ type: "correction", action: "事実を外した", sourceItemIds: ["s1"], taskId: "t1" }]);
+    }).pipe(Effect.provide(layer.pipe(Layer.provide(improvement.layer))));
+  });
+
+  it.effect("外せなかったら書かない", () => {
+    const { layer } = layerWith({});
+    const improvement = improvementLogMemory();
+    return Effect.gen(function* () {
+      yield* seed();
+      yield* (yield* TaskService).command({ _tag: "DetachFact", id: "t1", sourceItemId: "nope" });
+      assert.deepStrictEqual(improvement.entries, []);
+    }).pipe(Effect.provide(layer.pipe(Layer.provide(improvement.layer))));
+  });
 });

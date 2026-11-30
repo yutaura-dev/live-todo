@@ -1,4 +1,5 @@
 import { withdraw as withdrawEffect } from "../../domain/completion-effect/completion-effect.js";
+import { ImprovementLog } from "./improvement/improvement-log.js";
 import { randomUUID } from "node:crypto";
 import { Context, Effect, Layer, Option } from "effect";
 import { absorbMerged, complete, defineCompletionByHand, detachFact, dismiss, markOf, mergeInto, receive, reopen, setDue, splitOut, type Task, create, view, noteEffects } from "../../domain/task/task.js";
@@ -199,6 +200,7 @@ export class TaskService extends Context.Service<
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
       const ai = yield* AiServices;
+      const improvement = yield* ImprovementLog;
       const notify = (id: string) => Effect.sync(() => listeners.forEach((listener) => listener(id)));
       const viewOf = (task: Task) =>
         Effect.gen(function* () {
@@ -287,6 +289,7 @@ export class TaskService extends Context.Service<
           const cause = `detach:${sourceItemId}:${found.value.history.length}`;
           const reply = yield* apply(taskId, (task) => Effect.flatMap(withdrawEffectsOn(task, uri), (withdrawn) => detachFact(withdrawn, user, sourceItemId)));
           if (!reply.ok) return reply;
+          yield* improvement.append({ type: "correction", action: "事実を外した", sourceItemIds: [sourceItemId], taskId });
           // どの Task にも残らない事実は、どうするかをユーザーに決めてもらう（routing.spec の removeTask）
           const routing = yield* routings.find(sourceItemId).pipe(Effect.provideService(DocumentStore, docs));
           if (Option.isSome(routing)) {

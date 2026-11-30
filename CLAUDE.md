@@ -60,6 +60,7 @@
 - `drizzle/` — drizzle-kit が生成するマイグレーション。手で編集せず、`src/core/db/schema.ts` を直して `pnpm db:generate` で作り直す
 - `drizzle-store/` — 作り直しのアプリ（`src/store/`）のマイグレーション。手で編集せず、`src/store/schema.ts` を直して `pnpm db:generate:store` で作り直す
 - ローカル DB ファイル（場所は実装時に追記）— 実データが入っているため直接編集しない
+- `~/Library/Application Support/live-todo/improvement/` — 判定を直すための改善の記録（JSONL。事実の本文を含む。[ADR-0026](docs/decisions/0026-improvement-records-as-jsonl.md)）。中身を会話やログに出さず、コミットもしない。ケースにするときは `pnpm bench:case` を通す（固有名を置き換え、置き換え漏れがあれば書き出さない）
 
 ## 仕様（live-spec）
 

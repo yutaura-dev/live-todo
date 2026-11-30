@@ -14,7 +14,7 @@ pnpm bench --difficulty easy --split dev --trials 1 --max-usd 0.2 --config basel
 - 実データのケースは `bench-data/routing-real.json`（コミットしない。このリポジトリは公開なので、匿名化したものでもコミットしない）
   - 会社のデータは、ユーザーが頼んだときだけ、固有名（組織・リポジトリ・サービス・チャンネル・人・社外の会社）・URL・ID・番号・IP を置き換えて匿名化してから使い、AI 設定で選んだ Azure にだけ送る
 - 実データのケースだけを回す: `--origin 実データ`
-- アプリは振り分けのたびに、AI に渡した材料と答えの写しを手元に残す（DB の `decision-input`、新しいものから 300 件）。おかしな判定は、その写しからケースにする: `pnpm bench:case --item <事実の ID> --list true` で呼び出しを見て、`pnpm bench:case --item <事実の ID> --purpose routing.fact-belongs-to-task --task <Task の ID> --expected 紐づけない --id bel-real-30 --split dev --rationale "…"`。材料は書き直さず、固有名だけを `bench-data/anonymize.json`（コミットしない）の表で置き換える。表にない固有名が残っていたら書き出さない
+- アプリは振り分けのたびに、AI に渡した材料と答えを改善の記録（`~/Library/Application Support/live-todo/improvement/*.jsonl`、30 日で消える。ADR-0026）に書く。ユーザーが直したこと（事実を外した・提案を見送った など）も同じ記録に書く。おかしな判定は、その記録からケースにする: `pnpm bench:case --corrections true` で直した記録を見て、`pnpm bench:case --item <事実の ID> --list true` で呼び出しを見て、`pnpm bench:case --item <事実の ID> --purpose routing.fact-belongs-to-task --task <Task の ID> --expected 紐づけない --id bel-real-30 --split dev --rationale "…"`。材料は書き直さず、固有名だけを `bench-data/anonymize.json`（コミットしない）の表で置き換える。表にない固有名が残っていたら書き出さない
 - Azure OpenAI で回す: `--provider azure --azure-endpoint https://<リソース名>.openai.azure.com`（鍵は `LIVE_TODO_SECRET_LLM_AZURE_OPENAI_API_KEY`）。アプリの Decisions と同じ Microsoft-Decision で判定するときは `--decisions microsoft-decision`（デプロイメント名の既定は Decision-1.1）
 
 ## 決まりごと
