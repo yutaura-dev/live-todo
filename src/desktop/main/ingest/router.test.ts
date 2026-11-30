@@ -31,6 +31,7 @@ import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { proposals, Router, routings } from "./router.js";
+import { decisionInputs, keepNewestDecisionInputs, materialsOf } from "./decision-inputs.js";
 import { decline, propose } from "../../../domain/proposal/task-proposal.js";
 
 type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0]; ai?: boolean };
@@ -870,4 +871,41 @@ describe(specOf(RoutingSpec.route) + "（自分で To-do・Saved にした事実
       assert.deepStrictEqual((yield* allTasks).map((task) => task.sourceItemIds), [["s1"]]);
     }).pipe(Effect.provide(layer));
   });
+});
+
+describe(specOf(RoutingSpec.route) + "（判定をやり直せるよう、AI に渡した材料と答えの写しを手元に残す）", () => {
+  it.effect("振り分けで AI に渡した材料と答えを、問いの版と一緒に残す（同じ材料は 1 つだけ持つ）", () => {
+    const { layer } = layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.42) }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }),
+      },
+    });
+    return Effect.gen(function* () {
+      yield* existingTask;
+      yield* create({ id: "t2", title: "別の Task", actor: { kind: "user" }, origin: "手で足した" }).pipe(Effect.flatMap((task) => Effect.flatMap(TaskStore, (store) => store.save(task))));
+      yield* (yield* Router).route(yield* arrive);
+      const kept = Option.getOrThrow(yield* decisionInputs.find("s1"));
+      const calls = materialsOf(kept);
+      assert.deepStrictEqual(calls.map((call) => [call.purpose, call.version]), [
+        [factBelongsToTaskQuestion.purpose, factBelongsToTaskQuestion.version],
+        [factBelongsToTaskQuestion.purpose, factBelongsToTaskQuestion.version],
+        [factRequestsWorkQuestion.purpose, factRequestsWorkQuestion.version],
+      ]);
+      const first = calls[0]!.input as { fact: { title: string }; task: { title: string } };
+      assert.deepStrictEqual([first.fact.title, first.task.title], ["Fix login", "ログインの不具合を直す"]);
+      assert.deepStrictEqual(calls[0]!.answers, { belongs: { _tag: "Answered", probabilities: { true: 0.42 } } });
+      // 2 つの Task への問いには同じ事実を渡すので、事実は 1 つだけ持つ
+      assert.strictEqual(kept.calls[0]!.fields["fact"], kept.calls[1]!.fields["fact"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("新しいものから決まった数だけ残し、古いものは消す", () =>
+    Effect.gen(function* () {
+      for (const [id, at] of [["a", "2026-11-28T00:00:01.000Z"], ["b", "2026-11-28T00:00:02.000Z"], ["c", "2026-11-28T00:00:03.000Z"]] as const) {
+        yield* decisionInputs.save({ id, sourceItemId: id, at, pool: {}, calls: [] });
+      }
+      yield* keepNewestDecisionInputs(2);
+      assert.deepStrictEqual((yield* decisionInputs.all()).map((kept) => kept.id).toSorted(), ["b", "c"]);
+    }).pipe(Effect.provide(layerWith({}).layer)));
 });
