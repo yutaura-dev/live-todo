@@ -36,3 +36,5 @@ node_modules/
 
 # Storybook のビルド出力
 /storybook-static/
+# Claude Code のサブエージェントが作る作業場所（git worktree）。コミットに入れない
+.claude/worktrees/
