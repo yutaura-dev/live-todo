@@ -7,8 +7,8 @@ import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 
 const STATES: Record<SlackSavedItem["todoState"], string> = { to_do: "To-do", saved: "Saved", completed: "完了にした" };
 
-/** To-do・Saved の 1 件を、Source を知らない事実の形にする。自分で残したメッセージなので、そのことも行に書く（ADR-0010） */
-export function slackSavedObserved(origin: string, item: SlackSavedItem): Observed {
+/** To-do・Saved の 1 件を、Source を知らない事実の形にする。自分で残したメッセージなので、そのことも行に書く（ADR-0010）。body は前後の会話（取れなければ空） */
+export function slackSavedObserved(origin: string, item: SlackSavedItem, body = ""): Observed {
   return {
     externalId: item.externalId,
     uri: `${origin}/archives/${item.channel}/p${item.ts.replace(".", "")}`,
@@ -24,19 +24,64 @@ export function slackSavedObserved(origin: string, item: SlackSavedItem): Observ
           { key: "あなたが残した", value: "あり" },
           { key: "期限", value: item.dueAt === undefined ? "なし" : DateTime.formatIso(DateTime.makeUnsafe(item.dueAt * 1000)) },
         ],
-        body: "",
+        body,
       },
-      sourceUpdatedAt: null,
+      // To-do を付けたメッセージの時刻。前後 1 時間に起きたほかの事実を、何のための To-do かの手がかりにする（routing.spec）
+      sourceUpdatedAt: DateTime.formatIso(DateTime.makeUnsafe(Number(item.ts) * 1000)),
     },
   };
 }
+
+const TODO_MARK = "【To-do を付けたメッセージ】";
+// スレッドの外では、直前のこれだけを前後の会話とみなす（チャンネルの古い話まで材料にしないため）
+const BEFORE_MESSAGES = 10;
+
+/**
+ * To-do を付けたメッセージの前後の会話（スレッドの中ならそのスレッド、外ならそのメッセージまでの直前）を本文にする。
+ * メッセージ 1 件では何のための To-do か分からないことが多いため（ADR-0010 の追記）。To-do を付けたメッセージから近い順に、上限まで入れる
+ */
+const savedContextOf = (item: SlackSavedItem) =>
+  Effect.gen(function* () {
+    const client = yield* SlackClient;
+    const thread = yield* client.conversation(item.channel, { threadTs: item.ts });
+    const messages = thread.length > 1 ? thread : (yield* client.conversation(item.channel, { latestTs: item.ts })).slice(-BEFORE_MESSAGES);
+    const names = new Map<string, string>();
+    for (const id of new Set(messages.flatMap((message) => [...(message.user === undefined ? [] : [message.user]), ...mentionedIds(message.text)]))) {
+      const name = yield* client.userName(id);
+      if (Option.isSome(name)) names.set(id, name.value);
+    }
+    const lineOf = (message: (typeof messages)[number]) =>
+      `${message.ts === item.ts ? TODO_MARK : ""}${(message.user === undefined ? undefined : names.get(message.user)) ?? message.user ?? "不明"}: ${readableSlackText(message.text, { users: names })}`;
+    const kept: Array<(typeof messages)[number]> = [];
+    let length = 0;
+    for (const message of messages.toSorted((a, b) => Math.abs(Number(a.ts) - Number(item.ts)) - Math.abs(Number(b.ts) - Number(item.ts)))) {
+      length += lineOf(message).length + 5;
+      if (length > BODY_CHARS && kept.length > 0) break;
+      kept.push(message);
+    }
+    return kept.toSorted(byTs).map(lineOf).join("\n---\n").slice(0, BODY_CHARS);
+  }).pipe(
+    // 会話が見られなくても To-do は届ける（本文なしで、題だけの事実にする）
+    Effect.catchTag("SlackRequestError", (error) =>
+      Effect.logWarning("To-do の前後の会話を取れない").pipe(Effect.annotateLogs({ externalId: item.externalId, reason: error.error ?? "unknown" }), Effect.as("")),
+    ),
+  );
 
 /** Slack の To-do・Saved を全件取り、前の回と比べて変化にする（古いアプリの取り込みを使う） */
 export const fetchSlackSaved = (origin: string, workspace: string, cursor: SlackSavedCursor | null) =>
   Effect.gen(function* () {
     const binding = yield* makeSlackSavedBinding({ accountId: origin, workspace });
     const result = yield* binding.adapter.fetchChanges(cursor);
-    const changes: ObservedChange[] = result.changes.map((change) => (change.kind === "upserted" ? { kind: "upserted", item: slackSavedObserved(origin, change.item) } : change));
+    // 会話を取るのは、変わって届くものだけ（変わらないものは前の本文のまま。毎回取り直すと、To-do の数だけリクエストが増える）
+    const changes: ObservedChange[] = [];
+    for (const change of result.changes) {
+      if (change.kind !== "upserted") {
+        changes.push(change);
+        continue;
+      }
+      const body = change.item.todoState === "completed" ? "" : yield* savedContextOf(change.item);
+      changes.push({ kind: "upserted", item: slackSavedObserved(origin, change.item, body) });
+    }
     return { changes, nextCursor: result.nextCursor };
   });
 

@@ -3,7 +3,7 @@ import { specOf } from "@yutaura/live-spec/testing";
 import { Effect, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as SyncSpec from "../../../../specs/sync.spec.ts";
-import { SlackClient, SlackRateLimitedError, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
+import { SlackClient, SlackRateLimitedError, SlackRequestError, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
 import { slackClientStub } from "../../../sources/slack/test-client.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 import { fetchSlack, fetchSlackSaved } from "./slack.js";
@@ -11,7 +11,8 @@ import { fetchSlack, fetchSlackSaved } from "./slack.js";
 const ORIGIN = "slack://acme.slack.com";
 const saved = (ts: string, state: "to_do" | "saved" | "completed", due: number | null = null) => ({ item_id: "C1", item_type: "message", ts, todo_state: state, date_due: due });
 
-const slack = (open: ReadonlyArray<unknown>, completed: ReadonlyArray<unknown> = []) =>
+type Line = { ts: string; user: string | undefined; text: string };
+const slack = (open: ReadonlyArray<unknown>, completed: ReadonlyArray<unknown> = [], talk: { thread?: ReadonlyArray<Line>; before?: ReadonlyArray<Line>; fails?: boolean } = {}) =>
   SlackClient.of({
     savedList: ({ filter }) => Effect.succeed({ items: filter === "completed" ? completed : open, nextCursor: "", totalCount: undefined }),
     message: () => Effect.succeed(Option.some({ text: "請求書を送ってください", user: "U1" })),
@@ -21,7 +22,10 @@ const slack = (open: ReadonlyArray<unknown>, completed: ReadonlyArray<unknown> =
     removeSaved: () => Effect.die("書き込まない"),
     searchMessages: () => Effect.die("使わない"),
     myUserGroups: () => Effect.die("使わない"),
-    conversation: () => Effect.die("使わない"),
+    conversation: (_channel, options) =>
+      talk.fails === true
+        ? Effect.fail(new SlackRequestError({ message: "見られない", error: "ratelimited_like" }))
+        : Effect.succeed("threadTs" in options ? (talk.thread ?? []) : (talk.before ?? [])),
     authTest: Effect.succeed({ userId: "U0", user: "me", team: "acme" }),
   });
 
@@ -63,6 +67,54 @@ describe("Slack の To-do・Saved を、自分で残したメッセージの事�
       assert.deepStrictEqual(second.changes, [{ kind: "removed", externalId: "C1:1.0" }]);
     }));
 
+  const upserted = (changes: ReadonlyArray<ObservedChange>) => {
+    const change = changes[0]!;
+    if (change.kind !== "upserted") throw new Error("届いていない");
+    return change.item.snapshot;
+  };
+
+  it.effect("スレッドの中の To-do は、スレッドのやりとりを本文に入れ、To-do を付けたメッセージに印を付ける", () =>
+    Effect.gen(function* () {
+      const thread = [
+        { ts: "1700000000.000050", user: "U1", text: "来週の請求の件です" },
+        { ts: "1700000000.000100", user: "U2", text: "請求書を送ってください" },
+        { ts: "1700000000.000200", user: "U1", text: "金曜までにお願いします" },
+      ];
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(Effect.provideService(SlackClient, slack([saved("1700000000.000100", "to_do")], [], { thread })));
+      assert.strictEqual(upserted(result.changes).fact.body, ["U1: 来週の請求の件です", "【To-do を付けたメッセージ】U2: 請求書を送ってください", "U1: 金曜までにお願いします"].join("\n---\n"));
+    }));
+
+  it.effect("スレッドの外の To-do は、そのメッセージまでの直前の会話を本文に入れる", () =>
+    Effect.gen(function* () {
+      const before = [
+        { ts: "1700000000.000050", user: "U1", text: "午後のハドルの続きです" },
+        { ts: "1700000000.000100", user: "U2", text: "請求書を送ってください" },
+      ];
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(
+        Effect.provideService(SlackClient, slack([saved("1700000000.000100", "to_do")], [], { thread: [before[1]!], before })),
+      );
+      assert.strictEqual(upserted(result.changes).fact.body, ["U1: 午後のハドルの続きです", "【To-do を付けたメッセージ】U2: 請求書を送ってください"].join("\n---\n"));
+    }));
+
+  it.effect("To-do を付けたメッセージの時刻を、Source での時刻として届ける（前後 1 時間の事実を探すため）", () =>
+    Effect.gen(function* () {
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(Effect.provideService(SlackClient, slack([saved("1700000000.000100", "to_do")])));
+      assert.strictEqual(upserted(result.changes).sourceUpdatedAt, "2023-11-14T22:13:20.000Z");
+    }));
+
+  it.effect("会話が取れなくても、本文なしで届ける（To-do を取りこぼさない）", () =>
+    Effect.gen(function* () {
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(Effect.provideService(SlackClient, slack([saved("1700000000.000100", "to_do")], [], { fails: true })));
+      assert.strictEqual(upserted(result.changes).fact.body, "");
+    }));
+
+  it.effect("完了にした To-do は、会話を取らない（Task にならないので）", () =>
+    Effect.gen(function* () {
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(
+        Effect.provideService(SlackClient, slack([], [saved("1700000000.000100", "completed")], { thread: [{ ts: "1700000000.000100", user: "U2", text: "請求書を送ってください" }] })),
+      );
+      assert.strictEqual(upserted(result.changes).fact.body, "");
+    }));
 });
 
 const NOW_MS = Date.parse("2026-11-30T00:00:00Z");

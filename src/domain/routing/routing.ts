@@ -79,8 +79,9 @@ export function placeWork(input: { "事実が求める作業": "ある" | "な�
   return "計画に足す";
 }
 
-/** 判定 3: 作業ごとに、確信が高ければ自動で作り、迷えば提案にする */
-export function createTask(input: { "行動が要るかの確率": Band }): "自動で Task を作る" | "新しい Task の提案にする" | "作らない" | "判断できなかった" {
+/** 判定 3: 作業ごとに、確信が高ければ自動で作り、迷えば提案にする。自分で To-do・Saved にした事実の作業は、問わずに作る */
+export function createTask(input: { 事実?: "自分で残した To-do・Saved" | "そのほか"; "行動が要るかの確率": Band | "問わない" }): "自動で Task を作る" | "新しい Task の提案にする" | "作らない" | "判断できなかった" {
+  if (input.事実 === "自分で残した To-do・Saved") return "自動で Task を作る";
   const p = input["行動が要るかの確率"];
   if (p === "高い") return "自動で Task を作る";
   if (p === "中間") return "新しい Task の提案にする";

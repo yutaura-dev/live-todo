@@ -1,13 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
-import { itemEffortQuestion, optionAspectsQuestion, priorityLevelQuestion, recommendationQuestion } from "../../../llm/decision/questions/index.js";
+import { blocksOthersQuestion, itemEffortQuestion, optionAspectsQuestion, priorityLevelQuestion, recommendationQuestion } from "../../../llm/decision/questions/index.js";
 import { classified, decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { complete, create, noteProgress, receive, type Task } from "../../../domain/task/task.js";
+import { capture } from "../../../domain/source-item/source-item.js";
 import { specOf } from "@yutaura/live-spec/testing";
 import * as TaskSpec from "../../../../specs/task.spec.ts";
 import { appendItem, effectsOf, itemsOf } from "../../../domain/plan/plan.js";
@@ -665,4 +666,39 @@ describe("Task の詳細で、まだの Action Item の期日を直す（action-
       yield* (yield* TaskStore).save(yield* complete(yield* reload, { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
       assert.deepStrictEqual(yield* planner.act("t1", { _tag: "SetItemDue", itemId, due: null }), { ok: false, reason: "Task がやること のときだけ" });
     }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+});
+
+describe(specOf(TaskSpec.revisePlan) + "（Slack の To-do・Saved の事実を持つ Task は、前後 1 時間の事実も参考に渡す）", () => {
+  const stored = (id: string, snapshot: { title: string; trusted: ReadonlyArray<{ key: string; value: string }>; sourceUpdatedAt: string | null }, uri: string) =>
+    Effect.gen(function* () {
+      const item = yield* capture({ id, uri, url: null, stream: "受信箱", snapshot: { title: snapshot.title, author: null, fact: { trusted: [...snapshot.trusted], body: "" }, sourceUpdatedAt: snapshot.sourceUpdatedAt } }, { kind: "sync" });
+      yield* (yield* SourceItemStore).save(item, { accountId: "a", externalId: id });
+    });
+
+  it.effect("計画を書く Generation に、To-do を付けたメッセージの前後 1 時間の事実を nearby として渡す", () => {
+    const inputs: unknown[] = [];
+    const layer = layerWith(() => answered(draft), undefined, {
+      decisions: { [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }) },
+      generation: { [planWriting.purpose]: (input) => (inputs.push(input), answered(draft)) },
+    });
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T06:00:00Z").epochMilliseconds);
+      yield* stored("s1", { title: "#経理: 請求書の件", trusted: [{ key: "種類", value: "Slack のメッセージ" }, { key: "あなたが残した", value: "あり" }], sourceUpdatedAt: "2026-11-28T03:00:00.000Z" }, "slack://acme/archives/C1/p1");
+      yield* stored("m1", { title: "huddle の議事録", trusted: [{ key: "種類", value: "canvas" }], sourceUpdatedAt: "2026-11-28T02:30:00.000Z" }, "slack://acme/canvas/F1");
+      yield* stored("m2", { title: "前の日のメール", trusted: [{ key: "種類", value: "メール" }], sourceUpdatedAt: "2026-11-27T03:00:00.000Z" }, "gmail://me/thread/m2");
+      const task = yield* create({ id: "t1", title: "請求書を送る", actor: { kind: "agent" }, origin: "事実から自動で作った", sourceItemIds: ["s1"] });
+      yield* (yield* TaskStore).save(task);
+      yield* (yield* Planner).revise(task);
+      assert.deepStrictEqual(((inputs[0] as { nearby?: ReadonlyArray<{ title: string }> }).nearby ?? []).map((fact) => fact.title), ["huddle の議事録"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("自分で残した事実を持たない Task には、nearby を渡さない", () => {
+    const inputs: unknown[] = [];
+    const layer = layerWith(() => answered(draft), undefined, { generation: { [planWriting.purpose]: (input) => (inputs.push(input), answered(draft)) } });
+    return Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      assert.isUndefined((inputs[0] as { nearby?: unknown }).nearby);
+    }).pipe(Effect.provide(layer));
+  });
 });

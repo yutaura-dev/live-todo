@@ -375,6 +375,7 @@ export function noteWork(task: Task, actor: Actor, what: "始まった" | "終�
  *
  * 計画を立てるのは Generation で、Agent ではない（Generation は Structured Output なので、材料と問いの立て方を直しやすく、答えの形もそろえやすい）。Generation の呼び出しは AI の作業にしない（作業中は Agent が動いている間だけ）。
  * 調べないと決められないときは、計画に「Claude Code で調べる」の Action Item を足す。自動でやるかボタンで頼むかは、ほかの Action Item と同じく、計画の中で決める。Agent に頼むのは、この Action Item からだけ。
+ * Slack の To-do・Saved の事実を持つ Task では、その To-do を付けたメッセージの時刻の前後 1 時間に届いた・変わったほかの事実も、参考として渡す（routing.spec と同じ。参考の事実は Task に紐づけない）。
  */
 export function revisePlan(task: Task, actor: Actor): Task {
   ensure(actor.kind === "agent", "AI だけ");

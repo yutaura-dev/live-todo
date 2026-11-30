@@ -26,7 +26,7 @@ import type { StoreCorrupted } from "../../../store/task-store.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
-import { factContentOf, factMaterialOf, sourceOf, taskMaterialOf } from "../materials.js";
+import { factContentOf, factMaterialOf, isSelfSaved, nearbyFactsOf, sourceOf, taskMaterialOf } from "../materials.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 
@@ -110,6 +110,9 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             return result;
           };
           const fact = factMaterialOf(item);
+          // 自分で残した To-do・Saved は、それ自体が自分の todo（routing.spec）。何のための To-do かは、前後 1 時間の事実を手がかりにする
+          const selfSaved = isSelfSaved(item);
+          const nearby = selfSaved ? { nearby: yield* nearbyFactsOf(items, item) } : {};
 
           // 判定 1: 開いている Task ごとに、緩めに紐づける（識別子が一致するものは、もう持っている）
           for (const task of open) {
@@ -125,19 +128,26 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             if (decided === "判断できなかった") return { ...plan, undecided: true };
           }
 
-          // 作業を求めない事実は、切り出しを呼ばずに持たせるだけ（迷ったときは切り出して確かめる）
-          const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: factContentOf(item) });
-          noted(asks as never);
-          const requests = routingBand(factRequestsWorkQuestion, asks.answers.requestsWork);
-          if (requests === "低い") return plan;
-          // 答えなかったのに切り出しへ進むと、作業が 0 個なら「対象外」で黙って終わってしまう（fail open）
-          if (requests === "判断できなかった") return { ...plan, undecided: true };
+          // 作業を求めない事実は、切り出しを呼ばずに持たせるだけ（迷ったときは切り出して確かめる）。自分で残した To-do は問わない（備忘録のつもりでも Task にする）
+          if (!selfSaved) {
+            const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: factContentOf(item) });
+            noted(asks as never);
+            const requests = routingBand(factRequestsWorkQuestion, asks.answers.requestsWork);
+            if (requests === "低い") return plan;
+            // 答えなかったのに切り出しへ進むと、作業が 0 個なら「対象外」で黙って終わってしまう（fail open）
+            if (requests === "判断できなかった") return { ...plan, undecided: true };
+          }
 
-          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: yield* Effect.forEach(plan.links, materialOf), today: yield* calendar.today });
+          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: yield* Effect.forEach(plan.links, materialOf), today: yield* calendar.today, ...nearby });
           plan.records.push(extracted.record);
           if (extracted.answer._tag === "Unanswered") return { ...plan, undecided: true };
 
-          for (const work of extracted.answer.value.works) {
+          const works =
+            selfSaved && extracted.answer.value.works.length === 0 && plan.links.length === 0
+              ? // 作業が切り出せなくても、自分で残した To-do はどこにも入らなければ 1 つの Task にする（題は Task を書くときに、事実と前後の事実から書き直す）
+                [{ title: item.latest.title, detail: "ユーザーが自分で To-do・Saved にしたメッセージ。何をするかは、事実と nearby から読み取る", due: null }]
+              : extracted.answer.value.works;
+          for (const work of works) {
             // 判定 2: 紐づけた Task ごとに、完了条件を満たしたあとも残るかで、その Task で受けるかを決める
             let placed = false;
             for (const task of plan.links) {
@@ -171,12 +181,16 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             if (placed) continue;
 
             // 判定 3: どの Task にも入らない作業ごとに、確信が高ければ作り、迷えば提案にする（識別子は渡さない）
-            const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work, fact: factContentOf(item) });
-            noted(needs as never);
-            const decision = createTask({ 行動が要るかの確率: routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) });
+            const decision = selfSaved
+              ? createTask({ 事実: "自分で残した To-do・Saved", 行動が要るかの確率: "問わない" })
+              : yield* Effect.gen(function* () {
+                  const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work, fact: factContentOf(item) });
+                  noted(needs as never);
+                  return createTask({ 行動が要るかの確率: routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) });
+                });
             if (decision === "判断できなかった") return { ...plan, undecided: true };
             if (decision === "作らない") continue;
-            const draft = yield* generation.write(taskDraftWriting, { work, facts: [fact] });
+            const draft = yield* generation.write(taskDraftWriting, { work, facts: [fact], ...nearby });
             plan.records.push(draft.record);
             // 書けなかったときに外の文の題のまま作ると、Task の言葉ではなく Source の言葉の Task ができる
             if (draft.answer._tag === "Unanswered") return { ...plan, undecided: true };
