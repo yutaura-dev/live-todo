@@ -188,10 +188,14 @@ export const AccountView = Schema.Struct({
   problem: Schema.NullOr(Schema.String),
   /** トークン・セッションを預かっているか（値は渡さない）。Gmail のようにアプリが預からないものは null */
   secret: Schema.NullOr(Schema.Literals(["預かっている", "まだ"])),
-  /** 取り込みの段階（一度に大量に消えて、ユーザーに確かめているか など） */
-  syncStatus: Schema.optional(Schema.String),
-  /** 続けて取り込めていないこと（sync.spec の判断表「取り込めないことを知らせるか」で知らせるときだけ） */
-  syncFailure: Schema.optional(Schema.Struct({ reason: Schema.String, failures: Schema.Number })),
+  /**
+   * 始めた種類ごとの取り込み（sync.spec: アカウント×種類ごとに 1 つ。取り込む順）。
+   * id は取り込みの記録で、一度に大量に消えたのを確かめるときに指す。status は段階（一度に大量に消えて、ユーザーに確かめているか など）。
+   * failure は続けて取り込めていないこと（判断表「取り込めないことを知らせるか」で知らせるときだけ）
+   */
+  syncs: Schema.optional(
+    Schema.Array(Schema.Struct({ id: Schema.String, stream: Schema.String, status: Schema.String, failure: Schema.optional(Schema.Struct({ reason: Schema.String, failures: Schema.Number })) })),
+  ),
 });
 export type AccountView = typeof AccountView.Type;
 
