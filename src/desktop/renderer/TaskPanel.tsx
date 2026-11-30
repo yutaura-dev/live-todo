@@ -214,16 +214,18 @@ export function TaskPanel(props: {
         <ol className="ui-history">
           {[...task.history].reverse().map((activity, i) => (
             <li key={`${activity.occurredAt}-${i}`}>
+              <span className="ui-sub ui-num">{timeOf(activity.occurredAt)}</span>
               <span className="ui-history-by">{activity.by}</span>
-              {activity.kind === "できた"
-                ? `Task ができた（${activity.cause ?? ""}）`
-                : activity.changes.map((change) => `${change.field}: ${change.before ?? "なし"} → ${change.after ?? "なし"}`).join("、")}
-              {activity.changes.flatMap((change) => (mergedTaskOf(change) === null ? [] : [mergedTaskOf(change)!])).map((id) => (
-                <Button key={id} size="sm" tone="quiet" onClick={() => props.onOpenTask?.(id)}>
-                  まとめた Task を開く
-                </Button>
-              ))}
-              <span className="ui-sub ui-num"> {timeOf(activity.occurredAt)}</span>
+              <span className="ui-history-what">
+                {activity.kind === "できた"
+                  ? `Task ができた（${activity.cause ?? ""}）`
+                  : activity.changes.map((change) => `${change.field}: ${change.before ?? "なし"} → ${change.after ?? "なし"}`).join("、")}
+                {activity.changes.flatMap((change) => (mergedTaskOf(change) === null ? [] : [mergedTaskOf(change)!])).map((id) => (
+                  <Button key={id} size="sm" tone="quiet" onClick={() => props.onOpenTask?.(id)}>
+                    まとめた Task を開く
+                  </Button>
+                ))}
+              </span>
             </li>
           ))}
         </ol>
