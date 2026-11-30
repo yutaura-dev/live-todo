@@ -17,6 +17,7 @@ import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { catalogOf, keepOwnEffects, Planner } from "./planner.js";
+import { TargetVersions } from "../writes/target-versions.js";
 
 const draft = {
   plan: {
@@ -110,6 +111,25 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
       ]);
       assert.strictEqual(task.completion, "未定");
     }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect("計画を立てたとき、書き込みの Action Item に、書き込み先が答えた今の版と作る場所を持たせる（版を持つ操作を、この版のまま書き込むため）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Planner).revise(yield* seed);
+      const how = itemsOf((yield* reload).plan!)[0]!.definition.how;
+      assert.deepStrictEqual(how.type === "write" ? [how.version, how.place] : how, ["head42", null]);
+    }).pipe(
+      Effect.provide(
+        layerWith(() =>
+          answered({
+            plan: {
+              type: "serial" as const,
+              items: [{ type: "item" as const, title: "merge する", due: null, completes: true, how: { type: "write" as const, subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: '{"method":"squash"}', trigger: "on_request" as const, placeUri: null } }],
+            },
+          }),
+        ),
+      ),
+      Effect.provide(Layer.succeed(TargetVersions, TargetVersions.of({ versionOf: () => Effect.succeed("head42") }))),
+    ));
 
   it.effect("手間が決まらなければ、重いほうに倒す（優先度を低く見積もらないため）", () =>
     Effect.gen(function* () {

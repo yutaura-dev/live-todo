@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect } from "effect";
 import * as Spec from "../../../specs/action-item.spec.ts";
-import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, insertAfter, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf } from "./plan.js";
+import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, insertAfter, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf, withVersions } from "./plan.js";
 
 const user = { kind: "user" } as const;
 const ai = { kind: "agent" } as const;
@@ -190,6 +190,31 @@ describe("下書きから完了したときにすることを置く", () => {
     const plan = fromDrafts({ type: "serial", items: [{ kind: "completionEffect", title: "merge する", subjectUri: "x", operation: "github.merge", paramsJson: '{"method":"rebase"}' }] }, () => "e1").plan;
     assert.deepStrictEqual(effectsOf(plan).map((effect) => effect.params), [{ method: "rebase" }]);
   });
+});
+
+describe("計画を立てたときの、書き込む対象の版（action-definition.value.ts の write・completion-effect.spec の version）", () => {
+  const merge = { title: "merge する", effort: "easy" as const, due: null, completes: true, how: { type: "write" as const, subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.merge", paramsJson: '{"method":"squash"}', trigger: "auto" as const } };
+  const cleanup = { kind: "completionEffect" as const, title: "後片付けの merge", subjectUri: "github://me@github.com/acme/app/pull/43", operation: "github.merge", paramsJson: '{"method":"squash"}' };
+
+  it.effect("書き込みの Action Item と完了したときにすることに、書き込み先が答えた今の版を持たせる（分かれ道の選択肢の先も）", () =>
+    Effect.gen(function* () {
+      const tree = {
+        type: "serial" as const,
+        items: [
+          { title: "決める", effort: "easy" as const, due: null, completes: false, how: { type: "decision" as const, kind: "選ぶ" as const, question: "どうする", howToCheck: null, options: [{ label: "merge", then: { type: "planned" as const, plan: { type: "serial" as const, items: [merge] } } }] } },
+          merge,
+          cleanup,
+        ],
+      };
+      const stamped = yield* withVersions(tree, (subjectUri) => Effect.succeed(subjectUri.endsWith("/42") ? "head42" : "head43"));
+      let k = 0;
+      const plan = fromDrafts(stamped, () => `v${++k}`).plan;
+      const versionOf = (item: ReturnType<typeof itemsOf>[number]) => (item.definition.how.type === "write" ? item.definition.how.version : undefined);
+      assert.deepStrictEqual(itemsOf(plan).map(versionOf), [undefined, "head42"]);
+      assert.deepStrictEqual(effectsOf(plan).map((effect) => effect.version), ["head43"]);
+      const chosen = yield* chooseOption(plan, itemsOf(plan)[0]!.id, 0, user, () => `v${++k}`);
+      assert.deepStrictEqual(itemsOf(chosen).map(versionOf), [undefined, "head42", "head42"]);
+    }));
 });
 
 describe("事実から計画に足す", () => {
