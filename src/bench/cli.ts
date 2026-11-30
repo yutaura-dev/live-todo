@@ -85,7 +85,7 @@ const program = Effect.gen(function* () {
   const { model: MODEL_NAME, deployment, apiUrl, cacheModel } = provider.value;
 
   const real = yield* loadRealCases(args["real-cases"] ?? REAL_CASES);
-  const benchmarks = [...routingBenchmarks({ real }), ...otherBenchmarks()].filter((b) => args.benchmark === undefined || b.name === args.benchmark);
+  const benchmarks = [...routingBenchmarks({ real }), ...otherBenchmarks({ real })].filter((b) => args.benchmark === undefined || b.name === args.benchmark);
   // 書き物には実データのケースがないので、実データだけを走らせるときは書き物を走らせない
   const writings = args.origin === "実データ" ? [] : writingBenchmarks().filter((b) => args.benchmark === undefined || b.name === args.benchmark);
   const problems = [...benchmarks, ...writings].flatMap((b) => b.check().map((p) => `${b.name}: ${p}`));

@@ -788,7 +788,7 @@ describe("取り込みの繰り返しから、届いた事実を Task と振り�
     }).pipe(
       Effect.provide(
         layerWith(rounds([pr], [merged]), undefined, {
-          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
           generation: rewriteTo("merge された"),
         }),
       ),
@@ -807,7 +807,7 @@ describe("取り込みの繰り返しから、届いた事実を Task と振り�
     }).pipe(
       Effect.provide(
         layerWith(rounds([pr], [merged]), undefined, {
-          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: failingOnce(() => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) })) },
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: failingOnce(() => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) })) },
           generation: rewriteTo("merge された"),
         }),
       ),
@@ -823,7 +823,7 @@ describe("取り込みの繰り返しから、届いた事実を Task と振り�
     }).pipe(
       Effect.provide(
         layerWith(rounds([pr], [gone], [pr]), undefined, {
-          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
           generation: (() => {
             let calls = 0;
             return { [rewriteTaskWriting.purpose]: () => answered({ title: null, brief: `受け取った ${++calls} 回目`, plan: null }) };
