@@ -6,3 +6,9 @@ body {
 .ui-app {
   block-size: 100dvh;
 }
+
+/* まだつなげない Source（準備中）。何を用意するかは読めるように残し、選べないことだけを薄さで示す */
+.ui-choice--disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

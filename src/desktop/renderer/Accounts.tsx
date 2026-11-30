@@ -24,6 +24,12 @@ const SOURCES: ReadonlyArray<{ source: Source; name: string; how: string }> = [
   { source: "gmail", name: "Gmail", how: "ブラウザで Google にサインインする" },
 ];
 
+/** デザインにあるが、作り直しのアプリにまだ取り込みがないもの。何を用意すればよいかは先に見せ、選べないようにする */
+const UPCOMING: ReadonlyArray<{ source: string; name: string; how: string }> = [
+  { source: "outlook", name: "Outlook・Teams", how: "表示されたコードを Microsoft のページに入れる（Entra ID に登録したアプリが要る）" },
+  { source: "notion", name: "Notion", how: "アプリが開くログイン画面でログインする" },
+];
+
 const SECRET_NAME: Record<Source, string> = { github: "トークン", slack: "セッション", gmail: "ログイン" };
 const GITHUB_TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new";
 
@@ -281,6 +287,19 @@ function ChooseSource(props: { onClose: () => void; onNext: (source: Source) => 
             <span className="ui-stack-4">
               <span className="ui-list-title">{source.name}</span>
               <span className="ui-sub">{source.how}</span>
+            </span>
+          </label>
+        ))}
+        {UPCOMING.map((source) => (
+          <label key={source.source} className="ui-choice ui-choice--disabled">
+            <input type="radio" name="add-source" disabled />
+            <span aria-hidden="true">
+              <SourceMarks sources={[source.source]} size={20} />
+            </span>
+            <span className="ui-stack-4">
+              <span className="ui-list-title">{source.name}</span>
+              <span className="ui-sub">{source.how}</span>
+              <span className="ui-sub">準備中（まだつなげません）</span>
             </span>
           </label>
         ))}

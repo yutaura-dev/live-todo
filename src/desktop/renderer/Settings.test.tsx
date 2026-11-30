@@ -236,6 +236,16 @@ describe("アカウントを足す（種類を選ぶ → つなぐ → 範囲と
     assert.isFalse((dialog.getByRole("button", { name: "次へ" }) as HTMLButtonElement).disabled);
   });
 
+  it("Outlook・Teams と Notion は、まだつなげないので準備中として見せ、選べないようにする", () => {
+    setup();
+    const dialog = openAdd();
+    const outlook = dialog.getByRole("radio", { name: /^Outlook・Teams/ }) as HTMLInputElement;
+    const notion = dialog.getByRole("radio", { name: /^Notion/ }) as HTMLInputElement;
+    assert.isTrue(outlook.disabled);
+    assert.isTrue(notion.disabled);
+    assert.lengthOf(dialog.getAllByText("準備中（まだつなげません）"), 2);
+  });
+
   it("GitHub は、トークンで相手を確かめてから、名前の案と範囲を決めて足す（英小文字の名前は聞かない）", async () => {
     const { accountSent, inboxSent } = setup();
     fireEvent.click(openAdd().getByRole("radio", { name: /^GitHub/ }));
