@@ -6,6 +6,7 @@ import { TestClock } from "effect/testing";
 import {
   factBelongsToTaskQuestion,
   factRequestsWorkQuestion,
+  factSameAsProposalQuestion,
   blockingNowQuestion,
   blocksOthersQuestion,
   itemEffortQuestion,
@@ -637,4 +638,160 @@ describe(specOf(RoutingSpec.route) + "（同じ件の提案があれば、そこ
       assert.deepStrictEqual(all.map((p) => [p.id, p.status]), [["p0", "見送った"]]);
       assert.deepStrictEqual(yield* routingStatus, Option.some("振り分けた"));
     }).pipe(Effect.provide(layerFor())));
+});
+
+
+describe(specOf(RoutingSpec.route) + "（別の事実から出た提案と同じ件かを、Decisions に聞く）", () => {
+  const seededFrom = (input: { kind: "新しい Task" | "既存の Task に足す"; targetTaskId: string | null; status?: "提案中" | "見送った" }) =>
+    Effect.gen(function* () {
+      yield* otherFact;
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const proposed = yield* propose(
+        { id: "p0", kind: input.kind, title: "ログインの直し方を相談する", brief: "前の理由", targetTaskId: input.targetTaskId, sourceItemId: "s0", judgment: "前の判定", work: { title: "相談する", detail: "直してほしい" } },
+        { kind: "agent" },
+      );
+      yield* proposals.save(input.status === "見送った" ? yield* decline(proposed, { kind: "user" }) : proposed);
+    });
+  const newTaskLayer = (sameCase: Parameters<typeof decisionsTest>[0][string] | undefined) =>
+    layerWith({
+      decisions: {
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+        [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.6) }),
+        ...(sameCase === undefined ? {} : { [factSameAsProposalQuestion.purpose]: sameCase }),
+      },
+      generation: {
+        [extractWorkWriting.purpose]: () => answered({ works: [work] }),
+        [taskDraftWriting.purpose]: () => answered({ title: "PR #42 をレビューする", brief: "x", due: null }),
+        [proposalReasonWriting.purpose]: () => answered({ brief: "頼まれたかもしれない" }),
+      },
+    });
+  const shape = Effect.map(proposals.all(), (all) => all.map((p) => [p.id, p.sourceItemIds]).sort());
+
+  it.effect("同じ件かを聞いているあいだに、その提案が見送られたら、足さずに新しい提案として並べる", () => {
+    let docs: DocumentStore["Service"] | undefined;
+    const { layer } = newTaskLayer(() =>
+      Effect.gen(function* () {
+        // AI の答えを待つあいだに、ユーザーが提案を見送った
+        const store = docs!;
+        const current = Option.getOrThrow(yield* proposals.find("p0").pipe(Effect.provideService(DocumentStore, store)));
+        yield* proposals.save(yield* Effect.orDie(decline(current, { kind: "user" }))).pipe(Effect.provideService(DocumentStore, store));
+        return { sameCase: probability(0.9) };
+      }).pipe(Effect.orDie),
+    );
+    return Effect.gen(function* () {
+      docs = yield* DocumentStore;
+      yield* seededFrom({ kind: "新しい Task", targetTaskId: null });
+      yield* (yield* Router).route(yield* arrive);
+      const all = (yield* proposals.all()).map((p) => [p.id, p.status, p.sourceItemIds] as const);
+      assert.deepStrictEqual(all.find(([id]) => id === "p0"), ["p0", "見送った", ["s0"]]);
+      assert.isTrue(all.some(([id, status, facts]) => id !== "p0" && status === "提案中" && facts.includes("s1")));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("同じ件だと確信が高ければ、新しい提案は作らず、その提案に事実と判定の記録を足す", () => {
+    const { decisions, layer } = newTaskLayer(() => ({ sameCase: probability(0.9) }));
+    return Effect.gen(function* () {
+      yield* seededFrom({ kind: "新しい Task", targetTaskId: null });
+      yield* (yield* Router).route(yield* arrive);
+      const all = yield* proposals.all();
+      assert.deepStrictEqual(all.map((p) => [p.id, p.status, p.sourceItemIds]), [["p0", "提案中", ["s0", "s1"]]]);
+      assert.include(all[0]?.judgment, factSameAsProposalQuestion.purpose);
+      const asked = decisions.calls.find((call) => call.purpose === factSameAsProposalQuestion.purpose)?.input as {
+        work: { external: unknown };
+        proposal: { kind: string; facts: ReadonlyArray<{ id: string }>; external: unknown };
+      };
+      assert.deepStrictEqual(
+        { kind: asked.proposal.kind, facts: asked.proposal.facts.map((f) => f.id), external: asked.proposal.external, work: asked.work.external },
+        {
+          kind: "新しい Task",
+          facts: ["s0"],
+          external: [
+            { field: "提案の題", text: "ログインの直し方を相談する" },
+            { field: "提案の今の状況", text: "前の理由" },
+            { field: "提案の作業", text: "相談する" },
+            { field: "提案の作業の中身", text: "直してほしい" },
+            { field: "もとの事実の題", text: "ログインできない" },
+          ],
+          work: [{ field: "作業", text: "PR #42 をレビューする" }, { field: "作業の中身", text: "レビューを頼まれた" }],
+        },
+      );
+      assert.deepStrictEqual(yield* routingStatus, Option.some("振り分けた"));
+    }).pipe(Effect.provide(layer));
+  });
+
+  for (const [name, answer] of [
+    ["迷った（中間）", () => ({ sameCase: probability(0.6) })],
+    ["低い", () => ({ sameCase: probability(0.1) })],
+    ["断られた", () => ({ sameCase: unanswered("Refused") })],
+    ["AI に届かなかった", () => Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: factSameAsProposalQuestion.purpose, reason: "Network" }))],
+  ] as const) {
+    it.effect(`同じ件かを${name}ときは、別の提案として並べる（黙ってまとめない。fail closed）`, () =>
+      Effect.gen(function* () {
+        yield* seededFrom({ kind: "新しい Task", targetTaskId: null });
+        yield* (yield* Router).route(yield* arrive);
+        assert.deepStrictEqual(yield* shape, [["p0", ["s0"]], ["x1", ["s1"]]]);
+        assert.deepStrictEqual(yield* routingStatus, Option.some("振り分けた"));
+      }).pipe(Effect.provide(newTaskLayer(answer).layer)));
+  }
+
+  it.effect("同じ事実から出た同じ題の提案には、聞かずに事実を足す", () => {
+    const { decisions, layer } = newTaskLayer(() => ({ sameCase: probability(0.1) }));
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      yield* proposals.save(yield* propose({ id: "p0", kind: "新しい Task", title: "PR #42 をレビューする", brief: "前の理由", targetTaskId: null, sourceItemId: "s1", judgment: "前の判定" }, { kind: "agent" }));
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* shape, [["p0", ["s1"]]]);
+      assert.isFalse(decisions.calls.some((call) => call.purpose === factSameAsProposalQuestion.purpose));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("種類が違う提案には聞かない（新しい Task の提案を、足す提案にまとめない）", () => {
+    const { decisions, layer } = newTaskLayer(undefined);
+    return Effect.gen(function* () {
+      yield* seededFrom({ kind: "既存の Task に足す", targetTaskId: "t9" });
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* shape, [["p0", ["s0"]], ["x1", ["s1"]]]);
+      assert.isFalse(decisions.calls.some((call) => call.purpose === factSameAsProposalQuestion.purpose));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("見送った提案には聞かない（提案中の提案だけに足す）", () => {
+    const { decisions, layer } = newTaskLayer(undefined);
+    return Effect.gen(function* () {
+      yield* seededFrom({ kind: "新しい Task", targetTaskId: null, status: "見送った" });
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* shape, [["p0", ["s0"]], ["x1", ["s1"]]]);
+      assert.isFalse(decisions.calls.some((call) => call.purpose === factSameAsProposalQuestion.purpose));
+    }).pipe(Effect.provide(layer));
+  });
+
+  const addLayer = (sameCase: Parameters<typeof decisionsTest>[0][string] | undefined) =>
+    layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+        [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.1) }),
+        ...(sameCase === undefined ? {} : { [factSameAsProposalQuestion.purpose]: sameCase }),
+      },
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [proposalReasonWriting.purpose]: () => answered({ brief: "この Task の続きに見える" }) },
+    });
+
+  it.effect("寄せ先が違う足す提案には聞かない（別の Task への足す提案にまとめない）", () => {
+    const { decisions, layer } = addLayer(undefined);
+    return Effect.gen(function* () {
+      yield* existingTask;
+      yield* seededFrom({ kind: "既存の Task に足す", targetTaskId: "t9" });
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* shape, [["p0", ["s0"]], ["x1", ["s1"]]]);
+      assert.isFalse(decisions.calls.some((call) => call.purpose === factSameAsProposalQuestion.purpose));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("同じ寄せ先の足す提案と同じ件だと確信が高ければ、その提案に事実を足す", () =>
+    Effect.gen(function* () {
+      yield* existingTask;
+      yield* seededFrom({ kind: "既存の Task に足す", targetTaskId: "t1" });
+      yield* (yield* Router).route(yield* arrive);
+      assert.deepStrictEqual(yield* shape, [["p0", ["s0", "s1"]]]);
+    }).pipe(Effect.provide(addLayer(() => ({ sameCase: probability(0.85) })).layer)));
 });

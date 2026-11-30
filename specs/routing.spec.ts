@@ -138,7 +138,7 @@ export const links = [
   { from: route, to: "task", action: "attachFact", label: "紐づける Task（いくつでも）に事実を持たせる" },
   { from: route, to: "task", action: "receive", label: "計画に足すと判定した Task が、事実を受け取って計画を直す（足した項目として印を付ける）" },
   { from: route, to: "task", label: "確信が高い新しい Task を作る（作業ごとに 1 つ。複数のこともある）" },
-  { from: route, to: "task-proposal", label: "迷った作業は提案にする（新しい Task の提案か、寄せ先つきの足す提案）。同じ件の提案があれば、そこに事実を足す" },
+  { from: route, to: "task-proposal", label: "迷った作業は提案にする（新しい Task の提案か、寄せ先つきの足す提案）。同じ件の提案があれば、そこに事実を足す（同じ事実・同じ題なら聞かずに、別の事実なら Decisions が確信をもって同じ件と答えたときだけ）" },
   { from: routeByUser, to: "task", action: "attachFact", label: "選んだ Task に事実を持たせる" },
   { from: routeByUser, to: "task", action: "detachFact", label: "移すなら前の Task から、対象外にするならすべての Task から、事実を外す" },
   { from: addTask, to: "task", action: "attachFact", label: "足した Task に事実を持たせる" },
