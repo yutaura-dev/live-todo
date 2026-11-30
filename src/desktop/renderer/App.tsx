@@ -13,12 +13,21 @@ import { type PanelCommand, TaskPanel } from "./TaskPanel.js";
 
 /** 最初の縦の一本: 手で足した Task とカンバン。ほかの画面は、それぞれの一本で足す */
 
-/** 取り込めていないアカウントがあれば、どの画面でも左のレールに印を出す（sync.spec の判断表「取り込めないことを知らせるか」の結果は main が syncFailure に入れる） */
+/**
+ * 取り込めていないアカウントがあれば、どの画面でも左のレールに印を出す（sync.spec の判断表「取り込めないことを知らせるか」の結果は main が種類ごとの failure に入れる）。
+ * 取り込みは種類ごとなので、どれか 1 つの種類が知らせる状態なら出す。種類が 2 つ以上あるアカウントは、どの種類かも書く
+ */
 const syncViewOf = (accounts: InboxView["accounts"]): SyncView => {
-  const failing = accounts.find((account) => account.status === "つなぎ直しが要る" || (account.status === "つないでいる" && account.syncFailure !== undefined));
-  if (failing === undefined) return { state: "ok", text: "まだ取り込みはありません" };
-  const reason = failing.status === "つなぎ直しが要る" ? failing.problem : failing.syncFailure?.reason;
-  return { state: "problem", text: `${failing.label} を取り込めていません（${reason ?? "理由が分からない"}）` };
+  for (const account of accounts) {
+    if (account.status === "つなぎ直しが要る") return { state: "problem", text: `${account.label} を取り込めていません（${account.problem ?? "理由が分からない"}）` };
+    if (account.status !== "つないでいる") continue;
+    const syncs = account.syncs ?? [];
+    const failing = syncs.find((sync) => sync.failure !== undefined);
+    if (failing?.failure === undefined) continue;
+    const what = syncs.length > 1 ? `${account.label} の「${failing.stream}」` : account.label;
+    return { state: "problem", text: `${what}を取り込めていません（${failing.failure.reason}）` };
+  }
+  return { state: "ok", text: "まだ取り込みはありません" };
 };
 export function App({ api }: { api: LiveTodoApi }) {
   const [view, setView] = useState<View>("見通し");

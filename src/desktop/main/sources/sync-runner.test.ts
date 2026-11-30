@@ -46,8 +46,10 @@ const pr: ObservedChange = {
 type AiScripts = { decisions: Parameters<typeof decisionsTest>[0]; generation: Parameters<typeof generationTest>[0] };
 type Viewer = Effect.Effect<Option.Option<{ login: string; teams: string[] }>, SourceFetchError>;
 
+type FetchContext = { stream: string; others: ReadonlyMap<string, unknown> };
+
 function layerWith(
-  fetch: (cursor: unknown) => Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>,
+  fetch: (cursor: unknown, context: FetchContext) => Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>,
   viewer: Option.Option<{ login: string; teams: string[] }> | Viewer = Option.some({ login: "me", teams: [] }),
   scripts?: AiScripts,
   gmailEmail: Option.Option<string> | (() => Option.Option<string>) = Option.some("me@example.com"),
@@ -55,7 +57,7 @@ function layerWith(
   wrapDelivery: (real: Delivery["Service"]) => Delivery["Service"] = (real) => real,
 ) {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), githubRepositories: () => Effect.succeed(Option.none()), gmailSignIn: () => Effect.succeed(false), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: (_account, cursor) => fetch(cursor) }));
+  const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), githubRepositories: () => Effect.succeed(Option.none()), gmailSignIn: () => Effect.succeed(false), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: (_account, cursor, context) => fetch(cursor, context) }));
   const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest({ [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }), ...scripts.decisions }).layer, generationTest(scripts.generation).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
   const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway, SecretVault.memory()).pipe(Layer.provideMerge(stores));
@@ -268,7 +270,7 @@ describe("SyncRunner（時刻が来たアカウントを取り込み、届いた
       const failureAfter = Effect.gen(function* () {
         yield* runner.runOnce();
         yield* TestClock.adjust("30 minutes");
-        return (yield* service.list())[0]?.syncFailure ?? null;
+        return (yield* service.list())[0]?.syncs?.[0]?.failure ?? null;
       });
       const seen = [yield* failureAfter, yield* failureAfter, yield* failureAfter];
       assert.deepStrictEqual(seen, [null, null, { reason: "ネットワーク", failures: 3 }]);
@@ -477,6 +479,152 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
       const after = Option.getOrThrow(yield* syncs.find("github-work"));
       assert.deepStrictEqual([confirmed._tag === "Failure" ? confirmed.failure._tag : confirmed._tag, after.status, yield* presentCount], ["StoreCorrupted", "ユーザー待ち", 10]);
     }).pipe(Effect.provide(scripted())));
+});
+
+describe("Slack の取り込みは、種類（To-do・Saved / メンション・DM・返信）ごとに記録を分ける（sync.spec: アカウント×種類ごとに 1 つ）", () => {
+  const SAVED_SYNC = "slack-acme";
+  const INBOX_SYNC = "slack-acme/メンション・DM・返信";
+  const savedFact = (i: number): ObservedChange => ({
+    kind: "upserted",
+    item: { externalId: `C1:${i}.0`, uri: `slack://acme.slack.com/archives/C1/p${i}0`, url: null, stream: "To-do・Saved", snapshot: { title: `#経理: 請求書 ${i}`, author: null, fact: { trusted: [{ key: "状態", value: "To-do" }], body: "" }, sourceUpdatedAt: null } },
+  });
+  const w = { saved: [] as ObservedChange[], failSaved: null as SourceFetchError | null, failInbox: null as SourceFetchError | null, seen: [] as Array<{ stream: string; cursor: unknown; savedCursor: unknown }> };
+  const slackWorld = () =>
+    layerWith((cursor, { stream, others }) =>
+      Effect.suspend(() => {
+        w.seen.push({ stream, cursor, savedCursor: others.get("To-do・Saved") ?? null });
+        const failure = stream === "To-do・Saved" ? w.failSaved : w.failInbox;
+        if (failure !== null) return Effect.fail(failure);
+        return Effect.succeed({ changes: stream === "To-do・Saved" ? w.saved : [], nextCursor: { stream, n: w.seen.length } });
+      }),
+    );
+  const addSlack = Effect.gen(function* () {
+    w.saved = [savedFact(1)];
+    w.failSaved = null;
+    w.failInbox = null;
+    w.seen = [];
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    return yield* (yield* AccountService).addSlack(slackAccount);
+  });
+  const recordOf = (id: string) => Effect.map(syncs.find(id), Option.getOrThrow);
+
+  it.effect("メンション・DM・返信の検索が回数の上限で断られても、To-do・Saved は取り込んでカーソルを進める（メンション・DM・返信だけが、Source が言った時刻まで待つ）", () =>
+    Effect.gen(function* () {
+      yield* addSlack;
+      w.failInbox = new SourceFetchError({ reason: "回数の上限", retryAt: "2026-11-28T00:15:00.000Z" });
+      yield* (yield* SyncRunner).runOnce();
+      const saved = yield* recordOf(SAVED_SYNC);
+      const inbox = yield* recordOf(INBOX_SYNC);
+      const fact = Option.getOrUndefined(yield* (yield* SourceItemStore).findByExternal("slack-acme", "C1:1.0"));
+      assert.deepStrictEqual(
+        [{ status: saved.status, cursor: saved.cursor, lastError: saved.lastError }, { status: inbox.status, cursor: inbox.cursor, lastError: inbox.lastError, nextRunAt: inbox.nextRunAt }, fact?.presence],
+        [{ status: "待っている", cursor: { stream: "To-do・Saved", n: 1 }, lastError: null }, { status: "待っている", cursor: null, lastError: "回数の上限", nextRunAt: "2026-11-28T00:15:00.000Z" }, "あり"],
+      );
+    }).pipe(Effect.provide(slackWorld())));
+
+  it.effect("メンション・DM・返信には、同じ回に取り込んだ To-do・Saved のカーソルを渡す（To-do・Saved と重ねないため）", () =>
+    Effect.gen(function* () {
+      yield* addSlack;
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual(w.seen, [
+        { stream: "To-do・Saved", cursor: null, savedCursor: null },
+        { stream: "メンション・DM・返信", cursor: null, savedCursor: { stream: "To-do・Saved", n: 1 } },
+      ]);
+    }).pipe(Effect.provide(slackWorld())));
+
+  it.effect(specOf(SyncSpec.rejectRemoval) + "：To-do・Saved を間違いとして止めても、メンション・DM・返信は取り込み続ける", () =>
+    Effect.gen(function* () {
+      yield* addSlack;
+      w.saved = Array.from({ length: 10 }, (_, i) => savedFact(i));
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      w.saved = Array.from({ length: 10 }, (_, i) => ({ kind: "removed", externalId: `C1:${i}.0` }) as ObservedChange);
+      yield* TestClock.adjust("1 minute");
+      yield* runner.runOnce();
+      assert.strictEqual((yield* recordOf(SAVED_SYNC)).status, "ユーザー待ち");
+      yield* runner.rejectRemoval(SAVED_SYNC);
+      w.seen = [];
+      yield* TestClock.adjust("1 minute");
+      yield* runner.runOnce();
+      assert.deepStrictEqual([(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status, w.seen.map((seen) => seen.stream)], ["止めている", "待っている", ["メンション・DM・返信"]]);
+    }).pipe(Effect.provide(slackWorld())));
+
+  it.effect(specOf(AccountSpec.connect, "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ") + "：どれかの種類を間違いとして止めていれば、つないでいるままつなぎ直せて、その種類を続きから再開する", () =>
+    Effect.gen(function* () {
+      yield* addSlack;
+      w.saved = Array.from({ length: 10 }, (_, i) => savedFact(i));
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      w.saved = Array.from({ length: 10 }, (_, i) => ({ kind: "removed", externalId: `C1:${i}.0` }) as ObservedChange);
+      yield* TestClock.adjust("1 minute");
+      yield* runner.runOnce();
+      yield* runner.rejectRemoval(SAVED_SYNC);
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([reply.ok, (yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(SAVED_SYNC)).cursor], [true, "待っている", { stream: "To-do・Saved", n: 1 }]);
+    }).pipe(Effect.provide(slackWorld())));
+
+  it.effect(specOf(SyncSpec.end) + "：アカウントを外したら、すべての種類の取り込みを止め、足し直したら、すべての種類を続きから取り込む", () =>
+    Effect.gen(function* () {
+      yield* addSlack;
+      const runner = yield* SyncRunner;
+      const service = yield* AccountService;
+      yield* runner.runOnce();
+      yield* service.remove("slack-acme");
+      const ended = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status];
+      yield* service.addSlack(slackAccount);
+      const restarted = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status];
+      w.seen = [];
+      yield* runner.runOnce();
+      assert.deepStrictEqual([ended, restarted, w.seen.map((seen) => seen.cursor)], [["外した", "外した"], ["待っている", "待っている"], [{ stream: "To-do・Saved", n: 1 }, { stream: "メンション・DM・返信", n: 2 }]]);
+    }).pipe(Effect.provide(slackWorld())));
+
+  it.effect(specOf(AccountSpec.reject) + "：セッションが通らなくなったら、同じ回のほかの種類は取りに行かず、つなぎ直したら止めていた種類を再開する", () =>
+    Effect.gen(function* () {
+      yield* addSlack;
+      w.failSaved = new SourceFetchError({ reason: "トークンが通らない" });
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      const fetched = w.seen.map((seen) => seen.stream);
+      w.failSaved = null;
+      const reply = yield* (yield* AccountService).reconnect("slack-acme");
+      assert.deepStrictEqual([fetched, reply.ok, (yield* recordOf(SAVED_SYNC)).status], [["To-do・Saved"], true, "待っている"]);
+    }).pipe(Effect.provide(slackWorld())));
+
+  it.effect("種類ごとに分ける前に保存した 1 つの記録は、To-do・Saved の記録としてそのまま読み、続きから取り込む", () =>
+    Effect.gen(function* () {
+      yield* addSlack;
+      const legacy = { saved: { fingerprints: {}, titles: {} }, inbox: null };
+      yield* (yield* DocumentStore).put("sync", "slack-acme", JSON.stringify({ id: "slack-acme", status: "待っている", stream: "To-do・Saved", cursor: legacy, nextRunAt: "2026-11-28T00:00:00.000Z", failures: 0, lastError: null }));
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual(w.seen.map((seen) => [seen.stream, seen.cursor]), [["To-do・Saved", legacy], ["メンション・DM・返信", null]]);
+    }).pipe(Effect.provide(slackWorld())));
+
+  it.effect("アカウントの画面には、種類ごとの取り込みの段階と、知らせる失敗を出す（どの種類が取り込めていないか分かるように）", () =>
+    Effect.gen(function* () {
+      yield* addSlack;
+      w.failInbox = new SourceFetchError({ reason: "ネットワーク" });
+      const runner = yield* SyncRunner;
+      for (let i = 0; i < 3; i++) {
+        yield* runner.runOnce();
+        yield* TestClock.adjust("30 minutes");
+      }
+      const view = (yield* (yield* AccountService).list()).find((account) => account.id === "slack-acme");
+      assert.deepStrictEqual(view?.syncs, [
+        { id: SAVED_SYNC, stream: "To-do・Saved", status: "待っている" },
+        { id: INBOX_SYNC, stream: "メンション・DM・返信", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } },
+      ]);
+    }).pipe(Effect.provide(slackWorld())));
+});
+
+describe("種類が 1 つの GitHub・Gmail の取り込みの記録は、前と同じくアカウントの ID で持つ", () => {
+  const legacyCursors: unknown[] = [];
+  it.effect("種類ごとに分ける前に保存した記録を、そのまま続きから読む", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* DocumentStore).put("sync", "github-work", JSON.stringify({ id: "github-work", status: "待っている", stream: "通知", cursor: { since: "old" }, nextRunAt: "2026-11-28T00:00:00.000Z", failures: 0, lastError: null }));
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual([legacyCursors, (yield* syncs.all()).map((record) => [record.id, record.cursor])], [[{ since: "old" }], [["github-work", { since: "new" }]]]);
+    }).pipe(Effect.provide(layerWith((cursor) => Effect.sync(() => { legacyCursors.push(cursor); return { changes: [], nextCursor: { since: "new" } }; })))));
 });
 
 const merged: ObservedChange = { kind: "upserted", item: { ...pr.item, snapshot: { ...pr.item.snapshot, fact: { trusted: [{ key: "状態", value: "マージ済み" }], body: "" } } } } as ObservedChange;

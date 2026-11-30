@@ -72,7 +72,7 @@ export function AppShell(props: {
           ) : props.sync?.state === "problem" ? (
             <p className="ui-rail-status ui-rail-status--problem" role="alert">
               <Icon name="warn" size={14} />
-              取り込めていません
+              {props.sync.text}
             </p>
           ) : (
             <p className="ui-rail-status ui-num">{props.sync?.text ?? "9:02 に取り込みました"}</p>

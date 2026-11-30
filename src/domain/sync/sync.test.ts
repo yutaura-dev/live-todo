@@ -1,8 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import * as Spec from "../../../specs/sync.spec.ts";
-import { confirmRemoval, end, fail, interrupt, massRemoval, notifyFailure, reject, rejectRemoval, rescope, resetCursor, restart, resume, start, startSync, succeed, type Sync } from "./sync.js";
+import { accountIdOf, confirmRemoval, end, fail, interrupt, massRemoval, notifyFailure, reject, rejectRemoval, rescope, resetCursor, restart, resume, start, startSync, succeed, Sync as SyncSchema, type Sync } from "./sync.js";
 
 const app = { kind: "app" } as const;
 const source = { kind: "source" } as const;
@@ -23,6 +23,19 @@ describe("Sync を始める（spec の initial）", () => {
       const sync = yield* waiting();
       assert.deepStrictEqual([sync.status, sync.cursor, sync.nextRunAt], ["待っている", null, NOW]);
     }));
+});
+
+describe("取り込みの記録は、アカウント×種類ごとに 1 つ（spec の Sync）", () => {
+  it.effect("同じアカウントのほかの種類の記録は、別の ID で持ち、どのアカウントの取り込みかを記録に持つ", () =>
+    Effect.gen(function* () {
+      const sync = yield* startSync(app, "slack-acme", "メンション・DM・返信", NOW, "slack-acme/メンション・DM・返信");
+      assert.deepStrictEqual([sync.id, accountIdOf(sync), sync.stream], ["slack-acme/メンション・DM・返信", "slack-acme", "メンション・DM・返信"]);
+    }));
+
+  it("アカウントを持つ前に保存した記録は、ID をアカウントとして読む（種類が 1 つだったころの記録をそのまま読む）", () => {
+    const old = Schema.decodeUnknownSync(SyncSchema)({ id: "github-work", cursor: { since: "x" }, nextRunAt: NOW, failures: 0, lastError: null });
+    assert.deepStrictEqual([accountIdOf(old), old.stream], ["github-work", "通知"]);
+  });
 });
 
 describe(specOf(Spec.start), () => {

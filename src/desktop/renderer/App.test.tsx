@@ -437,7 +437,7 @@ describe("提案", () => {
 
 describe("アカウント", () => {
   it("つないでいるのに取り込みを止めているアカウントは、止めていることと、再開のしかたを出す", async () => {
-    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncStatus: "止めている" }] };
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "止めている" }] }] };
     const { api } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
@@ -445,9 +445,15 @@ describe("アカウント", () => {
   });
 
   it("sync.spec の判断表「取り込めないことを知らせるか」で知らせるときは、どの画面でも左のレールに取り込めていない印を出す", async () => {
-    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } }] };
+    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] }] };
     render(<App api={fakeApi(cards, undefined, {}, failing).api} />);
     assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
+  });
+
+  it("左のレールの取り込めていない印には、どのアカウントが、なぜ取り込めていないかを出す（設定を開かなくても、どこを直せばよいか分かるように）", async () => {
+    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] }] };
+    render(<App api={fakeApi(cards, undefined, {}, failing).api} />);
+    assert.match((await screen.findByRole("alert")).textContent ?? "", /会社の GitHub.*ネットワーク/);
   });
 
   it("つなぎ直しが要るアカウントがあるときも、左のレールに取り込めていない印を出す", async () => {
@@ -463,13 +469,66 @@ describe("アカウント", () => {
   });
 
   it("続けて取り込めていないアカウントは、理由と続いた回数を出す", async () => {
-    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } }] };
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] }] };
     const { api } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
     assert.isNotNull(await screen.findByText(/3 回続けて取り込めていません（ネットワーク）/));
   });
 
+  describe("種類が 2 つ以上ある Slack は、取り込みの記録が種類ごとなので、どの種類のことかを出す（sync.spec: アカウント×種類ごとに 1 つ）", () => {
+    const slackWith = (inbox: Partial<{ status: string; failure: { reason: string; failures: number } }>, saved: Partial<{ status: string }> = {}): InboxView => ({
+      ...emptyInbox,
+      accounts: [
+        {
+          id: "slack-acme",
+          label: "会社の Slack",
+          origin: "slack://acme.slack.com",
+          who: "acme.slack.com",
+          scopeText: "To-do・Saved と、メンション・DM・返信",
+          repositories: null,
+          status: "つないでいる",
+          problem: null,
+          secret: "預かっている",
+          syncs: [
+            { id: "slack-acme", stream: "To-do・Saved", status: "待っている", ...saved },
+            { id: "slack-acme/メンション・DM・返信", stream: "メンション・DM・返信", status: "待っている", ...inbox },
+          ],
+        },
+      ],
+    });
+
+    it("続けて取り込めていない種類だけを、理由と回数つきで出す", async () => {
+      render(<App api={fakeApi(cards, undefined, {}, slackWith({ failure: { reason: "回数の上限", failures: 3 } })).api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+      assert.isNotNull(await screen.findByText(/「メンション・DM・返信」を 3 回続けて取り込めていません（回数の上限）/));
+      assert.isNull(screen.queryByText(/「To-do・Saved」を/));
+    });
+
+    it("To-do・Saved を取り込めていても、ほかの種類が知らせる状態なら、左のレールに取り込めていない印を出す", async () => {
+      render(<App api={fakeApi(cards, undefined, {}, slackWith({ failure: { reason: "回数の上限", failures: 3 } })).api} />);
+      assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
+    });
+
+    it("一度にたくさん消えた種類は、その種類の取り込みを指して、反映するか止めるかを選べる", async () => {
+      const { api, inboxSent } = fakeApi(cards, undefined, {}, slackWith({}, { status: "ユーザー待ち" }));
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+      assert.isNotNull(await screen.findByText(/「To-do・Saved」で一度にたくさん消えました/));
+      fireEvent.click(screen.getByRole("button", { name: "消えたことにする" }));
+      await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ConfirmRemoval", id: "slack-acme" }]));
+    });
+
+    it("止めている種類があれば、どの種類かを出して、つないでいるままつなぎ直せる", async () => {
+      const { api, inboxSent } = fakeApi(cards, undefined, {}, slackWith({ status: "止めている" }));
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+      assert.isNotNull(await screen.findByText(/「メンション・DM・返信」の取り込みを止めています/));
+      fireEvent.click(screen.getByRole("button", { name: "つなぎ直す" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "会社の Slack をつなぎ直す" })).getByRole("button", { name: "確かめ直す" }));
+      await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ReconnectAccount", id: "slack-acme" }]));
+    });
+  });
 });
 describe("計画", () => {
   const openFirst = async (api: LiveTodoApi) => {

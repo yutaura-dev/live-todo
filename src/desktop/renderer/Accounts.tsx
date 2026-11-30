@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Button, Icon, Menu, SourceMarks, Spinner, Steps } from "../../design/components.js";
 import type { AccountCommand, AccountReply, AccountView, InboxCommand, Reply } from "../shared/api.js";
 import { ModalDialog } from "./ModalDialog.js";
@@ -35,7 +35,7 @@ const GITHUB_TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/ne
 
 export const needsAttention = (account: AccountView) =>
   account.status === "つなぎ直しが要る" ||
-  (account.status === "つないでいる" && (account.syncFailure !== undefined || account.syncStatus === "ユーザー待ち" || account.syncStatus === "止めている"));
+  (account.status === "つないでいる" && (account.syncs ?? []).some((sync) => sync.failure !== undefined || sync.status === "ユーザー待ち" || sync.status === "止めている"));
 
 /** owner/repo・owner/* の形に当てはまるか（main の repository-filter と同じ決まり。画面で数を見せるためだけに使う） */
 const matches = (patterns: ReadonlyArray<string>, repository: string) => {
@@ -154,9 +154,12 @@ function AccountItem(props: { account: AccountView; onCommand: OnCommand; onReco
   const source = sourceOf(account);
   const removed = account.status === "外した";
   const reconnect = account.status === "つなぎ直しが要る";
-  const stopped = account.status === "つないでいる" && account.syncStatus === "止めている";
-  const failing = account.status === "つないでいる" && account.syncFailure !== undefined;
-  const massRemoval = account.syncStatus === "ユーザー待ち";
+  const connected = account.status === "つないでいる";
+  const syncs = account.syncs ?? [];
+  // 種類が 1 つのアカウントで種類の名前（通知・受信トレイ）を出しても、読む手間が増えるだけなので、2 つ以上のときだけ出す
+  const named = (sync: { stream: string }, particle: string) => (syncs.length > 1 ? `「${sync.stream}」${particle}` : "");
+  const stopped = connected && syncs.some((sync) => sync.status === "止めている");
+  const failing = connected && syncs.some((sync) => sync.failure !== undefined);
   return (
     <li className={`ui-list-item ui-account${removed ? " ui-list-item--off" : ""}`}>
       <SourceMarks sources={[source]} size={20} />
@@ -167,48 +170,51 @@ function AccountItem(props: { account: AccountView; onCommand: OnCommand; onReco
         {reconnect ? (
           <>
             <p className="ui-queue-problem">つなぎ直しが要る（{account.problem}）</p>
-            <p className="ui-sub">
-              取り込み・見張りを止めています。{RECONNECT_HINT[source]}
-            </p>
+            <p className="ui-sub">取り込み・見張りを止めています。{RECONNECT_HINT[source]}</p>
           </>
         ) : removed ? (
           <p className="ui-sub">外した・取り込んだ事実と Task は残っています</p>
         ) : (
           <p className="ui-sub">{account.scopeText}</p>
         )}
-        {stopped && (
-          <p className="ui-queue-problem" role="alert">
-            取り込みを止めています。範囲や権限を直してから、つなぎ直すと続きから取り込みます
-          </p>
-        )}
-        {failing && account.syncFailure && (
-          <div className="ui-account-trouble" role="alert">
-            <p className="ui-queue-problem">
-              <Icon name="warn" size={14} />
-              取り込めていない
-            </p>
-            <p className="ui-sub">
-              {account.syncFailure.failures} 回続けて取り込めていません（{account.syncFailure.reason}）。しばらくすると、もう一度取りに行きます
-            </p>
-          </div>
-        )}
-        {massRemoval && (
-          <div className="ui-account-trouble" role="alert">
-            <p className="ui-queue-problem">
-              <Icon name="warn" size={14} />
-              一度に大量に消えた
-            </p>
-            <p className="ui-sub">一度にたくさん消えました。権限や範囲が変わって、消えたように見えているだけかもしれません。確かめるまで反映していません</p>
-            <div className="ui-row">
-              <Button size="sm" onClick={() => void props.onCommand({ _tag: "ConfirmRemoval", id: account.id })}>
-                消えたことにする
-              </Button>
-              <Button size="sm" onClick={() => void props.onCommand({ _tag: "RejectRemoval", id: account.id })}>
-                反映しない
-              </Button>
-            </div>
-          </div>
-        )}
+        {syncs.map((sync) => (
+          <Fragment key={sync.id}>
+            {connected && sync.status === "止めている" && (
+              <p className="ui-queue-problem" role="alert">
+                {named(sync, "の")}取り込みを止めています。範囲や権限を直してから、つなぎ直すと続きから取り込みます
+              </p>
+            )}
+            {connected && sync.failure && (
+              <div className="ui-account-trouble" role="alert">
+                <p className="ui-queue-problem">
+                  <Icon name="warn" size={14} />
+                  取り込めていない
+                </p>
+                <p className="ui-sub">
+                  {named(sync, "を ")}
+                  {sync.failure.failures} 回続けて取り込めていません（{sync.failure.reason}）。しばらくすると、もう一度取りに行きます
+                </p>
+              </div>
+            )}
+            {sync.status === "ユーザー待ち" && (
+              <div className="ui-account-trouble" role="alert">
+                <p className="ui-queue-problem">
+                  <Icon name="warn" size={14} />
+                  一度に大量に消えた
+                </p>
+                <p className="ui-sub">{named(sync, "で")}一度にたくさん消えました。権限や範囲が変わって、消えたように見えているだけかもしれません。確かめるまで反映していません</p>
+                <div className="ui-row">
+                  <Button size="sm" onClick={() => void props.onCommand({ _tag: "ConfirmRemoval", id: sync.id })}>
+                    消えたことにする
+                  </Button>
+                  <Button size="sm" onClick={() => void props.onCommand({ _tag: "RejectRemoval", id: sync.id })}>
+                    反映しない
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Fragment>
+        ))}
       </div>
       <div className="ui-row ui-row--end">
         {(reconnect || stopped) && (
@@ -307,7 +313,9 @@ function ChooseSource(props: { onClose: () => void; onNext: (source: Source) => 
       {selected === "slack" && (
         <div className="ui-notice ui-notice--stack">
           <p className="ui-list-title">会社のワークスペースなら、管理者に確かめてから使ってください</p>
-          <p className="ui-sub">ブラウザのセッションで、公開されていない API（To-do・あとで）を読みます。私用のワークスペースなら、そのまま使えます</p>
+          <p className="ui-sub">
+            ブラウザのセッションで、公開されていない API（To-do・Saved）と、検索で直近 14 日のメンション・DM・自分が書いたスレッドへの返信を読みます。私用のワークスペースなら、そのまま使えます
+          </p>
         </div>
       )}
     </ModalDialog>
@@ -740,6 +748,11 @@ function Reconnect(props: { account: AccountView; onCommand: OnCommand; onClose:
           {source === "github" && (
             <Button tone="primary" disabled={sending} onClick={() => void send({ _tag: "ReconnectAccount", id: account.id, ...(token.trim() === "" ? {} : { token: token.trim() }) })}>
               {sending ? "確かめています…" : token.trim() === "" ? "確かめ直す" : "確かめて置き換える"}
+            </Button>
+          )}
+          {source === "slack" && account.status === "つないでいる" && (
+            <Button disabled={sending} onClick={() => void send({ _tag: "ReconnectAccount", id: account.id })}>
+              確かめ直す
             </Button>
           )}
           {source === "slack" && (

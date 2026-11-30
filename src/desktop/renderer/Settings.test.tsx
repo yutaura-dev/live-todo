@@ -199,21 +199,21 @@ describe("アカウントの一覧", () => {
   });
 
   it("続けて取り込めていないアカウントは、取り込めていないことと理由を出し、今すぐ取り込める", async () => {
-    const { inboxSent } = setup({ accounts: [account({ syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } })] });
+    const { inboxSent } = setup({ accounts: [account({ syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] })] });
     assert.isNotNull(screen.getByText(/3 回続けて取り込めていません（ネットワーク）/));
     fireEvent.click(screen.getByRole("button", { name: "今すぐ取り込む" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "SyncNow" }]));
   });
 
   it("一度に大量に消えたアカウントは、消えたことにするか、反映しないかを選べる", async () => {
-    const { inboxSent } = setup({ accounts: [account({ syncStatus: "ユーザー待ち" })] });
+    const { inboxSent } = setup({ accounts: [account({ syncs: [{ id: "github-work", stream: "通知", status: "ユーザー待ち" }] })] });
     fireEvent.click(screen.getByRole("button", { name: "消えたことにする" }));
     fireEvent.click(screen.getByRole("button", { name: "反映しない" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ConfirmRemoval", id: "github-work" }, { _tag: "RejectRemoval", id: "github-work" }]));
   });
 
   it("取り込みを止めているアカウントは、止めていることと、つなぎ直すと続きから取り込むことを出す", () => {
-    setup({ accounts: [account({ syncStatus: "止めている" })] });
+    setup({ accounts: [account({ syncs: [{ id: "github-work", stream: "通知", status: "止めている" }] })] });
     assert.isNotNull(screen.getByText(/取り込みを止めています。範囲や権限を直してから、つなぎ直すと続きから取り込みます/));
     assert.isNotNull(screen.getByRole("button", { name: "つなぎ直す" }));
   });
@@ -233,6 +233,7 @@ describe("アカウントを足す（種類を選ぶ → つなぐ → 範囲と
     assert.isNull(dialog.queryByText(/会社のワークスペースなら/));
     fireEvent.click(dialog.getByRole("radio", { name: /^Slack/ }));
     assert.isNotNull(dialog.getByText("会社のワークスペースなら、管理者に確かめてから使ってください"));
+    assert.isNotNull(dialog.getByText(/To-do・Saved.*メンション・DM・自分が書いたスレッドへの返信/));
     assert.isFalse((dialog.getByRole("button", { name: "次へ" }) as HTMLButtonElement).disabled);
   });
 
@@ -375,7 +376,7 @@ describe("アカウントをつなぎ直す・範囲を変える・外す", () =
   });
 
   it("入れ直さなければ、預かっているトークンで確かめ直す", async () => {
-    const { inboxSent } = setup({ accounts: [account({ syncStatus: "止めている" })] });
+    const { inboxSent } = setup({ accounts: [account({ syncs: [{ id: "github-work", stream: "通知", status: "止めている" }] })] });
     fireEvent.click(screen.getByRole("button", { name: "つなぎ直す" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "会社の GitHub をつなぎ直す" })).getByRole("button", { name: "確かめ直す" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ReconnectAccount", id: "github-work" }]));
