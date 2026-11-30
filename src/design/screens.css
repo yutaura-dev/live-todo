@@ -830,6 +830,12 @@ details.ui-section > summary.ui-section-title {
   gap: 2px;
 }
 
+.ui-task-number {
+  color: var(--c-ink-sub);
+  font-size: 0.85em;
+  font-weight: normal;
+}
+
 .ui-fact-link {
   color: var(--c-ruri);
   text-decoration: underline;

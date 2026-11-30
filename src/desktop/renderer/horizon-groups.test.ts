@@ -4,6 +4,7 @@ import { groupForHorizon, lateHeadingOf } from "./horizon-groups.js";
 
 const card = (id: string, priority: BoardCard["priority"], extra: Partial<BoardCard> = {}): BoardCard => ({
   id,
+  number: null,
   title: id,
   status: "やること",
   mark: "なし",

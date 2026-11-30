@@ -1,3 +1,4 @@
+import { TaskNumber } from "./TaskNumber.js";
 import { FactTitle } from "./FactTitle.js";
 import { Button, Icon, Pill, SourceMarks } from "../../design/components.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
@@ -54,7 +55,10 @@ export function TaskPanel(props: {
     <article className="ui-detail" aria-labelledby="detail-title">
       <header className="ui-detail-head">
         <div className="ui-detail-bar">
-          <span className="ui-row">{task.closure ? <Pill tone="outline">{CLOSURE_LABELS[task.closure.outcome]}</Pill> : task.status !== "やること" && <Pill tone="outline">{task.status}</Pill>}</span>
+          <span className="ui-row">
+            <TaskNumber number={task.number} />
+            {task.closure ? <Pill tone="outline">{CLOSURE_LABELS[task.closure.outcome]}</Pill> : task.status !== "やること" && <Pill tone="outline">{task.status}</Pill>}
+          </span>
           <Button tone="quiet" size="sm" className="ui-button--icon" onClick={props.onClose} aria-label="詳細を閉じる">
             <Icon name="close" />
           </Button>

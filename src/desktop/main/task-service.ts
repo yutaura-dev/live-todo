@@ -136,8 +136,9 @@ export function planRowsOf(plan: PlanGroup): PlanRow[] {
   return rows;
 }
 
-const toView = (task: Task, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>, agentRunViews: TaskView["agentRuns"]): TaskView => ({
+const toView = (task: Task, number: number | null, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>, agentRunViews: TaskView["agentRuns"]): TaskView => ({
   id: task.id,
+  number,
   title: task.title,
   brief: task.brief,
   status: task.status,
@@ -155,8 +156,9 @@ const toView = (task: Task, p: Prioritization | undefined, facts: ReadonlyArray<
   createdAt: task.createdAt,
 });
 
-const toCard = (task: Task, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>): BoardCard => ({
+const toCard = (task: Task, number: number | null, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>): BoardCard => ({
   id: task.id,
+  number,
   title: task.title,
   status: task.status,
   mark: markOf(task),
@@ -202,7 +204,8 @@ export class TaskService extends Context.Service<
           const p = yield* priorities.find(task.id);
           const facts = yield* items.findMany(task.sourceItemIds);
           const runs = yield* agentRuns.all().pipe(Effect.provideService(DocumentStore, docs));
-          return toView(task, Option.getOrUndefined(p), facts, runsOfTask(runs, task.id));
+          const numbers = yield* store.numbersOf([task.id]);
+          return toView(task, numbers.get(task.id) ?? null, Option.getOrUndefined(p), facts, runsOfTask(runs, task.id));
         });
       const listeners: Array<(taskId: string) => void> = [];
       const saved = (updated: Option.Option<Task>) =>
@@ -370,7 +373,8 @@ export class TaskService extends Context.Service<
           const byTask = new Map((yield* priorities.all()).map((p) => [p.taskId, p]));
           const facts = new Map((yield* items.findMany([...new Set(tasks.flatMap((task) => task.sourceItemIds))])).map((item) => [item.id, item]));
           const factsOf = (task: Task) => task.sourceItemIds.flatMap((id) => (facts.has(id) ? [facts.get(id)!] : []));
-          return { ok: true, value: tasks.map((task) => toCard(task, byTask.get(task.id), factsOf(task))) } as Reply<ReadonlyArray<BoardCard>>;
+          const numbers = yield* store.numbersOf(tasks.map((task) => task.id));
+          return { ok: true, value: tasks.map((task) => toCard(task, numbers.get(task.id) ?? null, byTask.get(task.id), factsOf(task))) } as Reply<ReadonlyArray<BoardCard>>;
         }).pipe(
           Effect.catchTag("StoreCorrupted", () => Effect.succeed(failed("保存した Task を読めませんでした"))),
         );

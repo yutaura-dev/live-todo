@@ -1,3 +1,4 @@
+import { TaskNumber } from "./TaskNumber.js";
 import { ScreenHead } from "../../design/AppShell.js";
 import { Button, Pill, SourceMarks } from "../../design/components.js";
 import type { BoardCard, RecurringPreview } from "../shared/api.js";
@@ -58,7 +59,7 @@ export function Kanban(props: {
                       </div>
                     )}
                     <button type="button" className="ui-task-open ui-kcard-title" aria-current={props.selectedId === card.id ? "true" : undefined} onClick={() => props.onOpen(card.id)}>
-                      {card.title}
+                      <TaskNumber number={card.number} hidden /> {card.title}
                     </button>
                     {card.sources.length > 0 && <SourceMarks sources={[...card.sources]} />}
                     {(card.due || card.priority.level) && (

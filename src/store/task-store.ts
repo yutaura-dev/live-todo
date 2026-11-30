@@ -1,4 +1,4 @@
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Task } from "../domain/task/task.js";
 import { StoreDatabase } from "./database.js";
@@ -27,6 +27,8 @@ export class TaskStore extends Context.Service<
     listForBoard(): Effect.Effect<ReadonlyArray<Task>, StoreCorrupted>;
     /** この事実を持つ Task（ボードに出ない、やらないことにした・まとめた Task も含める） */
     listHolding(sourceItemId: string): Effect.Effect<ReadonlyArray<Task>, StoreCorrupted>;
+    /** Task の番号（task.spec の number）。初めて保存したときに振る。保存していない Task は入らない */
+    numbersOf(ids: ReadonlyArray<string>): Effect.Effect<ReadonlyMap<string, number>>;
   }
 >()("live-todo/store/TaskStore") {
   static readonly layer = Layer.effect(
@@ -34,6 +36,19 @@ export class TaskStore extends Context.Service<
     Effect.gen(function* () {
       const db = yield* StoreDatabase;
       const lock = yield* makeKeyedLock;
+
+      // 番号を振る前の版で作った Task に、作った順に振る（終わった Task も含める。task.spec の number）
+      yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            const unnumbered = yield* tx.select({ id: tasks.id }).from(tasks).where(isNull(tasks.number)).orderBy(asc(tasks.createdAt), asc(tasks.id));
+            if (unnumbered.length === 0) return;
+            const [top] = yield* tx.select({ max: sql<number | null>`max(${tasks.number})` }).from(tasks);
+            const start = top?.max ?? 0;
+            yield* Effect.forEach(unnumbered, (row, i) => tx.update(tasks).set({ number: start + i + 1 }).where(eq(tasks.id, row.id)));
+          }),
+        )
+        .pipe(Effect.orDie);
 
       const rowsToTask = (row: typeof tasks.$inferSelect, activities: ReadonlyArray<typeof taskActivities.$inferSelect>) =>
         decodeTask({
@@ -90,7 +105,11 @@ export class TaskStore extends Context.Service<
                 createdAt: task.createdAt,
                 updatedAt: task.updatedAt,
               };
-              yield* tx.insert(tasks).values(row).onConflictDoUpdate({ target: tasks.id, set: row });
+              // 番号は初めて入れるときだけ振り、保存し直しても変えない（set に入れない）。max と insert を 1 文にして、同時に作った Task と重ならないようにする
+              yield* tx
+                .insert(tasks)
+                .values({ ...row, number: sql`(select coalesce(max(${tasks.number}), 0) + 1 from ${tasks})` })
+                .onConflictDoUpdate({ target: tasks.id, set: row });
               const stored = yield* tx.select({ seq: taskActivities.seq }).from(taskActivities).where(eq(taskActivities.taskId, task.id));
               const fresh = task.history.slice(stored.length).map((activity, i) => ({
                 taskId: task.id,
@@ -140,7 +159,19 @@ export class TaskStore extends Context.Service<
           }),
         );
 
-      return TaskStore.of({ save, update, find, listForBoard, listHolding });
+      const numbersOf = (ids: ReadonlyArray<string>) =>
+        ids.length === 0
+          ? Effect.succeed(new Map<string, number>())
+          : db
+              .select({ id: tasks.id, number: tasks.number })
+              .from(tasks)
+              .where(inArray(tasks.id, [...ids]))
+              .pipe(
+                Effect.orDie,
+                Effect.map((rows) => new Map(ids.flatMap((id) => rows.filter((row) => row.id === id && row.number !== null).map((row) => [id, row.number as number] as const)))),
+              );
+
+      return TaskStore.of({ save, update, find, listForBoard, listHolding, numbersOf });
     }),
   );
 }
