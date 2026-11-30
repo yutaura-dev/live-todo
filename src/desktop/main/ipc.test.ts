@@ -119,7 +119,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
     Effect.gen(function* () {
       const agents = yield* AgentService;
       let redecided = 0;
-      const reply = yield* handleInbox({ _tag: "SetOperationLimit", operation: "claude-code.fix", limit: "調べる" }).pipe(
+      const reply = yield* handleInbox({ _tag: "SetOperationLimit", account: null, operation: "claude-code.fix", limit: "調べる" }).pipe(
         Effect.provideService(AgentService, AgentService.of({ ...agents, redecideQueued: () => Effect.sync(() => void (redecided += 1)) })),
       );
       assert.deepStrictEqual([reply.ok, redecided], [true, 1]);

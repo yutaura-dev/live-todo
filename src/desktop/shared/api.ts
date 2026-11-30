@@ -223,11 +223,13 @@ export const WriteView = Schema.Struct({
 export type WriteView = typeof WriteView.Type;
 
 /** 自動でやってよい範囲の 1 行（操作と、その段・上限。上限 null は決めていない＝ローカルの書き込みまで） */
+const AutonomyLevel = Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"]);
+export const AutonomyRow = Schema.Struct({ operation: Schema.String, label: Schema.String, level: AutonomyLevel, limit: Schema.NullOr(AutonomyLevel) });
+export type AutonomyRow = typeof AutonomyRow.Type;
+/** 自動でやってよい範囲の、アカウントごとのまとまり（account が null なら、アカウントに属さない操作。rows が空なら、そのアカウントの Source にはまだ自動にできる操作がない） */
 export const AutonomyView = Schema.Struct({
-  operation: Schema.String,
-  label: Schema.String,
-  level: Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"]),
-  limit: Schema.NullOr(Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"])),
+  account: Schema.NullOr(Schema.Struct({ id: Schema.String, label: Schema.String, origin: Schema.String, status: Schema.Literals(["つないでいる", "つなぎ直しが要る"]) })),
+  rows: Schema.Array(AutonomyRow),
 });
 export type AutonomyView = typeof AutonomyView.Type;
 
@@ -296,7 +298,7 @@ export const InboxCommand = Schema.Union([
   Schema.TaggedStruct("RequestWrite", { taskId: Id, itemId: Id }),
   Schema.TaggedStruct("ApproveWrite", { id: Id }),
   Schema.TaggedStruct("CancelWrite", { id: Id }),
-  Schema.TaggedStruct("SetOperationLimit", { operation: Id, limit: Schema.NullOr(Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"])) }),
+  Schema.TaggedStruct("SetOperationLimit", { account: Schema.NullOr(Id), operation: Id, limit: Schema.NullOr(Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"])) }),
   /** shown: 押したときに画面が見せていたチェックリスト（見せたあとに変わっていたら、書き込まずに見せ直す） */
   Schema.TaggedStruct("ConfirmCompletion", { taskId: Id, shown: Schema.Array(Schema.Struct({ id: Id, checked: Schema.Boolean, target: Schema.String, operation: Schema.String })) }),
   Schema.TaggedStruct("EffectAction", { taskId: Id, effectId: Id, action: Schema.Literals(["check", "uncheck", "retry"]) }),
