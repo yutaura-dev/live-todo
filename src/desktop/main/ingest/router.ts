@@ -25,6 +25,7 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { TaskStore } from "../../../store/task-store.js";
+import { type Noted, saveDecisionInputs } from "./decision-inputs.js";
 import { AiServices } from "../ai/ai-services.js";
 import { factContentOf, factMaterialOf, isSelfSaved, nearbyFactsOf, sourceOf, taskMaterialOf } from "../materials.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
@@ -57,6 +58,8 @@ type Plan = {
   }>;
   undecided: boolean;
   records: CallRecord[];
+  /** AI に渡した材料と答えの写し（decision-inputs） */
+  inputs: Noted[];
 };
 
 const summaryOf = (records: ReadonlyArray<CallRecord>) =>
@@ -102,9 +105,26 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           const decisionsOption = yield* ai.decisions;
           const generationOption = yield* ai.generation;
           if (Option.isNone(decisionsOption) || Option.isNone(generationOption)) return null;
-          const decisions = decisionsOption.value;
-          const generation = generationOption.value;
-          const plan: Plan = { links: [], add: [], create: [], propose: [], undecided: false, records: [] };
+          const plan: Plan = { links: [], add: [], create: [], propose: [], undecided: false, records: [], inputs: [] };
+          // 渡した材料と答えの写しを取る（routing.spec: 判定をあとからやり直せるように）
+          const decisions: typeof decisionsOption.value = {
+            ...decisionsOption.value,
+            ask: ((question: { purpose: string; version: number }, input: Record<string, unknown>) =>
+              (decisionsOption.value.ask as (q: unknown, i: unknown) => Effect.Effect<{ record: CallRecord }, AiUnreachableError>)(question, input).pipe(
+                Effect.tap((result) => Effect.sync(() => plan.inputs.push({ role: "Decisions", purpose: question.purpose, version: question.version, input, answers: result.record.answers }))),
+              )) as unknown as typeof decisionsOption.value.ask,
+          };
+          const generation: typeof generationOption.value = {
+            ...generationOption.value,
+            write: ((writing: { purpose: string; version: number }, input: Record<string, unknown>) =>
+              (generationOption.value.write as (w: unknown, i: unknown) => Effect.Effect<{ record: CallRecord; answer: { _tag: string; value?: unknown } }, AiUnreachableError>)(writing, input).pipe(
+                Effect.tap((result) =>
+                  Effect.sync(() =>
+                    plan.inputs.push({ role: "Generation", purpose: writing.purpose, version: writing.version, input, answers: result.record.answers, output: result.answer._tag === "Answered" ? result.answer.value : null }),
+                  ),
+                ),
+              )) as unknown as typeof generationOption.value.write,
+          };
           const noted = <D extends Record<string, never>>(result: DecisionResult<D> | { record: CallRecord }) => {
             plan.records.push(result.record);
             return result;
@@ -341,6 +361,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             return { status: next.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
           }
           if (plan === null) return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+          yield* saveDecisionInputs(item.id, plan.inputs);
           if (broken > 0) yield* brokenResponses.save({ id: item.id, count: 0 });
           return yield* apply(item, routing, plan);
         });

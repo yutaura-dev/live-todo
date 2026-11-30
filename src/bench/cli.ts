@@ -1,4 +1,5 @@
 import { OpenAiClient, OpenAiDecisionModel, OpenAiLanguageModel } from "@effect/ai-openai";
+import { MicrosoftDecisionModel } from "../core/judge/microsoft-decision-model.js";
 import { NodeFileSystem, NodeRuntime } from "@effect/platform-node";
 import { DateTime, Effect, FileSystem, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -11,6 +12,7 @@ import { writingBenchmarks } from "./benchmarks/writings.js";
 import { CostLedger, readLedger, summarizeCosts } from "./cost-ledger.js";
 import { meteredDecisions, meteredGeneration } from "./metered.js";
 import { priceFor } from "./pricing.js";
+import { providerOf } from "./provider.js";
 import { approvedPrices } from "./prices.js";
 import { loadRealCases } from "./real-data/load.js";
 import { cachedDecisions, cachedGeneration, ReplayCache } from "./replay-cache.js";
@@ -18,11 +20,11 @@ import { checkBudget, summarizeResults } from "./report.js";
 
 /**
  * ベンチマークを走らせる（実 API を呼ぶので課金される。費用は bench-costs.jsonl に記録する）。
- *   pnpm bench --difficulty easy --split dev --config baseline --max-usd 0.5 [--trials 1] [--benchmark routing.fact-requests-work]
+ *   pnpm bench --difficulty easy --split dev --config baseline --max-usd 0.5 [--trials 1] [--benchmark routing.fact-requests-work] [--origin 実データ]
+ *   Azure OpenAI で: --provider azure --azure-endpoint https://<リソース名>.openai.azure.com [--azure-deployment gpt-6-luna]（鍵は LIVE_TODO_SECRET_LLM_AZURE_OPENAI_API_KEY）
  * heldout は段階の終わりの確認にだけ走らせる。heldout の失敗の中身は表示しない。
  */
 
-const MODEL = "gpt-6-luna";
 const LEDGER = "bench-costs.jsonl";
 const CACHE = "bench-cache.jsonl";
 const REAL_CASES = "bench-data/routing-real.json";
@@ -36,6 +38,15 @@ const Args = Schema.Struct({
   config: Schema.optionalKey(Schema.String),
   "max-usd": Schema.NumberFromString,
   benchmark: Schema.optional(Schema.String),
+  /** 実データ（匿名化したもの）か合成のケースだけを走らせる */
+  origin: Schema.optional(Schema.Literals(["実データ", "合成"])),
+  /** つなぎ先（既定は openai）。azure のときは --azure-endpoint と、デプロイメント名が gpt-6-luna でなければ --azure-deployment を渡す */
+  provider: Schema.optional(Schema.Literals(["openai", "azure"])),
+  "azure-endpoint": Schema.optional(Schema.String),
+  "azure-deployment": Schema.optional(Schema.String),
+  /** Decisions だけを Microsoft-Decision で呼ぶ（--provider azure のときだけ。デプロイメント名の既定は Decision-1.1） */
+  decisions: Schema.optional(Schema.Literals(["microsoft-decision"])),
+  "decisions-deployment": Schema.optional(Schema.String),
   concurrency: Schema.optionalKey(Schema.NumberFromString),
   "budget-usd": Schema.optionalKey(Schema.NumberFromString),
   "judge-bad": Schema.optionalKey(Schema.Literals(["true", "false"])),
@@ -62,16 +73,25 @@ const program = Effect.gen(function* () {
   const config = args.config ?? "baseline";
   // 既定を 1 回にする理由: gpt-6-luna の Decisions は同じ入力に同じ確率を返し、試行を増やしても情報が増えなかったため（src/bench/README.md の記録）
   const trials = args.trials ?? 1;
-  const filter = { ...(args.split === undefined ? {} : { split: args.split }), ...(args.difficulty === undefined ? {} : { difficulty: args.difficulty }) };
+  const filter = {
+    ...(args.split === undefined ? {} : { split: args.split }),
+    ...(args.difficulty === undefined ? {} : { difficulty: args.difficulty }),
+    ...(args.origin === undefined ? {} : { origin: args.origin }),
+  };
+  const provider = providerOf(args);
+  if (!provider.ok) return yield* new BenchAbort({ message: provider.message });
+  const { model: MODEL_NAME, deployment, apiUrl, cacheModel } = provider.value;
 
   const real = yield* loadRealCases(REAL_CASES);
   const benchmarks = [...routingBenchmarks({ real }), ...otherBenchmarks()].filter((b) => args.benchmark === undefined || b.name === args.benchmark);
-  const writings = writingBenchmarks().filter((b) => args.benchmark === undefined || b.name === args.benchmark);
+  // 書き物には実データのケースがないので、実データだけを走らせるときは書き物を走らせない
+  const writings = args.origin === "実データ" ? [] : writingBenchmarks().filter((b) => args.benchmark === undefined || b.name === args.benchmark);
   const problems = [...benchmarks, ...writings].flatMap((b) => b.check().map((p) => `${b.name}: ${p}`));
   if (problems.length > 0) return yield* new BenchAbort({ message: `データの決まりに合わない:\n${problems.join("\n")}` });
 
-  const price = yield* priceFor(approvedPrices, "Decisions", MODEL);
-  const genPrice = yield* priceFor(approvedPrices, "Generation", MODEL);
+  const decisionsProvider = provider.value.decisions;
+  const price = yield* priceFor(approvedPrices, "Decisions", decisionsProvider.priceModel);
+  const genPrice = yield* priceFor(approvedPrices, "Generation", MODEL_NAME);
   const estimate =
     benchmarks.reduce((sum, b) => sum + b.estimateUsd(trials, price, filter), 0) +
     writings.reduce((sum, b) => sum + b.estimateUsd(trials, { generation: genPrice, decisions: price }, filter), 0);
@@ -83,30 +103,34 @@ const program = Effect.gen(function* () {
   if (!budget.ok) return yield* new BenchAbort({ message: "全体の予算を超えるので走らせない（--budget-usd で変えられる）" });
 
   const runId = `${config}-${DateTime.formatIso(yield* DateTime.now)}`;
-  const apiKey = yield* (yield* SecretStore).require("llm.openai.api_key");
+  const apiKey = yield* (yield* SecretStore).require(provider.value.secret);
+  const client = OpenAiClient.layer({ apiKey, ...(apiUrl === undefined ? {} : { apiUrl }) });
   const ledger = yield* CostLedger;
   const cache = yield* ReplayCache;
   const model = decisionsFromModel.pipe(
-    Layer.provide(OpenAiDecisionModel.layer({ model: MODEL })),
-    Layer.provide(OpenAiClient.layer({ apiKey })),
+    Layer.provide(
+      decisionsProvider.kind === "microsoft-decision"
+        ? MicrosoftDecisionModel.layer({ endpoint: decisionsProvider.endpoint, deployment: decisionsProvider.deployment, apiKey })
+        : OpenAiDecisionModel.layer({ model: deployment }).pipe(Layer.provide(client)),
+    ),
     Layer.provide(FetchHttpClient.layer),
   );
   const shared = Layer.mergeAll(Layer.succeed(CostLedger, ledger), Layer.succeed(ReplayCache, cache));
   const decisionsFor = (trial: number) =>
-    cachedDecisions({ runId, model: MODEL, trial }).pipe(Layer.provide(meteredDecisions({ runId, model: MODEL, price }).pipe(Layer.provide(model))), Layer.provide(shared));
+    cachedDecisions({ runId, model: decisionsProvider.cacheModel, trial }).pipe(Layer.provide(meteredDecisions({ runId, model: decisionsProvider.cacheModel, price }).pipe(Layer.provide(model))), Layer.provide(shared));
 
   const genReasoning = args["gen-reasoning"] ?? "none";
   // 推論の設定が違えば答えも違うので、キャッシュのキーのモデル名に含める（既定の none はキーを変えない）
   const genTemperature = args["gen-temperature"];
-  const genCacheModel = [MODEL, genReasoning === "none" ? null : `reasoning:${genReasoning}`, genTemperature === undefined ? null : `temperature:${genTemperature}`].filter((s) => s !== null).join("+");
+  const genCacheModel = [cacheModel, genReasoning === "none" ? null : `reasoning:${genReasoning}`, genTemperature === undefined ? null : `temperature:${genTemperature}`].filter((s) => s !== null).join("+");
   const genModel = generationFromModel.pipe(
     // 推論を切る理由: 書き物は決まった形の短い文章で、考えた分の出力トークンにも料金がかかるため（アプリの判定と同じ）
-    Layer.provide(OpenAiLanguageModel.model(MODEL, { reasoning: { effort: genReasoning }, ...(genTemperature === undefined ? {} : { temperature: genTemperature }) })),
-    Layer.provide(OpenAiClient.layer({ apiKey })),
+    Layer.provide(OpenAiLanguageModel.model(deployment, { reasoning: { effort: genReasoning }, ...(genTemperature === undefined ? {} : { temperature: genTemperature }) })),
+    Layer.provide(client),
     Layer.provide(FetchHttpClient.layer),
   );
   const generationFor = (trial: number) =>
-    cachedGeneration({ runId, model: genCacheModel, trial }).pipe(Layer.provide(meteredGeneration({ runId, model: MODEL, price: genPrice }).pipe(Layer.provide(genModel))), Layer.provide(shared));
+    cachedGeneration({ runId, model: genCacheModel, trial }).pipe(Layer.provide(meteredGeneration({ runId, model: cacheModel, price: genPrice }).pipe(Layer.provide(genModel))), Layer.provide(shared));
 
   const fs = yield* FileSystem.FileSystem;
   yield* fs.makeDirectory(RESULTS_DIR, { recursive: true });

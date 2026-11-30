@@ -11,7 +11,11 @@ pnpm bench --difficulty easy --split dev --trials 1 --max-usd 0.2 --config basel
 - 実 API（gpt-6-luna）を呼ぶので課金される。走らせる前に費用の上限を見積もり、`--max-usd` を超えるなら止める
 - 鍵は `LIVE_TODO_SECRET_LLM_OPENAI_API_KEY`（`.env.local`）から読む
 - 結果は `bench-results/`、費用の台帳は `bench-costs.jsonl`、答えのキャッシュは `bench-cache.jsonl`（どれもコミットしない）
-- 実データのケースは `bench-data/routing-real.json`（コミットしない。quipper のデータは使わない）
+- 実データのケースは `bench-data/routing-real.json`（コミットしない。このリポジトリは公開なので、匿名化したものでもコミットしない）
+  - 会社のデータは、ユーザーが頼んだときだけ、固有名（組織・リポジトリ・サービス・チャンネル・人・社外の会社）・URL・ID・番号・IP を置き換えて匿名化してから使い、AI 設定で選んだ Azure にだけ送る
+- 実データのケースだけを回す: `--origin 実データ`
+- アプリは振り分けのたびに、AI に渡した材料と答えの写しを手元に残す（DB の `decision-input`、新しいものから 300 件）。おかしな判定は、その写しからケースにする: `pnpm bench:case --item <事実の ID> --list true` で呼び出しを見て、`pnpm bench:case --item <事実の ID> --purpose routing.fact-belongs-to-task --task <Task の ID> --expected 紐づけない --id bel-real-30 --split dev --rationale "…"`。材料は書き直さず、固有名だけを `bench-data/anonymize.json`（コミットしない）の表で置き換える。表にない固有名が残っていたら書き出さない
+- Azure OpenAI で回す: `--provider azure --azure-endpoint https://<リソース名>.openai.azure.com`（鍵は `LIVE_TODO_SECRET_LLM_AZURE_OPENAI_API_KEY`）。アプリの Decisions と同じ Microsoft-Decision で判定するときは `--decisions microsoft-decision`（デプロイメント名の既定は Decision-1.1）
 
 ## 決まりごと
 
@@ -23,6 +27,19 @@ pnpm bench --difficulty easy --split dev --trials 1 --max-usd 0.2 --config basel
 - **直す順**: ハーネス（渡す材料）→ 閾値 → 問いの文面。1 回に 1 つだけ変え、変更前後をケース単位で比べる（`eval-kit.ts compare`）
 
 ## 記録
+
+### 2026-11-30 実データ（匿名化）の振り分けのケース（Azure、1 試行）
+
+アプリに溜まった振り分けの失敗から、紐づけ 20 件（紐づけないのが正しい 19・わな 1）と、新しい行動が要るか 5 件を作った（`bench-data/routing-real.json`）。
+
+| Decisions | fact-belongs-to-task dev | heldout | work-needs-new-action dev | heldout |
+|---|---|---|---|---|
+| gpt-6-luna（Azure OpenAI） | 書き直した版で 12/12 | — | 2/3 | — |
+| Decision-1.1（Microsoft-Decision、アプリと同じ） | 11/14 | 4/6 | 1/3 | 0/2 |
+
+- 本文を書き直したケースでは、gpt-6-luna も Decision-1.1 もほとんど通った。アプリが渡した材料をそのまま固有名だけ置き換えると、Decision-1.1 で red になった（材料の細かい違いで確率が大きく動く）
+- アプリの振り分けの記録（routing の judgment）では、同じ cc のメンションへの「この Task の事実か」が 0.25〜0.85 に散らばり、半分以上が 0.5〜0.8 だった。0.3 以上（中くらい）を紐づける決まりと合わさって、1 件の事実が 20 件以上の Task に付いていた
+- 費用: 合わせて $0.0032
 
 ### 2026-11-29 easy / dev の最初の baseline（振り分けの 4 問、3 試行）
 

@@ -44,6 +44,7 @@
     "plan:eval": "tsx src/app/plan-eval.ts",
     "llm:check": "tsx src/app/llm-check-cli.ts",
     "bench": "tsx src/bench/cli.ts",
+    "bench:case": "tsx src/bench/case-cli.ts",
     "app:dev": "electron-vite dev",
     "app:build": "electron-vite build",
     "app:start": "electron-vite preview",

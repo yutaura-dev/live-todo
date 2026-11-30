@@ -10,7 +10,7 @@ import { answered } from "../llm/shared/answer.js";
 import { bandOfAnswer, makeThresholds } from "../llm/shared/band.js";
 import { AiUnreachableError } from "../llm/shared/errors.js";
 import { type BenchCase, defineBenchmark } from "./dataset.js";
-import { runBenchmark } from "./runner.js";
+import { runBenchmark, selectCases } from "./runner.js";
 
 const question = defineQuestion({
   purpose: "test.needs-reply",
@@ -135,5 +135,13 @@ describe("ベンチマークを走らせる", () => {
 
   it("確率の答えを持つ答えの形を、テストダブルで作れる", () => {
     assert.deepStrictEqual(answered({ probability: 0.9 }), probability(0.9));
+  });
+});
+
+describe("selectCases", () => {
+  it("origin を渡すと、実データ（匿名化したもの）か合成のケースだけを選ぶ", () => {
+    const cases = [caseOf("a", "x"), caseOf("b", "y", { origin: "実データ" })];
+    assert.deepStrictEqual(selectCases(cases, { origin: "実データ" }).map((c) => c.id), ["b"]);
+    assert.deepStrictEqual(selectCases(cases, {}).map((c) => c.id), ["a", "b"]);
   });
 });
