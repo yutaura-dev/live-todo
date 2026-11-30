@@ -1,3 +1,4 @@
+import { FactTitle } from "./FactTitle.js";
 import { Button, Icon, Pill, SourceMarks } from "../../design/components.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { DueDate } from "../../domain/values.js";
@@ -189,7 +190,7 @@ export function TaskPanel(props: {
               <li key={fact.id} className="ui-fact">
                 <SourceMarks sources={[fact.source]} />
                 <span className="ui-fact-text">
-                  <span>{fact.title}</span>
+                  <FactTitle fact={fact} />
                   <span className="ui-sub">{fact.lines.join("・")}</span>
                   {!fact.present && <span className="ui-sub">（元の項目は見えなくなりました）</span>}
                 </span>

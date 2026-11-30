@@ -37,4 +37,10 @@ describe("TaskPanel の事実", () => {
     fireEvent.click(within(fact as HTMLElement).getByRole("button", { name: "この Task から外す" }));
     assert.deepStrictEqual(sent, [{ _tag: "DetachFact", sourceItemId: "s1" }]);
   });
+
+  it("事実の題から、元の項目を開ける", () => {
+    const linked = { ...task, facts: [{ id: "s1", source: "github", title: "Fix login", url: "https://github.com/acme/app/pull/42", lines: [], present: true }] };
+    render(<TaskPanel task={linked} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+    assert.strictEqual(screen.getByRole("link", { name: "Fix login" }).getAttribute("href"), "https://github.com/acme/app/pull/42");
+  });
 });

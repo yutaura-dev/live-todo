@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { SourceItem } from "../domain/source-item/source-item.js";
 import { StoreDatabase } from "./database.js";
@@ -16,6 +16,8 @@ export class SourceItemStore extends Context.Service<
     replace(item: SourceItem): Effect.Effect<void>;
     find(id: string): Effect.Effect<Option.Option<SourceItem>, StoreCorrupted>;
     findByUri(uri: string): Effect.Effect<Option.Option<SourceItem>, StoreCorrupted>;
+    /** その開く先（url）を持つ事実を取り込んだか（画面から開いてよいリンクかを決めるため） */
+    hasUrl(url: string): Effect.Effect<boolean>;
     findByExternal(accountId: string, externalId: string): Effect.Effect<Option.Option<SourceItem>, StoreCorrupted>;
     findMany(ids: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<SourceItem>, StoreCorrupted>;
     /** そのアカウントで Source にある事実の数（一度に大量に消えたかを決めるため） */
@@ -38,6 +40,13 @@ export class SourceItemStore extends Context.Service<
         replace: (item) => db.update(sourceItems).set({ body: Schema.encodeUnknownSync(codec)(item) as string }).where(eq(sourceItems.id, item.id)).pipe(Effect.asVoid, Effect.orDie),
         find: (id) => db.select().from(sourceItems).where(eq(sourceItems.id, id)).pipe(Effect.orDie, Effect.flatMap(one)),
         findByUri: (uri) => db.select().from(sourceItems).where(eq(sourceItems.uri, uri)).pipe(Effect.orDie, Effect.flatMap(one)),
+        hasUrl: (url) =>
+          db
+            .select({ id: sourceItems.id })
+            .from(sourceItems)
+            .where(sql`json_extract(${sourceItems.body}, '$.url') = ${url}`)
+            .limit(1)
+            .pipe(Effect.orDie, Effect.map((rows) => rows.length > 0)),
         findByExternal: (accountId, externalId) =>
           db.select().from(sourceItems).where(and(eq(sourceItems.accountId, accountId), eq(sourceItems.externalId, externalId))).pipe(Effect.orDie, Effect.flatMap(one)),
         countPresent: (accountId) =>
