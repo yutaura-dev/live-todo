@@ -95,4 +95,16 @@ describe("Decisions（確率付きの判定を、問いの定義から 1 回の�
     }).pipe(
       Effect.provide(modelAnswering(() => Effect.fail(new AiError.AiError({ module: "test", method: "decide", reason: new AiError.RateLimitError({}) }))).layer),
     ));
+
+  it.effect("provider が理由を返したら、AiUnreachableError に残す（長すぎる理由は切り詰める）", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(ask);
+      assert.strictEqual(error.reason, "Unknown");
+      assert.strictEqual(error.detail?.length, 300);
+      assert.isTrue(error.detail?.startsWith("DeploymentNotFound"));
+    }).pipe(
+      Effect.provide(
+        modelAnswering(() => Effect.fail(new AiError.AiError({ module: "test", method: "decide", reason: new AiError.UnknownError({ description: `DeploymentNotFound: ${"x".repeat(400)}` }) }))).layer,
+      ),
+    ));
 });

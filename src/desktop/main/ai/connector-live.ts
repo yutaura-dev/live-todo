@@ -36,12 +36,24 @@ const serviceOf = <I, S>(tag: Context.Service<I, S>) =>
     return yield* tag;
   });
 
-const unreachableMessage = (error: AiUnreachableError) =>
-  error.reason === "Authentication"
-    ? "認証が通りません。API キーを確かめてください"
-    : error.reason === "Permission"
-      ? "このモデルを使う権限がありません。API キーの権限を確かめてください"
-      : `AI に届きませんでした（${error.reason}）。少し待ってから確かめ直してください`;
+/** 確かめが通らなかったときに見せる言葉。待てば直るもの（通信・混雑・provider の不調）と、設定を直さないと直らないもの（断られた）を分ける */
+export const unreachableMessage = (error: AiUnreachableError): string => {
+  const detail = error.detail === undefined ? "" : `（${error.detail}）`;
+  switch (error.reason) {
+    case "Authentication":
+      return "認証が通りません。API キーを確かめてください";
+    case "Permission":
+      return "このモデルを使う権限がありません。API キーの権限を確かめてください";
+    case "Request":
+      return `AI がリクエストを受け付けませんでした${detail}。選んだモデル（デプロイメント名）が、文章を決まった形で返す使い方（Structured Output）に対応しているか確かめてください`;
+    case "Unknown":
+      return `AI に断られました${detail}。モデル（デプロイメント名）とエンドポイントが合っているか確かめてください`;
+    case "Quota":
+      return `使える量を超えています${detail}。プラットフォームの上限や支払いを確かめてください`;
+    default:
+      return `AI に届きませんでした（${error.detail ?? error.reason}）。少し待ってから確かめ直してください`;
+  }
+};
 
 // v1 API は OpenAI 互換なので OpenAiClient の接続先だけを変える。公式の REST 例の api-key ヘッダでなく Bearer にする理由:
 // OpenAI SDK に API キーを渡す公式の手順と同じで、Authorization は既定で伏せ字にされる（api-key は対象外）ため
