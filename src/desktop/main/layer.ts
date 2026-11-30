@@ -8,6 +8,7 @@ import { SourceItemStore } from "../../store/source-item-store.js";
 import { AiServices } from "./ai/ai-services.js";
 import { AiSettingsService } from "./ai/ai-settings-service.js";
 import type { AiConnector } from "./ai/connector.js";
+import { AiEndpoints } from "./ai/endpoints.js";
 import { Delivery } from "./ingest/delivery.js";
 import { Ingestor } from "./ingest/ingestor.js";
 import { Router } from "./ingest/router.js";
@@ -36,7 +37,7 @@ export const desktopLayer = (options: {
   database: Layer.Layer<StoreDatabase>;
   calendar: Layer.Layer<Calendar>;
   ids: Layer.Layer<TaskIds>;
-  connector: Layer.Layer<AiConnector, never, SecretVault>;
+  connector: Layer.Layer<AiConnector, never, SecretVault | AiEndpoints>;
   gateway: Layer.Layer<SourceGateway, never, SecretVault>;
   writer: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<WriteProvider, never, SecretVault>;
   /** API キー・トークンの預かり先。渡さなければ、何も預かっていないところから始めるメモリの中のもの（テスト用） */
@@ -52,8 +53,9 @@ export const desktopLayer = (options: {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, AiSettingsStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provide(options.database));
   const vault = (options.vault ?? (() => SecretVault.memory()))(stores);
   const ai = AiServices.live;
-  const connector = options.connector.pipe(Layer.provide(vault));
-  const settings = AiSettingsService.layer.pipe(Layer.provide(Layer.mergeAll(stores, ai, connector, vault)));
+  const endpoints = AiEndpoints.layer.pipe(Layer.provide(stores));
+  const connector = options.connector.pipe(Layer.provide(Layer.mergeAll(vault, endpoints)));
+  const settings = AiSettingsService.layer.pipe(Layer.provide(Layer.mergeAll(stores, ai, connector, vault, endpoints)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provide(Layer.mergeAll(stores, options.calendar, ai)));
   const core = Layer.mergeAll(stores, prioritizer, ai, options.ids, options.gateway.pipe(Layer.provide(vault)), options.calendar, vault);
   const writer = options.writer(stores).pipe(Layer.provide(vault));

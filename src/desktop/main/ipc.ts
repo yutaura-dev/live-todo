@@ -64,7 +64,12 @@ export const handleAiCommand = (raw: unknown) =>
       Effect.matchEffect({
         onFailure: () => Effect.succeed({ ok: false, reason: "操作の形が正しくありません" } as const),
         onSuccess: (command) =>
-          settings.configure(command.use, command.option, command.apiKey === undefined ? undefined : Redacted.make(command.apiKey)).pipe(
+          settings.configure(command.use, {
+            platform: command.platform,
+            ...(command.model === undefined ? {} : { model: command.model }),
+            ...(command.apiKey === undefined ? {} : { apiKey: Redacted.make(command.apiKey) }),
+            ...(command.endpoint === undefined ? {} : { endpoint: command.endpoint }),
+          }).pipe(
             // 使えるようになったら、AI 設定がないあいだ未判定のまま置いた優先度を決め直す（返事は待たせない）
             Effect.tap((reply) => (reply.ok && reply.value.status === "使える" ? Effect.forkDetach(tasks.refreshAll()) : Effect.void)),
           ),

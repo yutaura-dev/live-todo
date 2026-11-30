@@ -1,10 +1,11 @@
-import { Context, Effect, Layer, Redacted } from "effect";
-import { type AiKey, type AiProblem, type AiSettings, type AiUse, configure, reject } from "../../../domain/ai-settings/ai-settings.js";
+import { Context, Effect, Layer, Option, Redacted } from "effect";
+import { type AiCredential, type AiModel, type AiProblem, type AiSettings, type AiUse, configure, reject } from "../../../domain/ai-settings/ai-settings.js";
 import type { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { AiSettingsStore } from "../../../store/ai-settings-store.js";
 import type { AiSettingsView, Reply } from "../../shared/api.js";
 import { AiServices } from "./ai-services.js";
-import { AI_OPTIONS, optionFor, optionOf } from "./catalog.js";
+import { AI_PLATFORMS, AZURE_ENDPOINT_INVALID, AZURE_ENDPOINT_MISSING, type Credential, isAzureEndpoint, normalizeEndpoint, platformOf } from "./catalog.js";
+import { AiEndpoints } from "./endpoints.js";
 import { AiConnector } from "./connector.js";
 import { SecretVault } from "../secrets/secret-vault.js";
 
@@ -16,33 +17,52 @@ const problemOf = (error: AiUnreachableError): AiProblem => ({ use: error.role, 
 
 const KEYCHAIN_UNAVAILABLE = "この Mac のキーチェーンが使えないため、API キーを預けられません（平文では保存しません）。キーチェーンを使えるようにしてから、もう一度確かめてください";
 
-// キーの値は返さず、預かっているかだけを返す（renderer に秘匿情報を渡さない。ADR-0002）
-const useView = (vault: SecretVault["Service"], settings: AiSettings, use: AiUse) =>
+// キーの値は返さず、預かっているかだけを返す（renderer に秘匿情報を渡さない。ADR-0002）。エンドポイントは秘匿情報ではないので返す
+const useView = (vault: SecretVault["Service"], endpoints: AiEndpoints["Service"], settings: AiSettings, use: AiUse) =>
   Effect.gen(function* () {
-    const options = yield* Effect.forEach(AI_OPTIONS[use], ({ id, label, secret }) =>
+    const platforms = yield* Effect.forEach(AI_PLATFORMS[use], ({ id, label, model, credential }) =>
       Effect.gen(function* () {
-        return { id, label, key: secret === null ? null : { provider: secret.provider, stored: yield* vault.has(secret.name) } };
+        return {
+          id,
+          label,
+          model: model === null ? null : { label: model.label, candidates: [...model.candidates] },
+          credential:
+            credential === null
+              ? null
+              : {
+                  label: credential.label,
+                  keyStored: yield* vault.has(credential.secret),
+                  endpoint: credential.endpoint ? { value: Option.getOrNull(yield* endpoints.get(credential.id)) } : null,
+                },
+        };
       }),
     );
-    return { selected: optionFor(use, settings.uses[use])?.id ?? null, options };
+    const choice = settings.uses[use];
+    return { selected: choice !== null && platformOf(use, choice.platform) !== undefined ? choice : null, platforms };
   });
 
-const viewOf = (vault: SecretVault["Service"], settings: AiSettings): Effect.Effect<AiSettingsView> =>
+const viewOf = (vault: SecretVault["Service"], endpoints: AiEndpoints["Service"], settings: AiSettings): Effect.Effect<AiSettingsView> =>
   Effect.gen(function* () {
     return {
       status: settings.status,
       problem: settings.problem,
-      uses: { decisions: yield* useView(vault, settings, "decisions"), generation: yield* useView(vault, settings, "generation"), agent: yield* useView(vault, settings, "agent") },
+      uses: {
+        decisions: yield* useView(vault, endpoints, settings, "decisions"),
+        generation: yield* useView(vault, endpoints, settings, "generation"),
+        agent: yield* useView(vault, endpoints, settings, "agent"),
+      },
     };
   });
+
+/** 画面で選んだ・入れたもの。apiKey・endpoint を入れていなければ、預かっているもので確かめる */
+export type AiConfigureInput = { readonly platform: string; readonly model?: string; readonly apiKey?: Redacted.Redacted<string>; readonly endpoint?: string };
 
 /** AI 設定を見せ、選んだ AI を確かめて保存し、使えるようになったら AI をつなぐ */
 export class AiSettingsService extends Context.Service<
   AiSettingsService,
   {
     view(): Effect.Effect<AiSettingsView>;
-    /** apiKey: 画面で入れたキー（入れていなければ、預かっているキーで確かめる） */
-    configure(use: AiUse, optionId: string, apiKey?: Redacted.Redacted<string>): Effect.Effect<Reply<AiSettingsView>>;
+    configure(use: AiUse, input: AiConfigureInput): Effect.Effect<Reply<AiSettingsView>>;
     /** アプリが AI 設定を変えたこと（認証が通らなくて使えないにした）を画面に知らせる */
     onChanged(listener: () => void): Effect.Effect<void>;
   }
@@ -54,6 +74,7 @@ export class AiSettingsService extends Context.Service<
       const connector = yield* AiConnector;
       const ai = yield* AiServices;
       const vault = yield* SecretVault;
+      const endpoints = yield* AiEndpoints;
       const listeners: Array<() => void> = [];
 
       // つなげない・認証が通らない使い道。設定を選び直してつながるまで残し、ほかの使い道を直しても使えるにしない（fail closed）
@@ -94,53 +115,73 @@ export class AiSettingsService extends Context.Service<
         }),
       );
 
-      const keyOf = (secret: { name: string } | null, entered: Redacted.Redacted<string> | undefined): Effect.Effect<AiKey> =>
+      type Entered = { readonly apiKey: Redacted.Redacted<string> | undefined; readonly endpoint: string | undefined };
+
+      const credentialOf = (credential: Credential | null, entered: Entered): Effect.Effect<{ state: AiCredential; message: string | null }> =>
         Effect.gen(function* () {
-          if (secret === null) return "要らない";
-          if (entered !== undefined) return (yield* vault.canStore) ? "いま入れた" : "預けられない";
-          return (yield* vault.has(secret.name)) ? "預かっている" : "ない";
+          if (credential === null) return { state: "要らない", message: null };
+          if (credential.endpoint) {
+            const endpoint = entered.endpoint ?? Option.getOrUndefined(yield* endpoints.get(credential.id));
+            if (endpoint === undefined) return { state: "ない", message: AZURE_ENDPOINT_MISSING };
+            if (!isAzureEndpoint(endpoint)) return { state: "Azure 以外のエンドポイント", message: AZURE_ENDPOINT_INVALID };
+          }
+          if (entered.apiKey === undefined && !(yield* vault.has(credential.secret))) return { state: "ない", message: `${credential.label} の API キーを入れてください` };
+          if (entered.apiKey !== undefined && !(yield* vault.canStore)) return { state: "預けられない", message: KEYCHAIN_UNAVAILABLE };
+          return { state: entered.apiKey !== undefined || entered.endpoint !== undefined ? "いま入れた" : "預かっている", message: null };
         });
 
-      // 同じキーを使うほかの使い道が、前のキーでつないだままにならないよう、新しいキーでつなぎ直す（確かめは、いま確かめた使い道で済んでいる）
-      const reconnectSharing = (use: AiUse, secretName: string) =>
+      // 同じ認証情報を使うほかの使い道が、前の認証情報でつないだままにならないよう、新しいものでつなぎ直す（確かめは、いま確かめた使い道で済んでいる）
+      const reconnectSharing = (use: AiUse, credentialId: Credential["id"]) =>
         Effect.gen(function* () {
           const saved = yield* store.load();
           for (const other of USES) {
             if (other === use) continue;
             const choice = saved.uses[other];
-            if (optionFor(other, choice)?.secret?.name !== secretName || choice === null) continue;
+            if (choice === null || platformOf(other, choice.platform)?.credential?.id !== credentialId) continue;
             const result = yield* connector.connect(other, choice, { verify: false });
             if (result.ok) yield* ai.install(other, result.connected);
           }
         });
 
-      const configureUse = (use: AiUse, optionId: string, apiKey: Redacted.Redacted<string> | undefined) =>
+      const configureUse = (use: AiUse, input: AiConfigureInput) =>
         Effect.gen(function* () {
-          const option = optionOf(use, optionId);
-          if (option === undefined) return { ok: false, reason: "選べない AI です" } as const;
-          const entered = apiKey !== undefined && Redacted.value(apiKey).trim() !== "" && option.secret !== null ? apiKey : undefined;
-          const key = yield* keyOf(option.secret, entered);
-          // 預けられないキー・ないキーで外に問い合わせない（spec の configure は、キーを確かめる前に断る）
-          if (key === "ない") return { ok: false, reason: `${option.secret?.provider ?? ""} の API キーを入れてください` } as const;
-          if (key === "預けられない") return { ok: false, reason: KEYCHAIN_UNAVAILABLE } as const;
-          const result = yield* connector.connect(use, option.choice, entered === undefined ? { verify: true } : { verify: true, apiKey: entered });
+          const platform = platformOf(use, input.platform);
+          if (platform === undefined) return { ok: false, reason: "選べない AI です" } as const;
+          const modelName = platform.model === null ? null : (input.model ?? "").trim();
+          const model: AiModel = modelName === null ? "要らない" : modelName === "" ? "ない" : "選んだ・入れた";
+          if (model === "ない") return { ok: false, reason: `${platform.model?.label ?? "モデル"}を選ぶか入れてください` } as const;
+          const credential = platform.credential;
+          const entered: Entered = {
+            apiKey: credential !== null && input.apiKey !== undefined && Redacted.value(input.apiKey).trim() !== "" ? input.apiKey : undefined,
+            endpoint: credential?.endpoint === true && input.endpoint !== undefined && input.endpoint.trim() !== "" ? normalizeEndpoint(input.endpoint) : undefined,
+          };
+          // 揃っていない・預けられない・Azure 以外に送ることになる認証情報で、外に問い合わせない（spec の configure は、確かめる前に断る）
+          const { state, message } = yield* credentialOf(credential, entered);
+          if (message !== null) return { ok: false, reason: message } as const;
+          const choice = { platform: platform.id, model: modelName };
+          const result = yield* connector.connect(use, choice, {
+            verify: true,
+            ...(entered.apiKey === undefined ? {} : { apiKey: entered.apiKey }),
+            ...(entered.endpoint === undefined ? {} : { endpoint: entered.endpoint }),
+          });
           if (!result.ok) return { ok: false, reason: result.message } as const;
-          if (entered !== undefined && option.secret !== null) {
-            const stored = yield* vault.put(option.secret.name, entered).pipe(Effect.as(true), Effect.catchTag("SecretVaultError", () => Effect.succeed(false)));
+          if (credential !== null && entered.apiKey !== undefined) {
+            const stored = yield* vault.put(credential.secret, entered.apiKey).pipe(Effect.as(true), Effect.catchTag("SecretVaultError", () => Effect.succeed(false)));
             if (!stored) return { ok: false, reason: KEYCHAIN_UNAVAILABLE } as const;
           }
+          if (credential !== null && entered.endpoint !== undefined) yield* endpoints.put(credential.id, entered.endpoint);
           broken.delete(use);
-          const next = yield* keepBroken(yield* configure(yield* store.load(), { kind: "user" }, use, option.choice, key, "通った").pipe(Effect.orDie));
+          const next = yield* keepBroken(yield* configure(yield* store.load(), { kind: "user" }, use, choice, model, state, "通った").pipe(Effect.orDie));
           yield* store.save(next);
           yield* ai.install(use, result.connected);
-          if (entered !== undefined && option.secret !== null) yield* reconnectSharing(use, option.secret.name);
+          if (credential !== null && state === "いま入れた") yield* reconnectSharing(use, credential.id);
           yield* ai.setActive(next.status === "使える");
-          return { ok: true, value: yield* viewOf(vault, next) } as const;
+          return { ok: true, value: yield* viewOf(vault, endpoints, next) } as const;
         });
 
       return AiSettingsService.of({
-        view: () => Effect.flatMap(store.load(), (settings) => viewOf(vault, settings)),
-        configure: (use, optionId, apiKey) => configureUse(use, optionId, apiKey),
+        view: () => Effect.flatMap(store.load(), (settings) => viewOf(vault, endpoints, settings)),
+        configure: configureUse,
         onChanged: (listener) => Effect.sync(() => void listeners.push(listener)),
       });
     }),

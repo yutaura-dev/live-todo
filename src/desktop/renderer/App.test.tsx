@@ -35,21 +35,26 @@ const view = (card: BoardCard): TaskView => ({
   createdAt: "2026-11-28T09:00:00.000Z",
 });
 
-const options = {
-  decisions: [{ id: "openai-decisions", label: "OpenAI Decisions（gpt-6-luna）", key: { provider: "OpenAI", stored: false } }],
-  generation: [
-    { id: "claude-sonnet", label: "Claude Sonnet 5.5", key: { provider: "Anthropic", stored: false } },
-    { id: "openai-gpt-mini", label: "OpenAI GPT-5 mini", key: { provider: "OpenAI", stored: true } },
+const AZURE_ENDPOINT = "https://my-resource.openai.azure.com";
+const platforms: { [use in keyof AiSettingsView["uses"]]: AiSettingsView["uses"][use]["platforms"] } = {
+  decisions: [
+    { id: "openai-decisions", label: "OpenAI", model: { label: "モデル", candidates: ["gpt-6-luna"] }, credential: { label: "OpenAI", keyStored: false, endpoint: null } },
+    { id: "azure-openai", label: "Azure OpenAI", model: { label: "デプロイメント名", candidates: ["gpt-6-luna"] }, credential: { label: "Azure", keyStored: false, endpoint: { value: null } } },
   ],
-  agent: [{ id: "claude-code", label: "Claude Code", key: null }],
+  generation: [
+    { id: "anthropic", label: "Anthropic", model: { label: "モデル", candidates: ["claude-sonnet-5-5", "claude-haiku-5-5"] }, credential: { label: "Anthropic", keyStored: false, endpoint: null } },
+    { id: "openai", label: "OpenAI", model: { label: "モデル", candidates: ["gpt-5-mini"] }, credential: { label: "OpenAI", keyStored: true, endpoint: null } },
+    { id: "azure-openai", label: "Azure OpenAI", model: { label: "デプロイメント名", candidates: [] }, credential: { label: "Azure", keyStored: true, endpoint: { value: AZURE_ENDPOINT } } },
+  ],
+  agent: [{ id: "claude-code", label: "Claude Code", model: null, credential: null }],
 };
 const settingsWith = (status: AiSettingsView["status"], problem: AiSettingsView["problem"] = null): AiSettingsView => ({
   status,
   problem,
   uses: {
-    decisions: { selected: status === "初期設定中" ? null : "openai-decisions", options: options.decisions },
-    generation: { selected: status === "初期設定中" ? null : "claude-sonnet", options: options.generation },
-    agent: { selected: status === "初期設定中" ? null : "claude-code", options: options.agent },
+    decisions: { selected: status === "初期設定中" ? null : { platform: "openai-decisions", model: "gpt-6-luna" }, platforms: platforms.decisions },
+    generation: { selected: status === "初期設定中" ? null : { platform: "anthropic", model: "claude-sonnet-5-5" }, platforms: platforms.generation },
+    agent: { selected: status === "初期設定中" ? null : { platform: "claude-code", model: null }, platforms: platforms.agent },
   },
 });
 
@@ -271,35 +276,86 @@ describe("AI 設定", () => {
     assert.isTrue((screen.getByRole("button", { name: "見通し" }) as HTMLButtonElement).disabled);
   });
 
-  it("選んで「確かめて使う」を押すと、その使い道を確かめるよう送る", async () => {
+  it("プラットフォームを選んで「確かめて使う」を押すと、その使い道を確かめるよう送る（Agent はモデルも認証情報も聞かない）", async () => {
     const { api, aiSent } = fakeApi(cards, undefined, { settings: settingsWith("初期設定中") });
     render(<App api={api} />);
-    fireEvent.change(await screen.findByLabelText("Agent に使う AI"), { target: { value: "claude-code" } });
-    fireEvent.click(within(screen.getByRole("listitem", { name: "Agent" })).getByRole("button", { name: "確かめて使う" }));
-    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "agent", option: "claude-code" }]));
+    fireEvent.change(await screen.findByLabelText("Agent のプラットフォーム"), { target: { value: "claude-code" } });
+    const agent = within(screen.getByRole("listitem", { name: "Agent" }));
+    assert.isNull(agent.queryByRole("combobox", { name: /モデル/ }));
+    assert.isNull(agent.queryByLabelText(/API キー/));
+    fireEvent.click(agent.getByRole("button", { name: "確かめて使う" }));
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "agent", platform: "claude-code" }]));
   });
 
-  it("選んだ AI のプロバイダのキーをまだ預かっていなければ、その場でキーを入れてもらい、入れたキーを添えて確かめる", async () => {
+  it("プラットフォームを選んだら、モデルの候補を出し、候補にない名前も入れられる", async () => {
     const { api, aiSent } = fakeApi(cards, undefined, { settings: settingsWith("初期設定中") });
     render(<App api={api} />);
-    fireEvent.change(await screen.findByLabelText("Decisions に使う AI"), { target: { value: "openai-decisions" } });
+    fireEvent.change(await screen.findByLabelText("Generation のプラットフォーム"), { target: { value: "anthropic" } });
+    const model = screen.getByLabelText("Generation のモデル") as HTMLInputElement;
+    assert.strictEqual(model.value, "claude-sonnet-5-5");
+    const candidates = [...(model.list?.options ?? [])].map((option) => option.value);
+    assert.deepStrictEqual(candidates, ["claude-sonnet-5-5", "claude-haiku-5-5"]);
+    fireEvent.change(model, { target: { value: "claude-custom-1" } });
+    fireEvent.change(screen.getByLabelText("Anthropic の API キー"), { target: { value: "sk-ant" } });
+    fireEvent.click(within(screen.getByRole("listitem", { name: "Generation" })).getByRole("button", { name: "確かめて使う" }));
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "generation", platform: "anthropic", model: "claude-custom-1", apiKey: "sk-ant" }]));
+  });
+
+  it("モデルを空にしたら、確かめられない", async () => {
+    render(<App api={fakeApi(cards, undefined, { settings: settingsWith("初期設定中") }).api} />);
+    fireEvent.change(await screen.findByLabelText("Generation のプラットフォーム"), { target: { value: "openai" } });
+    fireEvent.change(screen.getByLabelText("Generation のモデル"), { target: { value: " " } });
+    assert.isTrue((within(screen.getByRole("listitem", { name: "Generation" })).getByRole("button", { name: "確かめて使う" }) as HTMLButtonElement).disabled);
+  });
+
+  it("Azure を選んだら、デプロイメント名と、Azure のエンドポイントと API キーを入れてもらう", async () => {
+    const { api, aiSent } = fakeApi(cards, undefined, { settings: settingsWith("初期設定中") });
+    render(<App api={api} />);
+    fireEvent.change(await screen.findByLabelText("Decisions のプラットフォーム"), { target: { value: "azure-openai" } });
+    const decisions = within(screen.getByRole("listitem", { name: "Decisions" }));
+    assert.strictEqual((decisions.getByLabelText("Decisions のデプロイメント名") as HTMLInputElement).value, "gpt-6-luna");
+    const check = decisions.getByRole("button", { name: "確かめて使う" }) as HTMLButtonElement;
+    fireEvent.change(decisions.getByLabelText("Azure の API キー"), { target: { value: "az-key" } });
+    assert.isTrue(check.disabled);
+    fireEvent.change(decisions.getByLabelText("Azure のエンドポイント"), { target: { value: AZURE_ENDPOINT } });
+    fireEvent.click(check);
+    await waitFor(() =>
+      assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "decisions", platform: "azure-openai", model: "gpt-6-luna", apiKey: "az-key", endpoint: AZURE_ENDPOINT }]),
+    );
+  });
+
+  it("預かっている Azure のエンドポイントは見せ、変えなければ送らずに預かっているもので確かめる", async () => {
+    const { api, aiSent } = fakeApi(cards, undefined, { settings: settingsWith("初期設定中") });
+    render(<App api={api} />);
+    fireEvent.change(await screen.findByLabelText("Generation のプラットフォーム"), { target: { value: "azure-openai" } });
+    const generation = within(screen.getByRole("listitem", { name: "Generation" }));
+    assert.strictEqual((generation.getByLabelText("Azure のエンドポイント") as HTMLInputElement).value, AZURE_ENDPOINT);
+    fireEvent.change(generation.getByLabelText("Generation のデプロイメント名"), { target: { value: "my-gpt" } });
+    fireEvent.click(generation.getByRole("button", { name: "確かめて使う" }));
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "generation", platform: "azure-openai", model: "my-gpt" }]));
+  });
+
+  it("選んだプラットフォームのキーをまだ預かっていなければ、その場でキーを入れてもらい、入れたキーを添えて確かめる", async () => {
+    const { api, aiSent } = fakeApi(cards, undefined, { settings: settingsWith("初期設定中") });
+    render(<App api={api} />);
+    fireEvent.change(await screen.findByLabelText("Decisions のプラットフォーム"), { target: { value: "openai-decisions" } });
     const input = screen.getByLabelText("OpenAI の API キー") as HTMLInputElement;
     assert.deepStrictEqual([input.type, input.autocomplete], ["password", "off"]);
     const check = within(screen.getByRole("listitem", { name: "Decisions" })).getByRole("button", { name: "確かめて使う" }) as HTMLButtonElement;
     assert.isTrue(check.disabled);
     fireEvent.change(input, { target: { value: "sk-entered" } });
     fireEvent.click(check);
-    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions", apiKey: "sk-entered" }]));
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "decisions", platform: "openai-decisions", model: "gpt-6-luna", apiKey: "sk-entered" }]));
     await waitFor(() => assert.strictEqual((screen.getByLabelText("OpenAI の API キー") as HTMLInputElement).value, ""));
   });
 
-  it("同じプロバイダのキーを預かっていれば聞き直さず、置き換えるときだけ入れてもらう", async () => {
+  it("同じつなぎ先のキーを預かっていれば聞き直さず、置き換えるときだけ入れてもらう", async () => {
     const { api, aiSent } = fakeApi(cards, undefined, { settings: settingsWith("初期設定中") });
     render(<App api={api} />);
-    fireEvent.change(await screen.findByLabelText("Generation に使う AI"), { target: { value: "openai-gpt-mini" } });
+    fireEvent.change(await screen.findByLabelText("Generation のプラットフォーム"), { target: { value: "openai" } });
     assert.isNotNull(screen.getByText(/OpenAI の API キーは預かっています/));
     fireEvent.click(within(screen.getByRole("listitem", { name: "Generation" })).getByRole("button", { name: "確かめて使う" }));
-    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "generation", option: "openai-gpt-mini" }]));
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "ConfigureAi", use: "generation", platform: "openai", model: "gpt-5-mini" }]));
   });
 
   it("API キーは .env.local に書かせず、キーチェーンで預かることを案内する", async () => {
@@ -315,7 +371,7 @@ describe("AI 設定", () => {
       configure: () => ({ ok: false, reason: "認証が通りません。API キーを確かめてください" }),
     });
     render(<App api={api} />);
-    fireEvent.change(await screen.findByLabelText("Decisions に使う AI"), { target: { value: "openai-decisions" } });
+    fireEvent.change(await screen.findByLabelText("Decisions のプラットフォーム"), { target: { value: "openai-decisions" } });
     fireEvent.change(screen.getByLabelText("OpenAI の API キー"), { target: { value: "sk-wrong" } });
     fireEvent.click(within(screen.getByRole("listitem", { name: "Decisions" })).getByRole("button", { name: "確かめて使う" }));
     assert.isNotNull(await screen.findByText("認証が通りません。API キーを確かめてください"));
