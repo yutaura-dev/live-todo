@@ -52,3 +52,14 @@ describe("TaskPanel の事実", () => {
     assert.strictEqual(screen.getByRole("link", { name: "Fix login" }).getAttribute("href"), "https://github.com/acme/app/pull/42");
   });
 });
+
+describe("TaskPanel の履歴", () => {
+  it("1 件ずつ、時刻・誰が・何が起きたかの 3 つに分けて並べる（何が起きたかを広い列に入れる）", () => {
+    const withHistory: TaskView = { ...task, history: [{ kind: "変わった", by: "AI", occurredAt: "2026-11-28T10:00:00.000Z", changes: [{ field: "優先度", before: "10 日以内", after: "今日中", target: null }], cause: null }] };
+    render(<TaskPanel task={withHistory} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+    const entry = screen.getByText("優先度: 10 日以内 → 今日中").closest("li")!;
+    const cells = [...entry.children].map((cell) => cell.textContent?.trim());
+    assert.deepStrictEqual(cells.slice(1), ["AI", "優先度: 10 日以内 → 今日中"]);
+    assert.match(cells[0] ?? "", /11\/28/);
+  });
+});
