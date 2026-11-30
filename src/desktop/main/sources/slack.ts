@@ -1,5 +1,5 @@
 import { DateTime, Effect, Option, Schema } from "effect";
-import { SlackClient, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
+import { SlackClient, type SlackCanvas, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
 import { type InboxKind, inboxItemsFrom, type SlackInboxItem } from "../../../sources/slack/slack-inbox.js";
 import { makeSlackSavedBinding, type SlackSavedCursor, type SlackSavedItem, SlackSavedCursorSchema } from "../../../sources/slack/slack-saved.js";
 import { mentionedIds, readableSlackText, slackTitleLine } from "../../../sources/slack/slack-text.js";
@@ -86,6 +86,7 @@ export const fetchSlackSaved = (origin: string, workspace: string, cursor: Slack
   });
 
 export const SLACK_SAVED_STREAM = "To-do・Saved";
+export const SLACK_CANVAS_STREAM = "canvas";
 export const SLACK_INBOX_STREAM = "メンション・DM・返信";
 // 探す窓。これより前に動いた会話は検索に出ないので、カーソルからも外す（事実は消えたにせず残す。source-item.spec の remove）
 const LOOKBACK_DAYS = 14;
@@ -262,6 +263,86 @@ export const fetchSlackInbox = (origin: string, workspace: string, cursor: Inbox
     return { changes, nextCursor: { conversations: next } satisfies InboxCursor };
   });
 
+const CanvasCursor = Schema.Struct({ checkedAt: Schema.String, updated: Schema.Record(Schema.String, Schema.Number) });
+type CanvasCursor = typeof CanvasCursor.Type;
+// 一覧を見直す間隔。取り込みの間隔（1 分）ごとに数十ページを取り直すと、Slack の回数の上限を使い切るため
+const CANVAS_CHECK_MINUTES = 60;
+// 議事録は長いので、ほかの事実より多く持つ（To-do の手がかりにするのは、決めたこと・やることの段落のため）
+const CANVAS_BODY_CHARS = 4000;
+const CANVAS_MAX_PAGES = 10;
+const isoOf = (seconds: number) => DateTime.formatIso(DateTime.makeUnsafe(seconds * 1000));
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " };
+/** canvas の HTML を、行を保った文字にする（段落・見出し・項目・改行で行を分け、タグを外して文字参照を戻す） */
+export const canvasText = (html: string) =>
+  html
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>|<\/(p|h[1-6]|li|div|tr|blockquote|pre)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_match, name: string) => ENTITIES[name] ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .join("\n");
+
+/** canvas 1 つを、Source を知らない事実の形にする。種類と huddle の時刻は、API の項目からアプリが書く（題と本文は外の人が書いたもの） */
+export function slackCanvasObserved(origin: string, canvas: SlackCanvas, body: string): Observed {
+  return {
+    externalId: `canvas:${canvas.id}`,
+    uri: `${origin}/canvases/${canvas.id}`,
+    url: canvas.permalink === "" ? null : canvas.permalink,
+    stream: SLACK_CANVAS_STREAM,
+    snapshot: {
+      title: canvas.title === "" ? "Slack の canvas" : canvas.title,
+      author: null,
+      fact: {
+        trusted: [
+          { key: "種類", value: canvas.huddle === null ? "Slack の canvas" : "huddle の議事録" },
+          ...(canvas.huddle === null ? [] : [{ key: "huddle の時刻", value: `${isoOf(canvas.huddle.start)} 〜 ${isoOf(canvas.huddle.end)}` }]),
+        ],
+        body: body.slice(0, CANVAS_BODY_CHARS),
+      },
+      sourceUpdatedAt: isoOf(canvas.updated),
+    },
+  };
+}
+
+/**
+ * 自分が入っている会話に共有された canvas（huddle の議事録を含む）を取り、更新されたものを事実として届ける（ADR-0010 の追記）。
+ * 一覧の見直しは 1 時間に 1 回。直近 14 日に作られたものを見て、最初の取り込みでは直近 3 日に更新されたものだけを届ける。窓から外れたものは消えたにしない
+ */
+export const fetchSlackCanvas = (origin: string, cursor: CanvasCursor | null) =>
+  Effect.gen(function* () {
+    const client = yield* SlackClient;
+    const now = yield* DateTime.now;
+    const nowSeconds = DateTime.toEpochMillis(now) / 1000;
+    if (cursor !== null && nowSeconds - DateTime.toEpochMillis(DateTime.makeUnsafe(cursor.checkedAt)) / 1000 < CANVAS_CHECK_MINUTES * 60) {
+      return { changes: [] as ObservedChange[], nextCursor: cursor };
+    }
+    const windowFrom = nowSeconds - LOOKBACK_DAYS * 86400;
+    const firstRunFrom = cursor === null ? nowSeconds - FIRST_RUN_DAYS * 86400 : Number.NEGATIVE_INFINITY;
+    const mine = yield* client.myConversationIds;
+    const files: SlackCanvas[] = [];
+    for (let page = 1; page <= CANVAS_MAX_PAGES; page++) {
+      const result = yield* client.canvases({ tsFrom: Math.floor(windowFrom), page });
+      files.push(...result.files);
+      if (page >= result.pages) break;
+    }
+    const previous = cursor?.updated ?? {};
+    const updated: Record<string, number> = {};
+    // 窓から外れたものも覚えておく（また一覧に出たときに、新しく届いたと取り違えないため）
+    for (const [id, at] of Object.entries(previous)) if (at >= windowFrom) updated[id] = at;
+    const changes: ObservedChange[] = [];
+    for (const canvas of files) {
+      if (!canvas.conversations.some((id) => mine.has(id))) continue;
+      updated[canvas.id] = canvas.updated;
+      if (previous[canvas.id] === canvas.updated || canvas.updated < firstRunFrom) continue;
+      const html = canvas.downloadUrl === null ? Option.none<string>() : yield* client.canvasContent(canvas.downloadUrl);
+      changes.push({ kind: "upserted", item: slackCanvasObserved(origin, canvas, Option.match(html, { onNone: () => "", onSome: canvasText })) });
+    }
+    return { changes, nextCursor: { checkedAt: DateTime.formatIso(now), updated } satisfies CanvasCursor };
+  });
+
 const decodeOption = <A>(schema: Schema.Codec<A, unknown>) => Schema.decodeUnknownOption(schema as Schema.Codec<A, unknown>);
 
 /** To-do・Saved のカーソル（null: まだ一度も取り込んでいない・none: 読めない） */
@@ -282,6 +363,12 @@ const inboxCursorOf = (cursor: unknown): Option.Option<InboxCursor | null> => {
  */
 export const fetchSlack = (origin: string, workspace: string, stream: string, cursor: unknown, others: ReadonlyMap<string, unknown>) =>
   Effect.gen(function* () {
+    if (stream === SLACK_CANVAS_STREAM) {
+      const previous = cursor === null ? Option.some(null) : decodeOption(CanvasCursor)(cursor);
+      if (Option.isNone(previous)) return yield* new SlackCursorUnreadableError();
+      const canvases = yield* fetchSlackCanvas(origin, previous.value);
+      return { changes: canvases.changes, nextCursor: canvases.nextCursor as unknown };
+    }
     if (stream === SLACK_SAVED_STREAM) {
       const previous = savedCursorOf(cursor);
       if (Option.isNone(previous)) return yield* new SlackCursorUnreadableError();

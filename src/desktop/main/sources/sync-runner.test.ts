@@ -481,9 +481,10 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
     }).pipe(Effect.provide(scripted())));
 });
 
-describe("Slack の取り込みは、種類（To-do・Saved / メンション・DM・返信）ごとに記録を分ける（sync.spec: アカウント×種類ごとに 1 つ）", () => {
+describe("Slack の取り込みは、種類（To-do・Saved / メンション・DM・返信 / canvas）ごとに記録を分ける（sync.spec: アカウント×種類ごとに 1 つ）", () => {
   const SAVED_SYNC = "slack-acme";
   const INBOX_SYNC = "slack-acme/メンション・DM・返信";
+  const CANVAS_SYNC = "slack-acme/canvas";
   const savedFact = (i: number): ObservedChange => ({
     kind: "upserted",
     item: { externalId: `C1:${i}.0`, uri: `slack://acme.slack.com/archives/C1/p${i}0`, url: null, stream: "To-do・Saved", snapshot: { title: `#経理: 請求書 ${i}`, author: null, fact: { trusted: [{ key: "状態", value: "To-do" }], body: "" }, sourceUpdatedAt: null } },
@@ -529,6 +530,7 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       assert.deepStrictEqual(w.seen, [
         { stream: "To-do・Saved", cursor: null, savedCursor: null },
         { stream: "メンション・DM・返信", cursor: null, savedCursor: { stream: "To-do・Saved", n: 1 } },
+        { stream: "canvas", cursor: null, savedCursor: { stream: "To-do・Saved", n: 1 } },
       ]);
     }).pipe(Effect.provide(slackWorld())));
 
@@ -546,7 +548,7 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       w.seen = [];
       yield* TestClock.adjust("1 minute");
       yield* runner.runOnce();
-      assert.deepStrictEqual([(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status, w.seen.map((seen) => seen.stream)], ["止めている", "待っている", ["メンション・DM・返信"]]);
+      assert.deepStrictEqual([(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status, w.seen.map((seen) => seen.stream)], ["止めている", "待っている", ["メンション・DM・返信", "canvas"]]);
     }).pipe(Effect.provide(slackWorld())));
 
   it.effect(specOf(AccountSpec.connect, "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ") + "：どれかの種類を間違いとして止めていれば、つないでいるままつなぎ直せて、その種類を続きから再開する", () =>
@@ -570,12 +572,15 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       const service = yield* AccountService;
       yield* runner.runOnce();
       yield* service.remove("slack-acme");
-      const ended = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status];
+      const ended = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status, (yield* recordOf(CANVAS_SYNC)).status];
       yield* service.addSlack(slackAccount);
-      const restarted = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status];
+      const restarted = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status, (yield* recordOf(CANVAS_SYNC)).status];
       w.seen = [];
       yield* runner.runOnce();
-      assert.deepStrictEqual([ended, restarted, w.seen.map((seen) => seen.cursor)], [["外した", "外した"], ["待っている", "待っている"], [{ stream: "To-do・Saved", n: 1 }, { stream: "メンション・DM・返信", n: 2 }]]);
+      assert.deepStrictEqual(
+        [ended, restarted, w.seen.map((seen) => seen.cursor)],
+        [["外した", "外した", "外した"], ["待っている", "待っている", "待っている"], [{ stream: "To-do・Saved", n: 1 }, { stream: "メンション・DM・返信", n: 2 }, { stream: "canvas", n: 3 }]],
+      );
     }).pipe(Effect.provide(slackWorld())));
 
   it.effect(specOf(AccountSpec.reject) + "：セッションが通らなくなったら、同じ回のほかの種類は取りに行かず、つなぎ直したら止めていた種類を再開する", () =>
@@ -596,7 +601,7 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       const legacy = { saved: { fingerprints: {}, titles: {} }, inbox: null };
       yield* (yield* DocumentStore).put("sync", "slack-acme", JSON.stringify({ id: "slack-acme", status: "待っている", stream: "To-do・Saved", cursor: legacy, nextRunAt: "2026-11-28T00:00:00.000Z", failures: 0, lastError: null }));
       yield* (yield* SyncRunner).runOnce();
-      assert.deepStrictEqual(w.seen.map((seen) => [seen.stream, seen.cursor]), [["To-do・Saved", legacy], ["メンション・DM・返信", null]]);
+      assert.deepStrictEqual(w.seen.map((seen) => [seen.stream, seen.cursor]), [["To-do・Saved", legacy], ["メンション・DM・返信", null], ["canvas", null]]);
     }).pipe(Effect.provide(slackWorld())));
 
   it.effect("アカウントの画面には、種類ごとの取り込みの段階と、知らせる失敗を出す（どの種類が取り込めていないか分かるように）", () =>
@@ -612,6 +617,7 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       assert.deepStrictEqual(view?.syncs, [
         { id: SAVED_SYNC, stream: "To-do・Saved", status: "待っている" },
         { id: INBOX_SYNC, stream: "メンション・DM・返信", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } },
+        { id: CANVAS_SYNC, stream: "canvas", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } },
       ]);
     }).pipe(Effect.provide(slackWorld())));
 });

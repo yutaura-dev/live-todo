@@ -3,7 +3,7 @@ import type { Account } from "../../../domain/account/account.js";
 import { Sync } from "../../../domain/sync/sync.js";
 import { documentsOf } from "../../../store/document-store.js";
 import { makeKeyedLock } from "../../../store/keyed-lock.js";
-import { SLACK_INBOX_STREAM, SLACK_SAVED_STREAM } from "./slack.js";
+import { SLACK_CANVAS_STREAM, SLACK_INBOX_STREAM, SLACK_SAVED_STREAM } from "./slack.js";
 
 // アカウントの画面からも読むので、SyncRunner とは別に置く（account-service と sync-runner が互いに読み込み合わないように）
 export const syncs = documentsOf("sync", Sync);
@@ -11,7 +11,7 @@ export const syncs = documentsOf("sync", Sync);
 // 取り込み（SyncRunner）と、外す・つなぐ（AccountService）の両方が同じ記録を書くので、鍵は両方から取れるここに 1 つ置く
 export const lockSync = Effect.runSync(makeKeyedLock);
 
-const STREAMS: Record<string, ReadonlyArray<string>> = { gmail: ["受信トレイ"], slack: [SLACK_SAVED_STREAM, SLACK_INBOX_STREAM] };
+const STREAMS: Record<string, ReadonlyArray<string>> = { gmail: ["受信トレイ"], slack: [SLACK_SAVED_STREAM, SLACK_INBOX_STREAM, SLACK_CANVAS_STREAM] };
 
 /** アカウントが取り込む種類（Source ごとに決まっている。並びは取り込む順で、Slack はメンション・DM・返信が To-do・Saved の状態を読むので To-do・Saved が先） */
 export const streamsOf = (account: Pick<Account, "origin">): ReadonlyArray<string> => STREAMS[account.origin.split("://")[0] ?? ""] ?? ["通知"];
