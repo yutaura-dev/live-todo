@@ -65,6 +65,33 @@ const SearchBody = Schema.Struct({
 const threadTsOf = (permalink: string | undefined) =>
   permalink !== undefined && URL.canParse(permalink) ? (new URL(permalink).searchParams.get("thread_ts") ?? undefined) : undefined;
 const AuthTestBody = Schema.Struct({ user_id: Schema.String, user: Schema.String, team: Schema.String });
+const ConversationsBody = Schema.Struct({
+  channels: Schema.Array(Schema.Struct({ id: Schema.String })),
+  response_metadata: Schema.optional(Schema.Struct({ next_cursor: Schema.optional(Schema.String) })),
+});
+const FilesBody = Schema.Struct({
+  files: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.optional(Schema.String),
+      permalink: Schema.optional(Schema.String),
+      created: Schema.optional(Schema.Number),
+      updated: Schema.optional(Schema.Number),
+      channels: Schema.optional(Schema.Array(Schema.String)),
+      groups: Schema.optional(Schema.Array(Schema.String)),
+      ims: Schema.optional(Schema.Array(Schema.String)),
+      is_huddle_canvas: Schema.optional(Schema.Boolean),
+      huddle_date_start: Schema.optional(Schema.Number),
+      huddle_date_end: Schema.optional(Schema.Number),
+      url_private_download: Schema.optional(Schema.String),
+    }),
+  ),
+  paging: Schema.optional(Schema.Struct({ pages: Schema.optional(Schema.Number) })),
+});
+// 自分の会話を数えきるまでのページの上限（1 ページ 1000 件）。想定外に多いときに、回数の上限を使い切らないため
+const MAX_CONVERSATION_PAGES = 10;
+/** canvas の本文を取りに行ってよいホスト。外部のファイルはほかのホストを指すことがあり、そこへトークンと Cookie を送らないため */
+const FILES_HOST = "files.slack.com";
 
 export const isSlackWorkspace = (domain: string) => /^[a-z0-9][a-z0-9-]*(\.enterprise)?\.slack\.com$/.test(domain);
 
@@ -163,6 +190,62 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
                 .toSorted((a, b) => Number(a.ts) - Number(b.ts)),
             ),
           ),
+        myConversationIds: Effect.gen(function* () {
+          const ids = new Set<string>();
+          let cursor = "";
+          for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
+            const body = yield* call(
+              "users.conversations",
+              { types: "public_channel,private_channel,mpim,im", exclude_archived: "true", limit: "1000", ...(cursor === "" ? {} : { cursor }) },
+              ConversationsBody,
+            );
+            for (const channel of body.channels) ids.add(channel.id);
+            cursor = body.response_metadata?.next_cursor ?? "";
+            if (cursor === "") break;
+          }
+          return ids as ReadonlySet<string>;
+        }),
+        canvases: ({ tsFrom, page }) =>
+          call("files.list", { types: "canvas", ts_from: String(tsFrom), page: String(page), count: "100" }, FilesBody).pipe(
+            Effect.map((body) => ({
+              pages: body.paging?.pages ?? 1,
+              files: body.files.map((file) => ({
+                id: file.id,
+                title: file.title ?? "",
+                permalink: file.permalink ?? "",
+                created: file.created ?? 0,
+                updated: file.updated ?? file.created ?? 0,
+                conversations: [...(file.channels ?? []), ...(file.groups ?? []), ...(file.ims ?? [])],
+                huddle: file.is_huddle_canvas === true && file.huddle_date_start !== undefined ? { start: file.huddle_date_start, end: file.huddle_date_end ?? file.huddle_date_start } : null,
+                downloadUrl: file.url_private_download ?? null,
+              })),
+            })),
+          ),
+        canvasContent: (url) =>
+          !URL.canParse(url) || new URL(url).protocol !== "https:" || new URL(url).host !== FILES_HOST
+            ? Effect.succeed(Option.none<string>())
+            : Semaphore.withPermits(
+                queue,
+                1,
+                Effect.gen(function* () {
+                  const wait = (yield* Ref.get(lastSentAt)) + minInterval - DateTime.toEpochMillis(yield* DateTime.now);
+                  if (wait > 0) yield* Effect.sleep(wait);
+                  yield* Ref.set(lastSentAt, DateTime.toEpochMillis(yield* DateTime.now));
+                  const request = HttpClientRequest.get(url).pipe(
+                    HttpClientRequest.setHeader("authorization", `Bearer ${Redacted.value(options.token)}`),
+                    HttpClientRequest.setHeader("cookie", `d=${encodeURIComponent(Redacted.value(options.cookie))}`),
+                    HttpClientRequest.setHeader("user-agent", options.userAgent),
+                  );
+                  // 元のエラーを入れない理由: 送ったリクエスト（トークンと Cookie）を持っていて、ログに出すと漏れるため
+                  const response = yield* http.execute(request).pipe(Effect.mapError((error) => new SlackRequestError({ message: `Slack に接続できない（${error.reason._tag}）: canvas の本文`, kind: "接続" })));
+                  if (response.status === 429) {
+                    const retryAfter = Number.parseInt(Option.getOrElse(Headers.get(response.headers, "retry-after"), () => "60"), 10) || 60;
+                    return yield* new SlackRateLimitedError({ resetAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: retryAfter })) });
+                  }
+                  if (response.status !== 200) return Option.none<string>();
+                  return Option.some(yield* response.text.pipe(Effect.mapError(() => new SlackRequestError({ message: "canvas の本文を読めない", kind: "応答の形" }))));
+                }),
+              ),
         searchMessages: (query, page = 1) =>
           call("search.messages", { query, sort: "timestamp", sort_dir: "desc", count: "100", page: String(page) }, SearchBody).pipe(
             Effect.map((body) => ({

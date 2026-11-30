@@ -4,7 +4,7 @@ import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { SlackClient } from "./slack-client.js";
 import { SlackClientLive } from "./slack-client-live.js";
 
-type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
+type Reply = { status?: number; body?: unknown; headers?: Record<string, string>; text?: string };
 
 const TOKEN = "xoxc-test-token";
 const COOKIE = "xoxd-test/cookie+value";
@@ -21,9 +21,9 @@ function fakeSlack(route: (method: string, form: URLSearchParams) => Reply) {
       const reply = route(url.pathname.replace("/api/", ""), form);
       return HttpClientResponse.fromWeb(
         request,
-        new Response(JSON.stringify(reply.body ?? { ok: true }), {
+        new Response(reply.text ?? JSON.stringify(reply.body ?? { ok: true }), {
           status: reply.status ?? 200,
-          headers: { "content-type": "application/json", ...reply.headers },
+          headers: { "content-type": reply.text === undefined ? "application/json" : "text/html", ...reply.headers },
         }),
       );
     }),
@@ -249,5 +249,68 @@ describe("SlackClientLive の失敗の種類（取り込みの失敗を見分け
       const error = yield* withClient(layer, (client) => client.savedList({})).pipe(Effect.flip);
 
       assert.deepStrictEqual([error._tag, error._tag === "SlackRequestError" ? error.kind : null], ["SlackRequestError", "応答の形"]);
+    }));
+});
+
+describe("SlackClientLive の canvas（ADR-0010 の追記）", () => {
+  const canvasFile = {
+    id: "F1",
+    title: "週次の huddle",
+    permalink: "https://acme.slack.com/docs/T1/F1",
+    created: 1764000000,
+    updated: 1764003600,
+    channels: ["C1"],
+    groups: ["G1"],
+    ims: [],
+    is_huddle_canvas: true,
+    huddle_date_start: 1763996400,
+    huddle_date_end: 1763998200,
+    url_private_download: "https://files.slack.com/files-pri/T1-F1/download/canvas",
+  };
+
+  it.effect("canvas の一覧を files.list の types=canvas で取り、共有先・時刻・huddle の時刻を返す", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ body: { ok: true, files: [canvasFile, { id: "F2", title: "メモ", permalink: "p", created: 1, updated: 2 }], paging: { pages: 3 } } }));
+      const page = yield* withClient(layer, (client) => client.canvases({ tsFrom: 1763000000, page: 2 }));
+      assert.deepStrictEqual(
+        [requests[0]!.url.pathname, requests[0]!.form.get("types"), requests[0]!.form.get("ts_from"), requests[0]!.form.get("page"), requests[0]!.form.get("count")],
+        ["/api/files.list", "canvas", "1763000000", "2", "100"],
+      );
+      assert.deepStrictEqual(page, {
+        pages: 3,
+        files: [
+          { id: "F1", title: "週次の huddle", permalink: "https://acme.slack.com/docs/T1/F1", created: 1764000000, updated: 1764003600, conversations: ["C1", "G1"], huddle: { start: 1763996400, end: 1763998200 }, downloadUrl: "https://files.slack.com/files-pri/T1-F1/download/canvas" },
+          { id: "F2", title: "メモ", permalink: "p", created: 1, updated: 2, conversations: [], huddle: null, downloadUrl: null },
+        ],
+      });
+    }));
+
+  it.effect("自分が入っている会話を、users.conversations のページをたどって取る", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack((_method, form) =>
+        form.get("cursor") === "next"
+          ? { body: { ok: true, channels: [{ id: "D1" }], response_metadata: { next_cursor: "" } } }
+          : { body: { ok: true, channels: [{ id: "C1" }, { id: "G1" }], response_metadata: { next_cursor: "next" } } },
+      );
+      const ids = yield* withClient(layer, (client) => client.myConversationIds);
+      assert.deepStrictEqual([...ids], ["C1", "G1", "D1"]);
+      assert.strictEqual(requests[0]!.form.get("types"), "public_channel,private_channel,mpim,im");
+    }));
+
+  it.effect("canvas の本文は files.slack.com から、Cookie とトークンを付けて取る", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ text: "<h1>議事録</h1><p>請求書を送る</p>" }));
+      const content = yield* withClient(layer, (client) => client.canvasContent("https://files.slack.com/files-pri/T1-F1/download/canvas"));
+      assert.deepStrictEqual(content, Option.some("<h1>議事録</h1><p>請求書を送る</p>"));
+      assert.strictEqual(requests[0]!.url.host, "files.slack.com");
+      assert.strictEqual(requests[0]!.headers["cookie"], `d=${encodeURIComponent(COOKIE)}`);
+      assert.strictEqual(requests[0]!.headers["authorization"], `Bearer ${TOKEN}`);
+    }));
+
+  it.effect("files.slack.com ではない URL には、認証情報を付けず、取りにも行かない（外部のファイルはほかのホストを指すことがあるため）", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ text: "x" }));
+      const content = yield* withClient(layer, (client) => client.canvasContent("https://evil.example.com/files-pri/T1-F1/download/canvas"));
+      assert.deepStrictEqual([content, requests.length], [Option.none(), 0]);
     }));
 });

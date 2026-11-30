@@ -23,6 +23,19 @@ export type SlackSearchMatch = {
   text: string;
 };
 
+/** canvas 1 つ（files.list の types=canvas）。時刻は Unix 秒。conversations は共有先の会話（チャンネル・DM）の ID */
+export type SlackCanvas = {
+  id: string;
+  title: string;
+  permalink: string;
+  created: number;
+  updated: number;
+  conversations: ReadonlyArray<string>;
+  /** huddle の議事録なら、その huddle の時刻 */
+  huddle: { start: number; end: number } | null;
+  downloadUrl: string | null;
+};
+
 export type SavedListPage = { items: ReadonlyArray<unknown>; nextCursor: string; totalCount: number | undefined };
 
 /** Slack の Web クライアントの API（ブラウザのセッションで使う。ADR-0010） */
@@ -48,6 +61,12 @@ export class SlackClient extends Context.Service<SlackClient, {
     channel: string,
     options: { threadTs: string } | { latestTs: string },
   ): Effect.Effect<ReadonlyArray<{ ts: string; user: string | undefined; text: string }>, SlackClientError>;
+  /** 自分が入っている会話（チャンネル・DM）の ID */
+  readonly myConversationIds: Effect.Effect<ReadonlySet<string>, SlackClientError>;
+  /** canvas の一覧（tsFrom より後に作られたもの。新しい順、1 ページ 100 件） */
+  canvases(params: { tsFrom: number; page: number }): Effect.Effect<{ pages: number; files: ReadonlyArray<SlackCanvas> }, SlackClientError>;
+  /** canvas の本文（HTML）。files.slack.com 以外の URL には認証情報を付けずに none を返す */
+  canvasContent(url: string): Effect.Effect<Option.Option<string>, SlackClientError>;
   /** セッションの持ち主（自分）とワークスペース */
   readonly authTest: Effect.Effect<{ userId: string; user: string; team: string }, SlackClientError>;
 }>()("live-todo/sources/slack/SlackClient") {}
