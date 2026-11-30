@@ -7,6 +7,7 @@ import * as TaskSpec from "../../../../specs/task.spec.ts";
 import * as ProposalSpec from "../../../../specs/task-proposal.spec.ts";
 import {
   arrivalImpactQuestion,
+  blocksOthersQuestion,
   factRequestsWorkQuestion,
   itemEffortQuestion,
   priorityLevelQuestion,
@@ -45,6 +46,7 @@ type Scripts = {
 const layerWith = (scripts: Scripts) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const d = decisionsTest({
+    [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }),
     ...(scripts.impact ? { [arrivalImpactQuestion.purpose]: (input) => scripts.impact!(input) } : {}),
     [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
     [itemEffortQuestion.purpose]: () => ({ effort: classified({ easy: 0.05, normal: 0.85, hard: 0.05, tedious: 0.05 }) }),

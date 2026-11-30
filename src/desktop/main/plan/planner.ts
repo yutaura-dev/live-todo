@@ -18,6 +18,9 @@ import {
 } from "../../../domain/plan/plan.js";
 import { TargetVersions } from "../writes/target-versions.js";
 import { complete, noteProgress, receive, revisePlan, type Task, TaskDenied } from "../../../domain/task/task.js";
+import { addFact, propose } from "../../../domain/proposal/task-proposal.js";
+import { DocumentStore } from "../../../store/document-store.js";
+import { proposals } from "../ingest/router.js";
 import type { Denied } from "../../../domain/denied.js";
 import type { Decisions } from "../../../llm/decision/decisions.js";
 import {
@@ -65,15 +68,14 @@ const PLAN_FAILED_NOTE = "計画を立てられなかった。確かめる";
 const briefWithFailure = (brief: string | null) =>
   brief === null || brief.trim() === "" ? PLAN_FAILED_NOTE : brief.endsWith(PLAN_FAILED_NOTE) ? brief : `${brief}\n${PLAN_FAILED_NOTE}`;
 
-/** 下書きの how を、計画の how にする（場所・待つ見込みは、それぞれの縦の一本で足す） */
 const howOf = (how: HowDraft, effortOf: (item: ItemDraft) => Effort): How => {
   switch (how.type) {
     case "human":
-      return { type: "human" };
+      return { type: "human", place: how.place };
     case "claude":
       return { type: "claude", tools: how.tools, trigger: how.trigger, subjectUri: how.subjectUri };
     case "condition":
-      return { type: "condition", subjectUri: how.subjectUri, name: how.name, label: how.label };
+      return { type: "condition", subjectUri: how.subjectUri, name: how.name, label: how.label, afterStart: how.afterStart, expectedWait: how.expectedWait };
     case "write":
       return { type: "write", subjectUri: how.subjectUri, operation: how.operation, paramsJson: how.paramsJson, trigger: how.trigger, place: how.placeUri === null ? null : { uri: how.placeUri } };
     case "decision":
@@ -93,7 +95,7 @@ const howOf = (how: HowDraft, effortOf: (item: ItemDraft) => Effort): How => {
 const isItem = (entry: PlanDraft["items"][number]): entry is ItemDraft => entry.type === "item";
 const isGroup = (entry: PlanDraft["items"][number]): entry is PlanDraft => entry.type === "serial" || entry.type === "parallel";
 
-function treeOf(draft: PlanDraft, effortOf: (item: ItemDraft) => Effort): DraftTree {
+export function treeOf(draft: PlanDraft, effortOf: (item: ItemDraft) => Effort): DraftTree {
   return {
     type: draft.type,
     items: draft.items.flatMap((entry): DraftTree["items"][number][] => {
@@ -261,6 +263,7 @@ export class Planner extends Context.Service<
       const ai = yield* AiServices;
       const prioritizer = yield* Prioritizer;
       const ids = yield* TaskIds;
+      const docs = yield* DocumentStore;
       // 書き込み先を持たない組み立て（テストなど）では版を持たせない。版を持つ操作は、書き込むときに確かめられずに断られる（fail closed）
       const versions = yield* Effect.serviceOption(TargetVersions);
       const stamp = (tree: DraftTree) => (Option.isSome(versions) ? withVersions(tree, versions.value.versionOf) : Effect.succeed(tree));
@@ -320,7 +323,7 @@ export class Planner extends Context.Service<
         });
 
       /** AI を待ち終えてから、読み直した Task に change を当てて優先度を決め直す（待つあいだに入った変更を、読んだときの写しで消さないため） */
-      const updateAndPrioritize = (taskId: string, change: (task: Task) => Effect.Effect<Task, Denied | TaskDenied>) =>
+      const updateAndPrioritize = (taskId: string, change: (task: Task) => Effect.Effect<Task, Denied | TaskDenied | StoreCorrupted>) =>
         tasks.update(taskId, (latest) => Effect.flatMap(change(latest), prioritizer.refresh)).pipe(
           Effect.map((updated) => (Option.isSome(updated) ? ({ ok: true, value: null } as const) : ({ ok: false, reason: "計画が見つかりません" } as const))),
           Effect.catchTags({ Denied: (denied) => Effect.succeed({ ok: false, reason: denied.reason } as const), TaskDenied: (denied) => Effect.succeed({ ok: false, reason: denied.reason } as const) }),
@@ -341,13 +344,45 @@ export class Planner extends Context.Service<
           return yield* updateAndPrioritize(task.id, (latest) => revisePlan(latest, agent, plan));
         });
 
-      /** 完了条件をすべて満たしたら終える。事実から足した項目がまだ残っていれば、自動では閉じない（task.spec の complete） */
+      /**
+       * 事実から足した項目が残っていて自動で閉じなかった Task に、切り出す提案を置く（task.spec の satisfyCompletion → task-proposal）。
+       * 同じ Task に切り出す提案が提案中・見送ったで残っていれば足さない（見送ったものを出し直すと、ユーザーの判断を覆すため）
+       */
+      const proposeSplit = (task: Task, remaining: ReadonlyArray<ActionItem>) =>
+        Effect.gen(function* () {
+          const existing = (yield* proposals.all()).some((p) => p.kind === "切り出す" && p.targetTaskId === task.id && (p.status === "提案中" || p.status === "見送った"));
+          const sources = [...new Set(remaining.flatMap((item) => (item.addedFrom === null ? [] : [item.addedFrom])))];
+          if (existing || sources.length === 0) return;
+          const titles = remaining.map((item) => item.definition.title);
+          const judgment = "完了条件を満たしたが、事実から足した項目がまだ残っている";
+          let proposal = yield* Effect.orDie(
+            propose(
+              {
+                id: yield* ids.next,
+                kind: "切り出す",
+                title: titles.join("・"),
+                brief: `「${task.title}」の完了条件は満たしたが、事実から足した項目（${titles.join("・")}）がまだ残っているので、自動では閉じなかった。別の Task に切り出すか確かめる`,
+                targetTaskId: task.id,
+                sourceItemId: sources[0]!,
+                judgment,
+              },
+              agent,
+            ),
+          );
+          for (const source of sources.slice(1)) proposal = yield* Effect.orDie(addFact(proposal, agent, source, judgment));
+          yield* proposals.save(proposal);
+        }).pipe(Effect.provideService(DocumentStore, docs));
+
+      /** 完了条件をすべて満たしたら終える。事実から足した項目がまだ残っていれば、自動では閉じずに切り出しを提案する（task.spec の complete・satisfyCompletion） */
       const finishIfSatisfied = (task: Task) =>
         Effect.gen(function* () {
           if (task.completion !== "満たした" || task.status !== "やること" || task.plan === null) return task;
-          const addedRemains = itemsOf(task.plan, { activeOnly: true }).some((item: ActionItem) => item.addedFrom !== null && item.status === "まだ");
-          const closed = yield* complete(task, app, "完了条件を満たした", { effects: effectsFact(task), added: addedRemains ? "足した項目にまだのものがある" : "足した項目はすべて済んだ" }).pipe(Effect.option);
-          return Option.getOrElse(closed, () => task);
+          const remaining = itemsOf(task.plan, { activeOnly: true }).filter((item: ActionItem) => item.addedFrom !== null && item.status === "まだ");
+          if (remaining.length > 0) {
+            yield* proposeSplit(task, remaining);
+            return task;
+          }
+          return yield* Effect.orDie(complete(task, app, "完了条件を満たした", { effects: effectsFact(task), added: "足した項目はすべて済んだ" }));
         });
 
       const act = (taskId: string, action: PlanAction) =>

@@ -209,7 +209,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
                   next = noted.value;
                 }
                 return next;
-              }),
+              }).pipe(Effect.flatMap(prioritizer.refresh)),
             );
             if (Option.isSome(updated)) changed.push(task.id);
           }

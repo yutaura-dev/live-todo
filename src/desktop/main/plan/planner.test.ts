@@ -7,16 +7,20 @@ import { planWriting, pointDetailsWriting, recommendationReasonWriting } from ".
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
-import { create, receive, type Task } from "../../../domain/task/task.js";
-import { effectsOf, itemsOf } from "../../../domain/plan/plan.js";
+import { create, noteProgress, receive, type Task } from "../../../domain/task/task.js";
+import { appendItem, effectsOf, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
+import { DocumentStore } from "../../../store/document-store.js";
+import { proposals } from "../ingest/router.js";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as TaskSpec from "../../../../specs/task.spec.ts";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
-import { catalogOf, keepOwnEffects, Planner } from "./planner.js";
+import { catalogOf, keepOwnEffects, Planner, treeOf } from "./planner.js";
 import { TargetVersions } from "../writes/target-versions.js";
 
 const draft = {
@@ -77,7 +81,7 @@ const echoDetails = (input: unknown) =>
 type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0] };
 
 const layerWith = (plan: () => ReturnType<typeof answered> | ReturnType<typeof unanswered>, effort = classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }), scripts: Scripts = {}) => {
-  const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+  const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const d = decisionsTest({
     [itemEffortQuestion.purpose]: () => ({ effort }),
     [priorityLevelQuestion.purpose]: () => ({ now: unanswered("Refused"), today: unanswered("Refused"), within3: unanswered("Refused"), within10: unanswered("Refused"), within30: unanswered("Refused") }),
@@ -551,4 +555,65 @@ describe("待つ条件は、その Task が追っている事実の、一覧に�
     const kept = tree.items[0]!;
     assert.isTrue("how" in kept && kept.how.type === "condition");
   });
+});
+
+describe("下書きの how を計画の how にする（action-definition.value.ts の How）", () => {
+  it("待つ条件の、待ち始めたより後だけを見るかと待つ見込み、人がやる場所、書き込みの作る場所を落とさない", () => {
+    const wait = { text: "2〜3 営業日", minDays: 2, maxDays: 3, businessDays: true };
+    const tree = treeOf(
+      {
+        type: "serial",
+        items: [
+          { type: "item", title: "レビューを待つ", due: null, completes: false, how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.review_submitted", label: "レビューが付く", afterStart: true, expectedWait: wait } },
+          { type: "item", title: "書類を出す", due: null, completes: false, how: { type: "human", place: { url: "https://www.nta.go.jp/", label: "国税庁のサイト" } } },
+          { type: "item", title: "issue を作る", due: null, completes: true, how: { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.comment", paramsJson: "{}", trigger: "on_request", placeUri: "github://me@github.com/acme/app" } },
+        ],
+      },
+      () => "easy",
+    );
+    assert.deepStrictEqual(
+      tree.items.map((entry) => ("how" in entry ? entry.how : null)),
+      [
+        { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.review_submitted", label: "レビューが付く", afterStart: true, expectedWait: wait },
+        { type: "human", place: { url: "https://www.nta.go.jp/", label: "国税庁のサイト" } },
+        { type: "write", subjectUri: "github://me@github.com/acme/app/pull/42", operation: "github.comment", paramsJson: "{}", trigger: "on_request", place: { uri: "github://me@github.com/acme/app" } },
+      ],
+    );
+  });
+});
+
+describe(specOf(TaskSpec.satisfyCompletion) + "（完了条件を満たしても、事実から足した項目にまだのものが残っていれば、自動では閉じずに切り出しを提案する）", () => {
+  const single = () => answered({ plan: { type: "serial" as const, items: [{ type: "item" as const, title: "レビューを返す", due: null, completes: true, how: { type: "human" as const, place: null } }] } });
+  const withAdded = Effect.gen(function* () {
+    yield* (yield* Planner).revise(yield* seed);
+    const task = yield* reload;
+    const plan = appendItem(task.plan!, { id: "added1", status: "まだ", definition: { title: "リリースノートを書く", effort: "normal", due: null, completes: false, how: { type: "human" } }, addedFrom: "s9", chosen: null });
+    yield* (yield* TaskStore).save(yield* noteProgress(task, { kind: "agent" }, plan, "s9"));
+  });
+  const splitProposals = Effect.gen(function* () {
+    return (yield* proposals.all()).filter((p) => p.kind === "切り出す");
+  });
+
+  it.effect("切り出す提案を、足した項目とそのもとの事実でつくり、Task は開いたままにする", () =>
+    Effect.gen(function* () {
+      yield* withAdded;
+      yield* (yield* Planner).act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "レビューを返す") });
+      const task = yield* reload;
+      assert.deepStrictEqual({ status: task.status, completion: task.completion }, { status: "やること", completion: "満たした" });
+      const found = yield* splitProposals;
+      assert.deepStrictEqual(
+        found.map((p) => ({ status: p.status, title: p.title, targetTaskId: p.targetTaskId, sourceItemIds: p.sourceItemIds })),
+        [{ status: "提案中", title: "リリースノートを書く", targetTaskId: "t1", sourceItemIds: ["s9"] }],
+      );
+    }).pipe(Effect.provide(layerWith(single))));
+
+  it.effect("同じ Task に切り出す提案がもうあれば、もう 1 つは作らない", () =>
+    Effect.gen(function* () {
+      yield* withAdded;
+      const planner = yield* Planner;
+      yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "レビューを返す") });
+      const task = yield* reload;
+      yield* planner.progressed(task, task.plan!, { kind: "sync" }, "s9");
+      assert.strictEqual((yield* splitProposals).length, 1);
+    }).pipe(Effect.provide(layerWith(single))));
 });

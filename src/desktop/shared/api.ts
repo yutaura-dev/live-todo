@@ -142,6 +142,8 @@ export const Command = Schema.Union([
   Schema.TaggedStruct("ViewTask", { id: Id }),
   Schema.TaggedStruct("SetPriority", { id: Id, level: PriorityLevel }),
   Schema.TaggedStruct("ClearPriority", { id: Id }),
+  /** 期日に間に合わないが、期日を直さずに急いで着手する（今すぐか今日中かはユーザーが選ぶ） */
+  Schema.TaggedStruct("Hurry", { id: Id, level: Schema.Literals(["今すぐ", "今日中"]) }),
   Schema.TaggedStruct("RevisePlan", { id: Id }),
   /** Task から事実を外す（関係のない事実を、緩めに紐づけてしまったとき） */
   Schema.TaggedStruct("DetachFact", { id: Id, sourceItemId: Id }),

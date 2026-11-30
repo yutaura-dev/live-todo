@@ -4,9 +4,10 @@ import { Button, Icon, Pill } from "../../design/components.js";
 import { rulerOf } from "../../design/ruler.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { BoardCard } from "../shared/api.js";
-import { densityOf, groupForHorizon, type HorizonGroup, LEVELS } from "./horizon-groups.js";
+import { densityOf, groupForHorizon, type HorizonGroup, isLate, lateHeadingOf, LEVELS } from "./horizon-groups.js";
 
 const GROUP_TITLES: Partial<Record<HorizonGroup["key"], string>> = {
+  期日の確認待ち: "期日を直すか、急いで着手するかを決めてください",
   ラベル未定: "いつまでに手を付けるか、決めてください",
   未判定: "アプリが優先度を決めています",
 };
@@ -20,6 +21,7 @@ export function Horizon(props: {
   onOpen: (id: string) => void;
   onAdd: () => void;
   onSetPriority: (id: string, level: PriorityLevel) => void;
+  onHurry: (id: string, level: "今すぐ" | "今日中") => void;
 }) {
   return (
     <>
@@ -41,7 +43,13 @@ export function Horizon(props: {
   );
 }
 
-function Band(props: { group: HorizonGroup; selectedId: string | null; onOpen: (id: string) => void; onSetPriority: (id: string, level: PriorityLevel) => void }) {
+function Band(props: {
+  group: HorizonGroup;
+  selectedId: string | null;
+  onOpen: (id: string) => void;
+  onSetPriority: (id: string, level: PriorityLevel) => void;
+  onHurry: (id: string, level: "今すぐ" | "今日中") => void;
+}) {
   const { group } = props;
   const ruler = rulerOf(group.key);
   const density = densityOf(group.key);
@@ -88,7 +96,30 @@ function Band(props: { group: HorizonGroup; selectedId: string | null; onOpen: (
             <ul className="ui-rows">
               {group.cards.map((card) => (
                 <li key={card.id}>
-                  {group.key === "ラベル未定" ? (
+                  {group.key === "期日の確認待ち" && isLate(card.priority.status) ? (
+                    <div className="ui-card ui-card--decide">
+                      <div className="ui-card-head">
+                        {marks(card)}
+                        {open(card)}
+                      </div>
+                      <p className="ui-sub">
+                        <strong>{lateHeadingOf(card.priority.status)}</strong>
+                        {card.priority.reason && `　${card.priority.reason}`}
+                      </p>
+                      {/* 急ぐといっても本当に今すぐとは限らないので、今すぐと今日中の両方を出す。期日は詳細の期日の入力で直す（直すと材料が変わり、アプリが決め直す） */}
+                      <div className="ui-segmented" role="group" aria-label={`「${card.title}」をどうするか`}>
+                        <button type="button" onClick={() => props.onHurry(card.id, "今すぐ")}>
+                          今すぐ着手
+                        </button>
+                        <button type="button" onClick={() => props.onHurry(card.id, "今日中")}>
+                          今日中に着手
+                        </button>
+                        <button type="button" onClick={() => props.onOpen(card.id)}>
+                          期日を直す
+                        </button>
+                      </div>
+                    </div>
+                  ) : group.key === "ラベル未定" ? (
                     <div className="ui-card ui-card--decide">
                       <div className="ui-card-head">
                         {marks(card)}

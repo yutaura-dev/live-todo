@@ -1,5 +1,5 @@
 import { DateTime } from "effect";
-import type { DueDate, Effort, PriorityLevel, WaitEstimate } from "./vocabulary.js";
+import { type DueDate, type Effort, MAX_WAIT_DAYS, type PriorityLevel, type WaitEstimate } from "./vocabulary.js";
 
 /** priority.value.ts の「規則で決まる優先度」の結果 */
 export type RuleResult = PriorityLevel | "今日中以上（今すぐかは判定）" | "規則では決めない";
@@ -45,13 +45,21 @@ export function calendarDaysBetween(today: string, iso: string): number {
 const SATURDAY = 6;
 const SUNDAY = 0;
 
+const DAYS_PER_WEEK = 7;
+const BUSINESS_DAYS_PER_WEEK = 5;
+
 /** 待つ見込みの長いほうを、暦の日数にする（営業日なら今日の翌日から土日を飛ばして数える。祝日は数えていない） */
 export function waitCalendarDays(wait: WaitEstimate, today: string): number {
-  if (!wait.businessDays) return wait.maxDays;
-  let day = dayOf(today);
-  let counted = 0;
-  let elapsed = 0;
-  while (counted < wait.maxDays) {
+  // 形を確かめたあとでも上限で打ち切る。保存した値や別の口から来た値で、数えきれない日数を回さないため
+  const maxDays = Math.min(Math.max(Math.floor(Number.isFinite(wait.maxDays) ? wait.maxDays : MAX_WAIT_DAYS), 0), MAX_WAIT_DAYS);
+  if (!wait.businessDays) return maxDays;
+  if (maxDays === 0) return 0;
+  // 7 日ごとに営業日はちょうど 5 日あるので、最後の 1〜5 営業日の手前までは週ごとに進める（1 日ずつ数えると日数に比例して回る）
+  const weeks = Math.floor((maxDays - 1) / BUSINESS_DAYS_PER_WEEK);
+  let elapsed = weeks * DAYS_PER_WEEK;
+  let day = DateTime.add(dayOf(today), { days: elapsed });
+  let counted = weeks * BUSINESS_DAYS_PER_WEEK;
+  while (counted < maxDays) {
     day = DateTime.add(day, { days: 1 });
     elapsed += 1;
     const weekDay = DateTime.getPartUtc(day, "weekDay");

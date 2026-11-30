@@ -119,6 +119,13 @@ export function App({ api }: { api: LiveTodoApi }) {
     await reload();
   };
 
+  const hurry = async (id: string, level: "今すぐ" | "今日中") => {
+    const reply = await api.command({ _tag: "Hurry", id, level });
+    if (!reply.ok) setProblem(reply.reason);
+    else if (selected?.id === id) setSelected(reply.value);
+    await reload();
+  };
+
   const add = async (input: { title: string; brief: string | null }) => {
     const reply = await api.command({ _tag: "CreateTask", ...input });
     if (reply.ok) setAdding(false);
@@ -168,7 +175,7 @@ export function App({ api }: { api: LiveTodoApi }) {
       ) : view === "承認" ? (
         <Approvals writes={inbox.writes} onCommand={(command) => void sendInbox(command)} />
       ) : view === "見通し" ? (
-        <Horizon cards={cards} selectedId={selected?.id ?? null} onOpen={(id) => void open(id)} onAdd={() => setAdding(true)} onSetPriority={(id, level) => void setPriority(id, level)} />
+        <Horizon cards={cards} selectedId={selected?.id ?? null} onOpen={(id) => void open(id)} onAdd={() => setAdding(true)} onSetPriority={(id, level) => void setPriority(id, level)} onHurry={(id, level) => void hurry(id, level)} />
       ) : view === "カンバン" ? (
         <Kanban
           cards={cards}

@@ -1,4 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
+import { Option, Schema } from "effect";
+import { WaitEstimate } from "./vocabulary.js";
 import { calendarDaysBetween, daysUntil, dueDayOf, effortDays, ruleLevel, waitCalendarDays } from "./priority-rule.js";
 
 describe("規則で決まる優先度（priority.value.ts の判断表）", () => {
@@ -48,4 +50,26 @@ describe("規則で決まる優先度（priority.value.ts の判断表）", () =
     assert.strictEqual(waitCalendarDays({ text: "7 営業日", minDays: 5, maxDays: 7, businessDays: true }, "2026-11-29"), 9);
     assert.strictEqual(waitCalendarDays({ text: "1 週間ほど", minDays: 5, maxDays: 7, businessDays: false }, "2026-11-29"), 7);
   });
+
+  it("土曜から 5 営業日なら次の金曜まで、月曜から 10 営業日なら 2 週あとの月曜まで（週をまとめて数えても、1 日ずつ数えたときと同じ日数）", () => {
+    assert.strictEqual(waitCalendarDays({ text: "5 営業日", minDays: 5, maxDays: 5, businessDays: true }, "2026-11-28"), 6);
+    assert.strictEqual(waitCalendarDays({ text: "10 営業日", minDays: 10, maxDays: 10, businessDays: true }, "2026-11-30"), 14);
+  });
+
+  it("巨大な日数でもすぐに返り、待ちの上限（365 日）で打ち切る", () => {
+    const huge = { text: "ずっと", minDays: 0, maxDays: 1e12, businessDays: true };
+    assert.strictEqual(waitCalendarDays(huge, "2026-11-29"), waitCalendarDays({ ...huge, maxDays: 365 }, "2026-11-29"));
+    assert.strictEqual(waitCalendarDays({ ...huge, businessDays: false }, "2026-11-29"), 365);
+  });
+
+describe("待つ見込みの形（Generation の答えを、このまま数えてよい形に絞る）", () => {
+  const decode = Schema.decodeUnknownOption(WaitEstimate);
+  const wait = { text: "2〜3 営業日", minDays: 2, maxDays: 3, businessDays: true };
+  it("0 日以上 365 日以下の整数で、短いほうが長いほうを超えないものだけを受け取る", () => {
+    assert.isTrue(Option.isSome(decode(wait)));
+    for (const bad of [{ maxDays: 1e9 }, { maxDays: 366 }, { minDays: -1 }, { maxDays: 2.5 }, { maxDays: Number.POSITIVE_INFINITY }, { maxDays: Number.NaN }, { minDays: 3, maxDays: 2 }]) {
+      assert.isTrue(Option.isNone(decode({ ...wait, ...bad })), JSON.stringify(bad));
+    }
+  });
+});
 });

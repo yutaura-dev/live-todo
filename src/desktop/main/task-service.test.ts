@@ -1,3 +1,4 @@
+import * as PrioritizationSpec from "../../../specs/prioritization.spec.ts";
 import { FixWorkspace } from "./agent/fix-workspace.js";
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
@@ -103,6 +104,22 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       assert.deepStrictEqual(set.ok ? set.value.priority : set, { status: "ユーザーが決めた", level: "今すぐ", reason: "あなたが決めた" });
       const cleared = yield* service.command({ _tag: "ClearPriority", id: "t1" });
       assert.deepStrictEqual(cleared.ok ? cleared.value.priority.status : cleared, "未判定");
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(PrioritizationSpec.hurry) + "（期日を過ぎた Task は、急いで着手する段を選べ、その理由で並ぶ）", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      yield* service.command({ _tag: "SetDue", id: "t1", due: { text: "水曜まで", earliest: "2026-11-25T03:00:00.000Z", latest: "2026-11-25T03:00:00.000Z", precision: "日" } });
+      const hurried = yield* service.command({ _tag: "Hurry", id: "t1", level: "今日中" });
+      assert.deepStrictEqual(hurried.ok ? hurried.value.priority : hurried, { status: "ユーザーが決めた", level: "今日中", reason: "期日に間に合わないが、今日中に着手する" });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect(specOf(PrioritizationSpec.hurry, "期日の確認待ちのときだけ"), () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      assert.deepStrictEqual(yield* service.command({ _tag: "Hurry", id: "t1", level: "今すぐ" }), { ok: false, reason: "期日の確認待ちのときだけ" });
     }).pipe(Effect.provide(layer)));
 
   it.effect("ユーザーが決めていない優先度は、外せない（spec の理由で断る）", () =>
@@ -273,6 +290,7 @@ describe("Task を切り出す・まとめる", () => {
           refresh: (task) => (task.id === failId ? Effect.fail(new StoreCorrupted({ taskId: task.id, message: "読めない" })) : Effect.succeed(task)),
           setByUser: (task) => Effect.succeed(task),
           clearByUser: (task) => Effect.succeed(task),
+          hurry: (task) => Effect.succeed(task),
         }),
       );
       const core = Layer.mergeAll(prioritizer, AiServices.fromContext, sequentialIds("t")).pipe(Layer.provideMerge(storesLayer()));

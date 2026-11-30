@@ -1,8 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import * as Spec from "../../../specs/action-item.spec.ts";
-import { type Definition, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, insertAfter, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf, withVersions } from "./plan.js";
+import { type Definition, DefinitionSchema, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, insertAfter, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, skipItem, turnOf, withVersions } from "./plan.js";
 
 const user = { kind: "user" } as const;
 const ai = { kind: "agent" } as const;
@@ -679,5 +679,20 @@ describe("insertAfter（決まった Action Item のすぐ後ろに足す）", (
     const plan = serial();
     const added = itemsOf(fromDrafts({ type: "serial", items: [human("push する")] }, () => "p3").plan)[0]!;
     assert.deepStrictEqual(ids(insertAfter(plan, "ない", added)), [...ids(plan), "p3"]);
+  });
+});
+
+describe("保存した計画の待つ見込み", () => {
+  const waiting = (maxDays: number) => ({
+    title: "承認を待つ",
+    effort: "easy",
+    due: null,
+    completes: false,
+    how: { type: "condition", subjectUri: "github://me@github.com/acme/app/pull/42", name: "github.merged", label: "merge される", afterStart: false, expectedWait: { text: "x", minDays: 0, maxDays, businessDays: true } },
+  });
+  it("上限（365 日）を超える待つ見込みは、計画として読まない（数えきれない日数で止まらないように）", () => {
+    const decode = Schema.decodeUnknownOption(DefinitionSchema);
+    assert.isTrue(Option.isSome(decode(waiting(3))));
+    assert.isTrue(Option.isNone(decode(waiting(1e12))));
   });
 });
