@@ -112,6 +112,14 @@ export const reviewed = {
   "unused-field:limits": "操作ごとの上限は、判断表「自動でやってよいか」で使う設定で、設定の操作の可否は変えない（同じ操作の上限が 1 つだけなことは、不変条件で確かめる）",
 };
 
+export const questions = [
+  {
+    ask: "範囲を狭めたときに決め直す「待ち行列の Agent Run」に、ユーザーが頼んだ作業（質問・ボタンで頼んだ Action Item）も入るか？（今の実装は、アプリが自動で頼んだ作業だけを決め直す）",
+    about: setOperationLimit,
+    note: "ユーザーが頼んだ作業は自動でやってよい範囲で決めたものではないので、取り消すとユーザーの頼みが黙って消える。Agent Run の trigger（Action Item から）は自動とボタンを分けないので、実装は誰が頼んだかを別に記録している",
+  },
+];
+
 export const scenarios = {
   "初めは、どの操作の上限も決めていない（ローカルの書き込みまでを自動でやる）": [{ do: initial, by: "アプリ", expect: { limits: [] } }],
   "issue へのコメントは本番まで自動でやる": [

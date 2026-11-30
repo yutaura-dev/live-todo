@@ -377,6 +377,14 @@ describe("アカウント", () => {
     assert.isNotNull(await screen.findByText(/取り込みを止めています。外して足し直すと/));
   });
 
+  it("続けて取り込めていないアカウントは、理由と続いた回数を出す", async () => {
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "待っている", syncFailure: { reason: "ネットワーク", failures: 3 } }] };
+    const { api } = fakeApi(cards, undefined, {}, inbox);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    assert.isNotNull(await screen.findByText(/3 回続けて取り込めていません（ネットワーク）/));
+  });
+
   it("一度にたくさん消えたアカウントは、反映するか、間違いとして止めるかを選べる", async () => {
     const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secrets: [], syncStatus: "ユーザー待ち" }] };
     const { api, inboxSent } = fakeApi(cards, undefined, {}, inbox);

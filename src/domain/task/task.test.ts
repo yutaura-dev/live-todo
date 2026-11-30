@@ -619,7 +619,7 @@ describe("完了条件の状態は、計画から導く（spec の makeUndetermi
   let n = 0;
   const planOf = (then: "planned" | "planLater") => fromDrafts({ type: "serial", items: [decision(then)] }, () => `d${++n}`).plan;
 
-  it.effect(specOf(Spec.makeUndetermined, "やること のときだけ") + "：選んでから考える選択肢を選ぶと未定になる。終わった Task の計画は進めない", () =>
+  it.effect("選んでから考える選択肢を選ぶと未定になる。終わった Task の計画の進みは記録しない", () =>
     Effect.gen(function* () {
       const plan = planOf("planLater");
       const chosen = yield* chooseOption(plan, itemsOf(plan)[0]!.id, 0, user, () => `d${++n}`);

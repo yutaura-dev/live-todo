@@ -5,7 +5,7 @@ import { type GitHubPullRequestSubject, pullRequestChangesRequested, pullRequest
 import { DocumentStore } from "../../../store/document-store.js";
 import type { Observed } from "../ingest/ingestor.js";
 import { GitHubScope } from "../sources/gateway.js";
-import { githubClient, locatePullRequest } from "../sources/pull-request.js";
+import { githubClient, isTokenRejected, locatePullRequest, rejectTokenOf } from "../sources/pull-request.js";
 
 /** 自分が関わっている開いている対象 1 つ（revision は一覧で分かる更新の値。変わったら予定より前でも確かめる） */
 export type InvolvedEntry = { readonly uri: string; readonly revision: string };
@@ -14,7 +14,12 @@ export type InvolvedEntry = { readonly uri: string; readonly revision: string };
  * 関わっている対象を確かめた結果。fingerprint が null のときは、分からない値がある（GitHub が conflict を計算している など）ので、
  * 事実の行を書き換えない（前に確かめた結果を引き継ぐ）
  */
-export type Inspection = { readonly kind: "分からない" } | { readonly kind: "消えた" } | { readonly kind: "確かめた"; readonly observed: Observed; readonly fingerprint: string | null };
+export type Inspection =
+  /** tokenRejected: トークンが通らなかったので分からない（アプリがアカウントをつなぎ直しが要るにする） */
+  | { readonly kind: "分からない"; readonly tokenRejected?: true }
+  | { readonly kind: "消えた" }
+  /** version: 中身の版（PR なら head の commit）。Claude Code に頼んだときから元の項目が変わったかを見るのに使う */
+  | { readonly kind: "確かめた"; readonly observed: Observed; readonly fingerprint: string | null; readonly version?: string };
 
 /** 見張りが書く事実の取り込みの種類（通知とは別に見えている、と分かるように） */
 export const INVOLVED_STREAM = "関わっている";
@@ -97,8 +102,8 @@ export const inspectPullRequest = (uri: string): Effect.Effect<Inspection, never
       stream: INVOLVED_STREAM,
       snapshot: { title: pull.title, author: pull.user?.login ?? null, fact: { trusted, body: "" }, sourceUpdatedAt: null },
     };
-    return { kind: "確かめた", observed, fingerprint: mergeable === null ? null : JSON.stringify([state, pullRequestFingerprint(subject)]) } as Inspection;
-  }).pipe(Effect.orElseSucceed(() => ({ kind: "分からない" }) as Inspection));
+    return { kind: "確かめた", observed, fingerprint: mergeable === null ? null : JSON.stringify([state, pullRequestFingerprint(subject)]), version: pull.head.sha } as Inspection;
+  }).pipe(Effect.catch((error) => Effect.succeed((isTokenRejected(error) ? { kind: "分からない", tokenRejected: true } : { kind: "分からない" }) as Inspection)));
 
 /** 自分が関わっている対象の一覧と、その確かめ方（Source ごとの provider。テストでは差し替える） */
 export class InvolvedProvider extends Context.Service<
@@ -112,7 +117,9 @@ export class InvolvedProvider extends Context.Service<
     Layer.effect(
       InvolvedProvider,
       Effect.gen(function* () {
-        const locate = locatePullRequest(env, yield* DocumentStore);
+        const docs = yield* DocumentStore;
+        const locate = locatePullRequest(env, docs);
+        const rejectToken = rejectTokenOf(docs);
         return InvolvedProvider.of({
           list: (account) =>
             Effect.gen(function* () {
@@ -125,7 +132,9 @@ export class InvolvedProvider extends Context.Service<
             Effect.gen(function* () {
               const target = yield* locate(uri).pipe(Effect.orElseSucceed(() => null));
               if (target === null) return { kind: "分からない" } as Inspection;
-              return yield* inspectPullRequest(uri).pipe(Effect.provide(githubClient(target.token)));
+              const inspection = yield* inspectPullRequest(uri).pipe(Effect.provide(githubClient(target.token)));
+              if (inspection.kind === "分からない" && inspection.tokenRejected === true) yield* rejectToken(uri);
+              return inspection;
             }),
         });
       }),

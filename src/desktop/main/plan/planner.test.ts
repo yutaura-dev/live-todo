@@ -7,15 +7,15 @@ import { planWriting, pointDetailsWriting, recommendationReasonWriting } from ".
 import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
-import { create, noteProgress, receive, type Task } from "../../../domain/task/task.js";
+import { complete, create, noteProgress, receive, type Task } from "../../../domain/task/task.js";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as TaskSpec from "../../../../specs/task.spec.ts";
 import { appendItem, effectsOf, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { proposals } from "../ingest/router.js";
-import { specOf } from "@yutaura/live-spec/testing";
-import * as TaskSpec from "../../../../specs/task.spec.ts";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
@@ -187,6 +187,19 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
       const branch = (yield* reload).plan!.nodes.find((node) => node.type === "branch");
       assert.isTrue(branch?.type === "branch" && branch.option === "調べる" && branch.plan !== null);
     }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect(specOf(TaskSpec.makeUndetermined, "やること のときだけ") + "：終わった Task では、選んでから考える選択肢を選べない（計画を変えず、先の計画を AI に書かせもしない）", () => {
+    let planned = 0;
+    return Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "PR を読む") });
+      const open = yield* reload;
+      yield* (yield* TaskStore).save(yield* complete(open, { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
+      const reply = yield* planner.act("t1", { _tag: "ChooseOption", itemId: idOf(open, "merge するか決める"), option: 1 });
+      assert.deepStrictEqual([reply, (yield* reload).plan, planned], [{ ok: false, reason: "やること のときだけ" }, open.plan, 1]);
+    }).pipe(Effect.provide(layerWith(() => ((planned += 1), answered(draft)))));
+  });
 
   it.effect("選んだあとに選び直すと、前の枝のまだの項目をやらなくし、新しい枝の先の計画を書く", () =>
     Effect.gen(function* () {

@@ -149,6 +149,14 @@ export const links = [
   { from: reject, to: "write", label: "このアカウントへの、承認待ちの書き込みは残す。つなぎ直すまで承認だけできない（書き込める状態でないので）。つなぎ直したら、見せた版のままなら承認できる" },
 ];
 
+export const questions = [
+  {
+    ask: "大量に消えたのは間違いとして取り込みを止めた（sync.spec の rejectRemoval）アカウントは、つないでいるのままだが、範囲や権限を直したあとに connect でつなぎ直せるようにするか？（今の connect は、つないでいない・つなぎ直しが要るときだけ）",
+    about: connect,
+    note: "sync.spec の rejectRemoval は「範囲や権限を直してつなぎ直したら再開する」としており、2 つの spec が食い違っている。sync.spec の questions にも同じことを書いた",
+  },
+];
+
 export const scenarios = {
   "アカウントを足して、つなぎ、トークンが切れたらつなぎ直す": [
     { do: initial, by: "ユーザー", input: "新しい", expect: { status: "つないでいない" } },

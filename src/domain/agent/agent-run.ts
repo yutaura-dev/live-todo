@@ -42,6 +42,8 @@ export const AgentRun = Schema.Struct({
   finishedAt: Schema.NullOr(Schema.String),
   /** 直す・調べる元の項目（PR の uri など）。作業場所を用意するのに使う */
   subjectUri: Schema.optional(Schema.NullOr(Schema.String)),
+  /** 誰が頼んだか（アプリが自動で頼んだ作業だけ、自動でやってよい範囲を狭めたときに決め直す）。前の記録にはないので、ないときはユーザーとして扱う */
+  requestedBy: Schema.optional(Schema.Literals(["ユーザー", "アプリ"])),
   /** 直した結果（手元の commit）。承認されたら、この commit を push する（直し始めたときの head から動いていなければ） */
   fix: Schema.optional(
     Schema.Struct({ cwd: Schema.String, repository: Schema.String, headRef: Schema.String, headSha: Schema.String, commitSha: Schema.String, diff: Schema.String, files: Schema.Array(Schema.String) }),
@@ -83,6 +85,7 @@ export const requestRun = Effect.fn("AgentRun.request")(function* (
     progress: [],
     createdAt: yield* nowIso,
     finishedAt: null,
+    requestedBy: actor.kind === "app" ? "アプリ" : "ユーザー",
   };
   return run;
 });

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Option } from "effect";
-import { GitHubClient } from "../../../sources/github/github-adapter.js";
+import { GitHubClient, GitHubRequestError } from "../../../sources/github/github-adapter.js";
 import { gitHubClientStub } from "../../../sources/github/test-client.js";
 import { inspectPullRequest, listInvolved } from "./involved.js";
 
@@ -43,6 +43,12 @@ describe("自分が関わっている PR の一覧", () => {
 });
 
 describe("PR を確かめて、一覧からは分からない状態を事実の行にする", () => {
+  it.effect("トークンが通らなければ、分からないにして、トークンが通らないことを返す（アプリがアカウントをつなぎ直しが要るにするため）", () =>
+    Effect.gen(function* () {
+      const result = yield* inspectPullRequest(URI).pipe(withClient({ getPullRequest: () => Effect.fail(new GitHubRequestError({ message: "Bad credentials", status: 401 })) }));
+      assert.deepStrictEqual(result, { kind: "分からない", tokenRejected: true });
+    }));
+
   it.effect("conflict・CI の結果・変更の依頼を、値がなくても「なし」と書く", () =>
     Effect.gen(function* () {
       const result = yield* inspectPullRequest(URI).pipe(withClient({ getPullRequest: () => Effect.succeed(Option.some(pull())) }));

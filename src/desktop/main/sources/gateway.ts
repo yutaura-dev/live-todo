@@ -13,11 +13,13 @@ import type { ObservedChange } from "../ingest/ingestor.js";
 import { fetchGitHub, type GitHubViewer, githubViewer } from "./github.js";
 
 export class SourceFetchError extends Schema.TaggedError<SourceFetchError>()("SourceFetchError", {
-  reason: Schema.Literals(["トークンが通らない", "回数の上限", "ネットワーク", "Source のエラー", "想定外の応答"]),
+  reason: Schema.Literals(["トークンが通らない", "回数の上限", "ネットワーク", "Source のエラー", "想定外の応答", "カーソルが使えない"]),
+  /** 回数の上限のとき、Source が言ったやり直してよい時刻（ISO 8601） */
+  retryAt: Schema.optional(Schema.String),
 }) {}
 
-const toSourceFetchError = (error: GitHubRequestError | GitHubRateLimitedError | GitHubResponseError) => {
-  if (error._tag === "GitHubRateLimitedError") return new SourceFetchError({ reason: "回数の上限" });
+export const toSourceFetchError = (error: GitHubRequestError | GitHubRateLimitedError | GitHubResponseError) => {
+  if (error._tag === "GitHubRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
   if (error._tag === "GitHubResponseError") return new SourceFetchError({ reason: "想定外の応答" });
   return new SourceFetchError({ reason: error.status === 401 ? "トークンが通らない" : error.status === undefined ? "ネットワーク" : "Source のエラー" });
 };
@@ -41,7 +43,7 @@ export const slackLayer = (env: Readonly<Record<string, string | undefined>>, sc
 };
 
 export const toSlackFetchError = (error: SlackClientError) => {
-  if (error._tag === "SlackRateLimitedError") return new SourceFetchError({ reason: "回数の上限" });
+  if (error._tag === "SlackRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
   if (error.error !== undefined && SLACK_SESSION_ERRORS.has(error.error)) return new SourceFetchError({ reason: "トークンが通らない" });
   if (error.kind === "接続") return new SourceFetchError({ reason: "ネットワーク" });
   if (error.kind === "応答の形") return new SourceFetchError({ reason: "想定外の応答" });
@@ -101,9 +103,10 @@ export class SourceGateway extends Context.Service<
             if (Option.isSome(gmail)) {
               return yield* fetchGmail(account.origin, gmail.value.email, cursor).pipe(
                 Effect.provide(GmailClientLive.pipe(Layer.provide(gwsLayer))),
-                Effect.mapError(
-                  (error) =>
-                    new SourceFetchError({
+                Effect.mapError((error) =>
+                  error._tag === "GmailCursorUnreadableError"
+                    ? new SourceFetchError({ reason: "カーソルが使えない" })
+                    : new SourceFetchError({
                       // ログイン先が変わったのも、つなぎ直しが要る（取り込みを止め、アカウントをつなぎ直しが要るにする）
                       reason: error._tag === "GmailAccountChangedError" || ("status" in error && (error.status === 401 || error.status === 403)) ? "トークンが通らない" : "Source のエラー",
                     }),

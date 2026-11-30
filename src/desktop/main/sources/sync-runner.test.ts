@@ -248,6 +248,28 @@ describe("SyncRunner（時刻が来たアカウントを取り込み、届いた
       });
     }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
 
+  it.effect(specOf(SyncSpec.fail) + "：回数の上限なら、Source が言った時刻まで待つ（倍ずつ延ばした間隔では決めない）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      const record = Option.getOrThrow(yield* syncs.find("github-work"));
+      assert.deepStrictEqual({ lastError: record.lastError, nextRunAt: record.nextRunAt }, { lastError: "回数の上限", nextRunAt: "2026-11-28T00:15:00.000Z" });
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "回数の上限", retryAt: "2026-11-28T00:15:00.000Z" }))))));
+
+  it.effect("3 回続けて取り込めなかったら、アカウントの画面に理由と回数を出す（2 回までは出さない。判断表「取り込めないことを知らせるか」）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      const service = yield* AccountService;
+      const failureAfter = Effect.gen(function* () {
+        yield* runner.runOnce();
+        yield* TestClock.adjust("30 minutes");
+        return (yield* service.list())[0]?.syncFailure ?? null;
+      });
+      const seen = [yield* failureAfter, yield* failureAfter, yield* failureAfter];
+      assert.deepStrictEqual(seen, [null, null, { reason: "ネットワーク", failures: 3 }]);
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
+
   it("延ばす間隔は 30 分で頭打ちにする", () => {
     assert.deepStrictEqual([1, 2, 3, 10].map((n) => Duration.toMinutes(backoffAfter(n))), [2, 4, 8, 30]);
   });
@@ -265,12 +287,12 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
   const many = (n: number): ObservedChange[] =>
     Array.from({ length: n }, (_, i) => ({ kind: "upserted", item: { ...pr.item, externalId: `pr${i}`, uri: `github://me@github.com/acme/app/pull/${i}` } }) as ObservedChange);
   const gone = (n: number): ObservedChange[] => Array.from({ length: n }, (_, i) => ({ kind: "removed", externalId: `pr${i}` }));
-  const world = { changes: [] as ObservedChange[], fetched: 0, cursors: [] as unknown[], rejecting: false };
+  const world = { changes: [] as ObservedChange[], fetched: 0, cursors: [] as unknown[], rejecting: false, failWith: null as SourceFetchError | null };
   const scripted = (wrapDelivery?: (real: Delivery["Service"]) => Delivery["Service"]) =>
     layerWith(
       (cursor) =>
-        world.rejecting
-          ? Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))
+        world.rejecting || world.failWith !== null
+          ? Effect.fail(world.failWith ?? new SourceFetchError({ reason: "トークンが通らない" }))
           : Effect.sync(() => {
               world.fetched += 1;
               world.cursors.push(cursor);
@@ -287,6 +309,7 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
     world.fetched = 0;
     world.cursors = [];
     world.rejecting = false;
+    world.failWith = null;
   };
   const presentCount = Effect.gen(function* () {
     const store = yield* SourceItemStore;
@@ -329,6 +352,25 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
       yield* runner.runOnce();
       const record = Option.getOrThrow(yield* syncs.find("github-work"));
       assert.deepStrictEqual([record.status, yield* presentCount, world.fetched - fetchedBefore], ["止めている", 10, 0]);
+    }).pipe(Effect.provide(scripted())));
+
+  it.effect(specOf(SyncSpec.resetCursor) + "：カーソルが使えなければ捨て、捨てたあとの初めの取り込みで届かなかった事実は消えたにする", () =>
+    Effect.gen(function* () {
+      reset(many(3));
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      world.failWith = new SourceFetchError({ reason: "カーソルが使えない" });
+      yield* TestClock.adjust("1 minute");
+      yield* runner.runOnce();
+      const dropped = Option.getOrThrow(yield* syncs.find("github-work"));
+      world.failWith = null;
+      world.changes = many(1);
+      yield* runner.runOnce();
+      const store = yield* SourceItemStore;
+      const presence = [];
+      for (const id of ["pr0", "pr1", "pr2"]) presence.push(Option.getOrUndefined(yield* store.findByExternal("github-work", id))?.presence);
+      assert.deepStrictEqual([dropped.status, dropped.cursor, world.cursors.at(-1), presence], ["待っている", null, null, ["あり", "消えた", "消えた"]]);
     }).pipe(Effect.provide(scripted())));
 
   it.effect(specOf(SyncSpec.interrupt) + "：起動したときに取り込んでいるのまま残っていたら、すぐやり直す", () =>

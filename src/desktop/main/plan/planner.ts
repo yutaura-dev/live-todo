@@ -407,6 +407,8 @@ export class Planner extends Context.Service<
           const option = choosing && how?.type === "decision" ? how.options[action.option] : undefined;
           let tree: DraftTree | null = null;
           if (option?.then.type === "planLater") {
+            // 終わった Task は計画の進みを残せず断られるので、AI に先の計画を書かせる前に断る（task.spec の makeUndetermined）
+            if (task.status !== "やること") return { ok: false, reason: "やること のときだけ" } as const;
             // 断られる操作のために AI を呼ばないよう、先に今の計画で当ててみる（先の計画のない枝を作るだけなので、ID は振らない）
             const tried = yield* applyAction(task.plan!).pipe(Effect.result);
             if (tried._tag === "Failure") return { ok: false, reason: tried.failure.reason } as const;

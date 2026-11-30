@@ -21,7 +21,7 @@ export class AiServices extends Context.Service<
     install(use: AiUse, connected: Connected): Effect.Effect<void>;
     setActive(active: boolean): Effect.Effect<void>;
     onAuthFailure(handler: (error: AiUnreachableError) => Effect.Effect<void>): Effect.Effect<void>;
-    /** AI に届かなかったことを知らせる。認証が通らなかったときだけ、AI 設定を使えないにする */
+    /** AI に届かなかったことを知らせる。認証が通らなかった・権限がなかったときだけ、AI 設定を使えないにする */
     reportUnreachable(error: AiUnreachableError): Effect.Effect<void>;
   }
 >()("live-todo/desktop/AiServices") {
@@ -30,7 +30,7 @@ export class AiServices extends Context.Service<
     Effect.gen(function* () {
       const state = yield* Ref.make<State>({ connected: {}, active: false, onAuthFailure: () => Effect.void });
       const reportUnreachable = (error: AiUnreachableError) =>
-        error.reason === "Authentication" ? Effect.flatMap(Ref.get(state), (s) => s.onAuthFailure(error)) : Effect.void;
+        error.reason === "Authentication" || error.reason === "Permission" ? Effect.flatMap(Ref.get(state), (s) => s.onAuthFailure(error)) : Effect.void;
       const decisions = Effect.map(Ref.get(state), (s) => {
         const inner = s.active ? s.connected.decisions?.decisions : undefined;
         if (inner === undefined) return Option.none();
