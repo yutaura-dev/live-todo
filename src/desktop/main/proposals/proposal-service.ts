@@ -7,7 +7,7 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { FactView, ProposalView, Reply } from "../../shared/api.js";
 import { proposals, routings } from "../ingest/router.js";
-import { factViewOf } from "../materials.js";
+import { factViewOf, planLinesOf } from "../materials.js";
 import { Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 import { Planner } from "../plan/planner.js";
@@ -74,14 +74,18 @@ export class ProposalService extends Context.Service<
             Effect.gen(function* () {
               const facts = yield* items.findMany(p.sourceItemIds);
               const target = p.targetTaskId === null ? Option.none() : yield* tasks.find(p.targetTaskId);
+              const numbers = Option.isSome(target) ? yield* tasks.numbersOf([target.value.id]) : new Map<string, number>();
               return {
                 id: p.id,
                 status: p.status,
                 kind: p.kind,
                 title: p.title,
                 brief: p.brief,
+                work: p.work == null ? null : { title: p.work.title, detail: p.work.detail },
                 targetTaskId: p.targetTaskId,
                 targetTitle: Option.isSome(target) ? target.value.title : null,
+                targetNumber: Option.isSome(target) ? (numbers.get(target.value.id) ?? null) : null,
+                targetPlan: Option.isSome(target) ? planLinesOf(target.value.plan).map((line) => ({ title: line.title, status: line.status, completes: line.completes })) : [],
                 facts: facts.map(factViewOf),
                 createdAt: p.createdAt,
               } as ProposalView;
