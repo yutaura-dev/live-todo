@@ -1,3 +1,4 @@
+import { FactTitle } from "./FactTitle.js";
 import { ScreenHead } from "../../design/AppShell.js";
 import { Button, Icon, SourceMarks } from "../../design/components.js";
 import type { BoardCard, FactView, InboxCommand, InboxView, ProposalView } from "../shared/api.js";
@@ -52,7 +53,7 @@ function Facts({ facts }: { facts: ReadonlyArray<FactView> }) {
         <li key={fact.id} className="ui-fact">
           <SourceMarks sources={[fact.source]} />
           <span className="ui-fact-text">
-            <span>{fact.title}</span>
+            <FactTitle fact={fact} />
             <span className="ui-sub">{fact.lines.join("・")}</span>
           </span>
         </li>
@@ -89,7 +90,7 @@ function UndecidedFact({ fact, openTasks, onCommand }: { fact: FactView; openTas
     <li className="ui-row ui-row--split">
       <span className="ui-row">
         <SourceMarks sources={[fact.source]} />
-        <span>{fact.title}</span>
+        <FactTitle fact={fact} />
       </span>
       <span className="ui-row">
         <Button size="sm" onClick={() => onCommand({ _tag: "RouteFact", id: fact.id, to: { _tag: "NewTask" } })}>

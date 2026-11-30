@@ -830,6 +830,17 @@ details.ui-section > summary.ui-section-title {
   gap: 2px;
 }
 
+.ui-fact-link {
+  color: var(--c-ruri);
+  text-decoration: underline;
+  text-decoration-color: var(--c-ruri-line);
+  text-underline-offset: 2px;
+}
+
+.ui-fact-link:hover {
+  text-decoration-color: currentColor;
+}
+
 .ui-history {
   display: grid;
   gap: var(--sp-1);

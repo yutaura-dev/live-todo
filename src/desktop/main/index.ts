@@ -3,14 +3,13 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { app, BrowserWindow, ipcMain, shell } from "electron";
-import { isAllowedExternalUrl } from "./external-links.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { Duration, Schedule } from "effect";
 import { StoreDatabase } from "../../store/database.js";
 import { CHANNELS } from "../shared/api.js";
 import { liveConnector } from "./ai/connector-live.js";
 import { slackLoginLive } from "./sources/slack-login-live.js";
-import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, recurringOnce, routeOnce, syncOnce } from "./ipc.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, opensExternally, recurringOnce, routeOnce, syncOnce } from "./ipc.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { SyncRunner } from "./sources/sync-runner.js";
 import { WriteProvider } from "./writes/write-provider.js";
@@ -123,7 +122,10 @@ function createWindow() {
   // renderer の中からほかのページへ移らせない（外のページに preload の API を渡さないため）
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedExternalUrl(url)) void shell.openExternal(url);
+    // 取り込んだ事実かを DB で確かめるので、ウィンドウは開かずに断ってから、確かめ終えたら既定のブラウザで開く
+    void runtime.runPromise(opensExternally(url)).then((opens) => {
+      if (opens) void shell.openExternal(url);
+    });
     return { action: "deny" };
   });
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL);

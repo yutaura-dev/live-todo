@@ -4,7 +4,9 @@ import { Effect, Layer } from "effect";
 import { StoreDatabase } from "../../store/database.js";
 import { StoreCorrupted } from "../../store/task-store.js";
 import { AgentService } from "./agent/agent-service.js";
-import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, routeOnce, syncOnce } from "./ipc.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, opensExternally, routeOnce, syncOnce } from "./ipc.js";
+import { capture } from "../../domain/source-item/source-item.js";
+import { SourceItemStore } from "../../store/source-item-store.js";
 import { WatchService } from "./watch/watch-service.js";
 import { AccountService } from "./sources/account-service.js";
 import { WriteService } from "./writes/write-service.js";
@@ -246,5 +248,36 @@ describe("IPC（アカウントをつなぐ・範囲を変える・外す前の�
   it.effect("名前（英小文字）を添えて足す古い操作は、もう受け取らない", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* handleInbox({ _tag: "AddGitHubAccount", key: "work", label: "x", token: "ghp" }), { ok: false, reason: "操作の形が正しくありません" });
+    }).pipe(Effect.provide(layer)));
+});
+
+const captured = (url: string | null) =>
+  Effect.gen(function* () {
+    const item = yield* capture({ id: "s1", uri: "github://me@github.com/acme/app/pull/42", url, stream: "通知", snapshot: { title: "Fix login", author: "alice", fact: { trusted: [], body: "" }, sourceUpdatedAt: null } }, { kind: "sync" });
+    yield* (yield* SourceItemStore).save(item, { accountId: "github-work", externalId: "pr42" });
+  });
+
+describe("画面のリンクを既定のブラウザで開くか（renderer が開けるものを、アプリが持っているリンクに絞る）", () => {
+  it.effect("取り込んだ事実の開く先は開く", () =>
+    Effect.gen(function* () {
+      yield* captured("https://github.com/acme/app/pull/42");
+      assert.isTrue(yield* opensExternally("https://github.com/acme/app/pull/42"));
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("取り込んでいない URL は開かない", () =>
+    Effect.gen(function* () {
+      yield* captured("https://github.com/acme/app/pull/42");
+      assert.isFalse(yield* opensExternally("https://github.com/acme/app/pull/43"));
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("取り込んだ事実の開く先でも、https でなければ開かない", () =>
+    Effect.gen(function* () {
+      yield* captured("javascript:alert(1)");
+      assert.isFalse(yield* opensExternally("javascript:alert(1)"));
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("アプリが用意したリンク（GitHub でトークンを作るページ）は開く", () =>
+    Effect.gen(function* () {
+      assert.isTrue(yield* opensExternally("https://github.com/settings/personal-access-tokens/new"));
     }).pipe(Effect.provide(layer)));
 });

@@ -10,6 +10,8 @@ import { TaskService } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { WatchService } from "./watch/watch-service.js";
 import { AiServices } from "./ai/ai-services.js";
+import { SourceItemStore } from "../../store/source-item-store.js";
+import { isAllowedExternalUrl } from "./external-links.js";
 
 const decodeCommand = Schema.decodeUnknownEffect(Command);
 const decodeQuery = Schema.decodeUnknownEffect(Query);
@@ -86,6 +88,17 @@ const inboxView = Effect.gen(function* () {
 });
 
 /** 取り込みを 1 回回し、変わった Task を画面に知らせる（起動したとき・決まった間隔で・ユーザーが頼んだとき） */
+/**
+ * 画面のリンクを既定のブラウザで開いてよいか。アプリが用意したリンクと、取り込んだ事実の開く先（https のもの）だけを開く。
+ * どの https でも開くようにしない理由: renderer に載るものが開ける先を、アプリが持っているリンクに絞りたいため
+ */
+export const opensExternally = (url: string) =>
+  Effect.gen(function* () {
+    if (isAllowedExternalUrl(url)) return true;
+    if (!URL.canParse(url) || new URL(url).protocol !== "https:") return false;
+    return yield* (yield* SourceItemStore).hasUrl(url);
+  });
+
 export const syncOnce = Effect.gen(function* () {
   // AI 設定が使えないあいだは、取り込み・見張り・書き込み・Claude Code をまとめて止める（直すまでアプリ全体を使えない。ai-settings.spec）
   if (!(yield* (yield* AiServices).active)) return [];
