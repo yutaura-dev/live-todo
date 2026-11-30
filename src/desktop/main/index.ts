@@ -24,9 +24,25 @@ import { SecretVault } from "./secrets/secret-vault.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { TaskIds, TaskService } from "./task-service.js";
+import { loginShellArgs, mergePath, pathFromShellOutput } from "../../app/login-shell-path.js";
 
 // 今のアプリ（live-todo.db）とは別のファイルにする（作り直しの間、両方を並べて動かせるように）
 const DATABASE_FILE = "live-todo-store.db";
+
+// 配る版が起動できるかだけを確かめる（release の workflow）。ほかの定義より先に、使い捨てのユーザーデータに切り替える
+// （下の runtime が読み込み時に userData を読むのと、普段使いのアプリと同じフォルダを取り合って止まるのを避けるため）
+const smokeTest = process.env["LIVE_TODO_SMOKE"] === "1";
+if (smokeTest) app.setPath("userData", join(app.getPath("temp"), "live-todo-check"));
+
+/** 配る版は Finder から起動され PATH が狭く、gws・claude・gh を見つけられないので、ログインシェルの PATH を読み込む */
+const loadLoginShellPath = () =>
+  new Promise<void>((resolve) => {
+    execFile(process.env["SHELL"] ?? "/bin/zsh", [...loginShellArgs], { timeout: 5_000 }, (error, stdout) => {
+      const path = error === null ? pathFromShellOutput(stdout) : undefined;
+      if (path !== undefined && path._tag === "Some") process.env["PATH"] = mergePath(process.env["PATH"], path.value);
+      resolve();
+    });
+  });
 
 
 const commandSucceeds = (command: string, args: ReadonlyArray<string>) =>
@@ -76,13 +92,27 @@ function createWindow() {
     width: 1280,
     height: 820,
     titleBarStyle: "hiddenInset",
+    // 確認用の起動では透明にし、フォーカスを奪わずに表示する。隠したまま（show: false）だと macOS ではページの読み込みが進まないため
+    show: !smokeTest,
+    opacity: smokeTest ? 0 : 1,
+    focusable: !smokeTest,
     webPreferences: {
       preload: join(import.meta.dirname, "../preload/index.cjs"),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      backgroundThrottling: !smokeTest,
     },
   });
+  if (smokeTest) {
+    window.showInactive();
+    window.webContents.once("did-finish-load", () => {
+      void window.webContents.executeJavaScript("typeof window.liveTodo").then((exposed) => {
+        console.log(`live-todo: 画面を読み込めた（preload の API: ${exposed}）`);
+        setTimeout(() => app.quit(), 500);
+      });
+    });
+  }
   // renderer の中からほかのページへ移らせない（外のページに preload の API を渡さないため）
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -92,6 +122,8 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (smokeTest) app.dock?.hide();
+  if (app.isPackaged && process.platform === "darwin" && !smokeTest) await loadLoginShellPath();
   ipcMain.handle(CHANNELS.command, (_event, raw: unknown) => runtime.runPromise(handleCommand(raw)));
   ipcMain.handle(CHANNELS.query, (_event, raw: unknown) => runtime.runPromise(handleQuery(raw)));
   ipcMain.handle(CHANNELS.ai, (_event, raw: unknown) => runtime.runPromise(handleAiCommand(raw)));

@@ -1,6 +1,6 @@
 # リリースの手順
 
-`v1.2.3` の形のタグを push すると、GitHub Actions（`.github/workflows/release.yml`）が macOS（Apple Silicon）向けのアプリを作り、Developer ID で署名・公証して、下書きの Release に dmg と zip を載せる（[ADR-0018](decisions/0018-release-macos.md)）。
+`v1.2.3` の形のタグを push すると、GitHub Actions（`.github/workflows/release.yml`）が macOS（Apple Silicon）向けのアプリ（作り直しのアプリ `src/desktop`）を作り、Developer ID で署名・公証して、下書きの Release に dmg と zip を載せる（[ADR-0018](decisions/0018-release-macos.md)）。
 
 ## 出すとき
 
@@ -32,7 +32,7 @@ secrets は、リポジトリの Settings → Environments に `release` とい�
 署名せずに手元で確かめるときは、ad-hoc 署名で hardened runtime を切って作る（ad-hoc 署名と hardened runtime を組み合わせると、Electron Framework の読み込みで止められるため）。
 
 ```sh
-pnpm app:build
+pnpm desktop:build
 CSC_IDENTITY_AUTO_DISCOVERY=false pnpm exec electron-builder --mac --arm64 --dir \
   -c.mac.notarize=false -c.mac.identity=- -c.mac.hardenedRuntime=false
 LIVE_TODO_SMOKE=1 release/mac-arm64/live-todo.app/Contents/MacOS/live-todo
@@ -42,5 +42,5 @@ LIVE_TODO_SMOKE=1 release/mac-arm64/live-todo.app/Contents/MacOS/live-todo
 
 ## 配る版の違い
 
-- データ（`config.json`・`live-todo.db`）は `~/Library/Application Support/live-todo/` に置く。開発中（リポジトリの中）のデータは引き継がないので、使い続けるならそこへ写す
+- データ（`live-todo-store.db`）は `~/Library/Application Support/live-todo/` に置く。前のアプリのデータ（`live-todo.db`・`config.json`・`.env.local` のキー）は引き継がないので、初めて起動したら AI 設定とアカウントを画面で入れ直す（API キー・トークンはキーチェーンで暗号化して預かる）
 - Finder から起動すると PATH が狭いので、起動時にログインシェルの PATH を読み込む（`gws`・`claude`・`gh` を見つけるため）
