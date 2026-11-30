@@ -99,6 +99,8 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const items = yield* SourceItemStore;
 
       const materialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts));
+      // 判定 1 だけには、Task が持つ事実の開く先も渡す（別の PR・別のスレッドを、同じ件と取り違えないため。routing.spec: 識別子は判定 1 の材料）
+      const linkMaterialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts, { withUrls: true }));
 
       const decide = (item: SourceItem, open: ReadonlyArray<Task>) =>
         Effect.gen(function* () {
@@ -140,7 +142,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               plan.links.push(task);
               continue;
             }
-            const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: yield* materialOf(task) });
+            const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: yield* linkMaterialOf(task) });
             noted(result as never);
             const band = routingBand(factBelongsToTaskQuestion, result.answers.belongs);
             const decided = linkTo({ 識別子: "一致しない", 関係するかの確率: band === "中間" ? "中くらい" : band });

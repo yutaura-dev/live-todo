@@ -55,7 +55,16 @@ export const TaskMaterial = Schema.Struct({
   blocksOthers: Schema.Boolean,
   plan: Schema.Array(PlanLine),
   /** Task が持つ事実の見出し（中身は要るときだけ FactMaterial で渡す） */
-  facts: Schema.Array(Schema.Struct({ id: Schema.String, source: Schema.String, kind: Schema.String, title: Schema.String })),
+  facts: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      source: Schema.String,
+      kind: Schema.String,
+      title: Schema.String,
+      /** 開く先（識別子）。判定 1（どの Task の事実か）にだけ渡す（routing.spec: 識別子は判定 1 の材料にだけ使う） */
+      url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
+  ),
 });
 export type TaskMaterial = typeof TaskMaterial.Type;
 

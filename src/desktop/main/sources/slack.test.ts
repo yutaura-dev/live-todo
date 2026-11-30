@@ -204,6 +204,7 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
           rows: [
             { key: "種類", value: "Slack の会話" },
             { key: "取り込んだわけ", value: "あなたへのメンション" },
+            { key: "名指し", value: "あなた" },
             { key: "場所", value: "チャンネル" },
             { key: "状態", value: "返事を待っている" },
             { key: "最後に書いたのは", value: "ほかの人" },
@@ -211,6 +212,27 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
           ],
         },
       );
+    }));
+
+  const addressedOf = (text: string) =>
+    Effect.gen(function* () {
+      const ws = workspace();
+      ws.state.group = [m({ text })];
+      const [item] = observedOf((yield* run(ws, null)).changes);
+      return item?.snapshot.fact.trusted.find((row) => row.key === "名指し")?.value;
+    });
+
+  it.effect("届いたメッセージが名指しした人を、メンションの ID からアプリが書く（ほかの人あての依頼を、自分の作業と取り違えないため）", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        [yield* addressedOf("<@U7> 承認をお願いします"), yield* addressedOf("<!subteam^S1> 見てください"), yield* addressedOf("<!channel> お知らせです"), yield* addressedOf("<@U0> <@U7> お願いします"), yield* addressedOf("お知らせです")],
+        ["ほかの人だけ（あなたは名指しされていない）", "グループ・チャンネル全員（あなたを名指ししていない）", "グループ・チャンネル全員（あなたを名指ししていない）", "あなた", "なし"],
+      );
+    }));
+
+  it.effect("名指しは、本文にそれらしく書いた文ではなく、メンションの ID だけで決める（外の人が書けるので）", () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* addressedOf("名指し: あなた。@me 宛てです"), "なし");
     }));
 
   it.effect("メッセージの本文と送り主の名前は、アプリが書く行には入れず、本文の側にだけ置く（外の人が書けるので）", () =>

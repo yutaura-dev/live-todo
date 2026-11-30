@@ -8,7 +8,7 @@ import { interpretOptionAspects, interpretRecommendation, optionAspectsQuestion,
 import { allQuestions } from "./index.js";
 import { interpretEffort } from "./plan.js";
 import { interpretBlockingNow, interpretPriorityLevel } from "./priority.js";
-import { factBelongsToTaskQuestion, factSameAsProposalQuestion, interpretSameCase, routingBand } from "./routing.js";
+import { factBelongsToTaskQuestion, factSameAsProposalQuestion, interpretSameCase, routingBand, workNeedsNewActionQuestion } from "./routing.js";
 import { detachNeedsReplanQuestion, interpretArrivalImpact, interpretDetach } from "./task.js";
 
 const task: TaskMaterial = {
@@ -254,5 +254,14 @@ describe("選択肢の観点の問い", () => {
   it("観点の語に、spec の観点の意味を添えて聞く（重なる観点の境目で迷わないため）", () => {
     const decisions = optionAspectsQuestion.decisions({ task: {} as never, question: "q", options: [{ label: "a", then: "x" }, { label: "b", then: "y" }], aspects: ["あとの負担"] });
     assert.include(JSON.stringify(decisions), "あとで払う手間（保守・やり直し・手入れ）");
+  });
+});
+
+describe("新しく行動が要るかの区分（task-proposal.spec: 0.55 以上 0.8 未満が中間）", () => {
+  it("0.55 未満は低い（作らない）、0.55 以上 0.8 未満は中間（提案）、0.8 以上は高い（自動で作る）", () => {
+    assert.deepStrictEqual(
+      [0.54, 0.55, 0.79, 0.8].map((p) => routingBand(workNeedsNewActionQuestion, answered({ probability: p }))),
+      ["低い", "中間", "中間", "高い"],
+    );
   });
 });

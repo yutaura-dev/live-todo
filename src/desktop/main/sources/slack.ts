@@ -117,6 +117,19 @@ export type SlackConversation = {
   kinds: ReadonlyArray<InboxKind>;
   messages: ReadonlyArray<{ ts: string; user: string | undefined; text: string; mine: boolean }>;
   state: SlackConversationState;
+  /** 届いたメッセージが名指しした人（メンションの ID から決める。本文の書き方からは決めない） */
+  addressed: SlackAddressed;
+};
+
+// 値だけで意味が分かる言い方にする（判定の問いの文面で読み方を足すと、ほかの入力の判定まで崩れたため。src/bench/README.md の記録）
+export type SlackAddressed = "あなた" | "ほかの人だけ（あなたは名指しされていない）" | "グループ・チャンネル全員（あなたを名指ししていない）" | "なし";
+const GROUP_MENTION = /<!(subteam\^[A-Z0-9]+|channel|here|everyone)[^>]*>/;
+/** 届いたメッセージのメンションの ID から、名指しされた人を決める（自分 > グループ・全員 > ほかの人 の順に見る） */
+const addressedOf = (me: string, incoming: ReadonlyArray<{ text: string }>): SlackAddressed => {
+  const ids = incoming.flatMap((message) => mentionedIds(message.text));
+  if (ids.includes(me)) return "あなた";
+  if (incoming.some((message) => GROUP_MENTION.test(message.text))) return "グループ・チャンネル全員（あなたを名指ししていない）";
+  return ids.length > 0 ? "ほかの人だけ（あなたは名指しされていない）" : "なし";
 };
 
 const InboxCursor = Schema.Struct({ conversations: Schema.Record(Schema.String, Schema.Struct({ fingerprint: Schema.String, lastTs: Schema.String })) });
@@ -156,6 +169,7 @@ export function conversationsFrom(me: string, sources: { mentions: ReadonlyArray
       kinds: KIND_ORDER.filter((kind) => entry.kinds.has(kind)),
       messages,
       state: saved ? "To-do・Saved にした" : messages.at(-1)?.mine === true ? "あなたが返した" : "返事を待っている",
+      addressed: addressedOf(me, messages.filter((message) => !message.mine)),
     } satisfies SlackConversation;
   });
 }
@@ -187,6 +201,7 @@ export function slackConversationObserved(origin: string, workspace: string, con
         trusted: [
           { key: "種類", value: "Slack の会話" },
           { key: "取り込んだわけ", value: conversation.kinds.map((kind) => KIND_LABELS[kind]).join("・") },
+          { key: "名指し", value: conversation.addressed },
           { key: "場所", value: conversation.isDirect ? "DM" : "チャンネル" },
           { key: "状態", value: conversation.state },
           { key: "最後に書いたのは", value: last?.mine === true ? "あなた" : "ほかの人" },
