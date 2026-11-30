@@ -414,8 +414,22 @@ describe("AI 設定", () => {
 const fact = { id: "s1", source: "github", title: "Fix login", url: "https://github.com/acme/app/pull/42", lines: ["状態: 開いている"], present: true };
 const inboxWith: InboxView = {
   proposals: [
-    { id: "p1", status: "提案中", kind: "新しい Task", title: "PR #42 をレビューする", brief: "レビューを頼まれた", targetTaskId: null, targetTitle: null, facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
-    { id: "p2", status: "見送った", kind: "既存の Task に足す", title: "CI を直す", brief: "x", targetTaskId: "t1", targetTitle: "請求書を送る", facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
+    { id: "p1", status: "提案中", kind: "新しい Task", title: "PR #42 をレビューする", brief: "レビューを頼まれた", work: null, targetTaskId: null, targetTitle: null, targetNumber: null, targetPlan: [], facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
+    { id: "p2", status: "見送った", kind: "既存の Task に足す", title: "CI を直す", brief: "x", work: null, targetTaskId: "t1", targetTitle: "請求書を送る", targetNumber: 1, targetPlan: [], facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
+    {
+      id: "p3",
+      status: "提案中",
+      kind: "既存の Task に足す",
+      title: "PR #7 を approve する",
+      brief: "approve を頼まれた",
+      work: { title: "PR #7 を approve する", detail: "https://github.com/acme/admin/pull/7 を確かめて approve する" },
+      targetTaskId: "t1",
+      targetTitle: "請求書を送る",
+      targetNumber: 12,
+      targetPlan: [{ title: "金額を確かめる", status: "まだ", completes: false }, { title: "請求書を送る", status: "まだ", completes: true }],
+      facts: [fact],
+      createdAt: "2026-11-28T00:00:00.000Z",
+    },
   ],
   undecided: [{ ...fact, id: "s2", title: "週次の連絡" }],
   accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている" }],
@@ -426,7 +440,7 @@ const inboxWith: InboxView = {
 describe("提案", () => {
   it("左のレールに、決めることの件数（提案中の提案と、決められなかった事実）を出す", async () => {
     render(<App api={fakeApi(cards, undefined, {}, inboxWith).api} />);
-    assert.isNotNull(await screen.findByRole("button", { name: /提案\s*2 件/ }));
+    assert.isNotNull(await screen.findByRole("button", { name: /提案\s*3 件/ }));
   });
 
   it("提案を受け入れる・見送るを送る", async () => {
@@ -438,6 +452,24 @@ describe("提案", () => {
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AcceptProposal", id: "p1" }]));
     fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "見送る" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent.at(-1), { _tag: "DeclineProposal", id: "p1" }));
+  });
+
+  it("提案の作業の中身を見せ、中にあるリンクは押せる（開けるかは main が決める）", async () => {
+    render(<App api={fakeApi(cards, undefined, {}, inboxWith).api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /提案/ }));
+    const card = (await screen.findByRole("heading", { name: "PR #7 を approve する" })).closest("article") as HTMLElement;
+    assert.isNotNull(within(card).getByText(/を確かめて approve する/));
+    assert.strictEqual(within(card).getByRole("link", { name: "https://github.com/acme/admin/pull/7" }).getAttribute("href"), "https://github.com/acme/admin/pull/7");
+  });
+
+  it("足す提案は、寄せ先の Task を開けて、その今の計画（まだの手順と完了条件）を見られる", async () => {
+    render(<App api={fakeApi(cards, undefined, {}, inboxWith).api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /提案/ }));
+    const card = (await screen.findByRole("heading", { name: "PR #7 を approve する" })).closest("article") as HTMLElement;
+    const plan = within(card).getByRole("list", { name: "「請求書を送る」の今の計画" });
+    assert.deepStrictEqual(within(plan).getAllByRole("listitem").map((item) => item.textContent), ["金額を確かめる", "請求書を送る完了条件"]);
+    fireEvent.click(within(card).getByRole("button", { name: "#12 請求書を送る を開く" }));
+    assert.isNotNull(await screen.findByRole("heading", { level: 2, name: /請求書を送る/ }));
   });
 
   it("AI が決められなかった事実を、新しい Task にするか、対象外にするか選べる", async () => {

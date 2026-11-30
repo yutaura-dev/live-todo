@@ -178,8 +178,14 @@ export const ProposalView = Schema.Struct({
   kind: Schema.Literals(["新しい Task", "既存の Task に足す", "切り出す"]),
   title: Schema.String,
   brief: Schema.String,
+  /** 提案の作業（何を・どこで）。受け入れるか見送るかを決める材料（task-proposal.spec の画面）。作業を持たない提案は null */
+  work: Schema.NullOr(Schema.Struct({ title: Schema.String, detail: Schema.String })),
   targetTaskId: Schema.NullOr(Schema.String),
   targetTitle: Schema.NullOr(Schema.String),
+  /** 寄せ先の Task の番号（#12） */
+  targetNumber: Schema.NullOr(Schema.Number),
+  /** 寄せ先の今の計画のうち、まだの手順と完了条件（どこに足すことになるかを見るため） */
+  targetPlan: Schema.Array(Schema.Struct({ title: Schema.String, status: Schema.String, completes: Schema.Boolean })),
   facts: Schema.Array(FactView),
   createdAt: Schema.String,
 });

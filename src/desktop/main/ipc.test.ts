@@ -8,7 +8,8 @@ import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery
 import { capture } from "../../domain/source-item/source-item.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
 import { WatchService } from "./watch/watch-service.js";
-import { AccountService } from "./sources/account-service.js";
+import { AccountService, accounts } from "./sources/account-service.js";
+import { addAccount, connect as connectAccount } from "../../domain/account/account.js";
 import { WriteService } from "./writes/write-service.js";
 import { AiConnector } from "./ai/connector.js";
 import { AiServices } from "./ai/ai-services.js";
@@ -274,6 +275,22 @@ describe("画面のリンクを既定のブラウザで開くか（renderer が�
     Effect.gen(function* () {
       yield* captured("javascript:alert(1)");
       assert.isFalse(yield* opensExternally("javascript:alert(1)"));
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("つないでいるアカウントのサイト（GitHub・Slack のワークスペース）の https のリンクは、取り込んでいなくても開く（提案の作業の中身のリンクを開けるように）", () =>
+    Effect.gen(function* () {
+      for (const [id, origin] of [["github-work", "github://me@github.com"], ["slack-acme", "slack://acme.slack.com"]] as const) {
+        yield* accounts.save(yield* connectAccount(yield* addAccount({ id, origin, label: id, scope: null }, { kind: "user" }, "同じ origin のアカウントはない"), { kind: "user" }, "預かっている", "通った"));
+      }
+      assert.deepStrictEqual(
+        yield* Effect.forEach(["https://github.com/acme/admin/pull/7", "https://acme.slack.com/archives/C1/p1", "https://other.slack.com/archives/C1/p1", "https://evil.example.com/acme/admin/pull/7", "http://github.com/acme/admin/pull/7"], opensExternally),
+        [true, true, false, false, false],
+      );
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("どのアカウントもつないでいなければ、取り込んでいないサイトのリンクは開かない", () =>
+    Effect.gen(function* () {
+      assert.isFalse(yield* opensExternally("https://github.com/acme/admin/pull/7"));
     }).pipe(Effect.provide(layer)));
 
   it.effect("アプリが用意したリンク（GitHub でトークンを作るページ）は開く", () =>

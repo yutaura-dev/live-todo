@@ -123,3 +123,22 @@ describe("ProposalService（提案を受け入れる・見送る、決められ�
       assert.deepStrictEqual(yield* (yield* ProposalService).undecided(), []);
     }).pipe(Effect.provide(layer)));
 });
+
+describe("ProposalService.list（受け入れるか見送るかを決める材料。task-proposal.spec の画面）", () => {
+  it.effect("提案の作業の中身と、足す提案なら寄せ先の Task の番号・今の計画（まだの手順と完了条件）を見せる", () =>
+    Effect.gen(function* () {
+      yield* seed("既存の Task に足す", { planned: true });
+      const [shown] = yield* (yield* ProposalService).list();
+      assert.deepStrictEqual(
+        { work: shown?.work, targetNumber: shown?.targetNumber, targetPlan: shown?.targetPlan },
+        { work: { title: "PR #42 をレビューする", detail: "頼まれた" }, targetNumber: 1, targetPlan: [{ title: "原因を調べる", status: "まだ", completes: false }] },
+      );
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("新しい Task の提案には、寄せ先の計画はない", () =>
+    Effect.gen(function* () {
+      yield* seed("新しい Task");
+      const [shown] = yield* (yield* ProposalService).list();
+      assert.deepStrictEqual({ targetNumber: shown?.targetNumber, targetPlan: shown?.targetPlan }, { targetNumber: null, targetPlan: [] });
+    }).pipe(Effect.provide(layer)));
+});
