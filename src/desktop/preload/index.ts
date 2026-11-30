@@ -11,6 +11,7 @@ const api: LiveTodoApi = {
   configureAi: (command) => ipcRenderer.invoke(CHANNELS.ai, command),
   inbox: () => ipcRenderer.invoke(CHANNELS.inbox, null),
   inboxCommand: (command) => ipcRenderer.invoke(CHANNELS.inbox, command),
+  account: (command) => ipcRenderer.invoke(CHANNELS.account, command),
   recurring: (command) => ipcRenderer.invoke(CHANNELS.recurring, command),
   onChanged: (listener) => {
     const handler = () => listener();

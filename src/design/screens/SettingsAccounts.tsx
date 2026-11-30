@@ -142,7 +142,8 @@ function ConnectGitHub({ check }: { check?: "通らない" | "保存できない
       title="GitHub をつなぐ"
       wide
       lead={<Steps steps={ADD_STEPS} current={1} />}
-      footer={<Footer back="戻る" next={<Button tone="primary">{check ? "もう一度確かめる" : "確かめて保存する"}</Button>} />}
+      // 「確かめて保存する」にしない理由: ここでは確かめるだけで、キーチェーンに預けるのは「足して取り込み始める」のとき（途中でやめたら何も残さない）
+      footer={<Footer back="戻る" next={<Button tone="primary">{check ? "もう一度確かめる" : "確かめて次へ"}</Button>} />}
     >
       <TokenField invalid={check === "通らない"} />
       <Button size="sm" className="ui-self-start">

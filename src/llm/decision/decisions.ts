@@ -1,7 +1,7 @@
 import { Context, Effect, Layer, Result } from "effect";
 import { Decision, DecisionModel } from "effect/ai";
 import { type Answer, answered, fromAiError, type UnansweredReason, unanswered } from "../shared/answer.js";
-import { AiUnreachableError } from "../shared/errors.js";
+import { AiUnreachableError, detailOf } from "../shared/errors.js";
 import type { AnswerRecord, CallRecord } from "../shared/record.js";
 import type { DecisionQuestion, QuestionInput, TextDecision } from "./question.js";
 
@@ -80,7 +80,7 @@ export const decisionsFromModel = Layer.effect(
         Effect.catchTag("AiError", (error) => {
           const classified = fromAiError(error);
           if (classified._tag === "Unreachable") {
-            return Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: question.purpose, reason: classified.reason }));
+            return Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: question.purpose, reason: classified.reason, ...detailOf(error) }));
           }
           return Effect.succeed(resultOf<D>(question, keys, () => classified, { modelId: null, inputTokens: null, outputTokens: null }));
         }),

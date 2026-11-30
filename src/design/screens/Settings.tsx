@@ -4,7 +4,7 @@ import { Button, Icon, Menu, Pill, Problem, SourceMarks, Spinner } from "../comp
 
 /**
  * AI の使い道（specs/ai-settings.spec.ts）。3 つの違いは役割で、確かさの段ではない。
- * API キーは使い道ごとではなくプロバイダごとに 1 つ持つ（Decisions と Generation で同じ OpenAI を選んだら、入れるのは 1 回）。
+ * 使い道ごとに、プラットフォーム → モデル → 認証情報 の順に選ぶ。API キーは使い道ごとではなくつなぎ先（OpenAI・Anthropic・Azure）ごとに 1 つ持つ（Decisions と Generation で同じ OpenAI を選んだら、入れるのは 1 回）。
  */
 export type AiKey =
   | { kind: "key"; provider: string; saved: boolean; sharedWith?: string }

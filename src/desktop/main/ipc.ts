@@ -1,5 +1,5 @@
 import { Effect, Redacted, Schema } from "effect";
-import { AiCommand, Command, InboxCommand, type InboxView, Query, RecurringCommand, type RecurringScreen, type Reply } from "../shared/api.js";
+import { AccountCommand, type AccountReply, AiCommand, Command, InboxCommand, type InboxView, Query, RecurringCommand, type RecurringScreen, type Reply } from "../shared/api.js";
 import { RecurringService } from "./recurring/recurring-service.js";
 import { ProposalService } from "./proposals/proposal-service.js";
 import { AccountService } from "./sources/account-service.js";
@@ -15,6 +15,7 @@ const decodeCommand = Schema.decodeUnknownEffect(Command);
 const decodeQuery = Schema.decodeUnknownEffect(Query);
 const decodeAiCommand = Schema.decodeUnknownEffect(AiCommand);
 const decodeInboxCommand = Schema.decodeUnknownEffect(InboxCommand);
+const decodeAccountCommand = Schema.decodeUnknownEffect(AccountCommand);
 const decodeRecurringCommand = Schema.decodeUnknownEffect(RecurringCommand);
 
 export const handleCommand = (raw: unknown) =>
@@ -132,12 +133,21 @@ export const handleInbox = (raw: unknown) =>
             ? yield* proposals.decline(command.id)
             : command._tag === "RouteFact"
               ? yield* proposals.routeFact(command.id, command.to)
-              : command._tag === "AddGitHubAccount"
-                ? yield* accounts.addGitHub({ key: command.key, label: command.label, token: Redacted.make(command.token) })
-                : command._tag === "AddGmailAccount"
-                  ? yield* accounts.addGmail({ key: command.key, label: command.label })
-                : command._tag === "AddSlackAccount"
-                  ? yield* accounts.addSlack({ key: command.key, label: command.label, workspace: command.workspace, userAgent: command.userAgent, token: Redacted.make(command.token), cookie: Redacted.make(command.cookie) })
+              : command._tag === "FinishAddAccount"
+                ? yield* accounts.finishAdd(command.pendingId, { label: command.label, repositories: command.repositories })
+                : command._tag === "CancelAddAccount"
+                  ? yield* accounts.cancelAdd(command.pendingId).pipe(Effect.as({ ok: true as const, value: null }))
+                : command._tag === "ChangeAccountScope"
+                  ? yield* accounts.changeScope(command.id, command.repositories).pipe(
+                      // 範囲の外になった事実を消し、広げたなら初めの取り込みからやり直す（account.spec の links）
+                      Effect.tap((reply) =>
+                        Effect.gen(function* () {
+                          if (reply.ok) yield* (yield* SyncRunner).rescope(command.id, reply.value.outOfScope, reply.value.widened);
+                        }),
+                      ),
+                    )
+                : command._tag === "ReconnectSlackWithLogin"
+                  ? yield* accounts.reconnectWithSlackLogin(command.id)
                 : command._tag === "RemoveAccount"
                   ? yield* accounts.remove(command.id).pipe(Effect.tap((reply) => (reply.ok ? writes.forgetAccount(reply.value.origin) : Effect.void)))
                 : command._tag === "ReconnectAccount"
@@ -176,6 +186,34 @@ export const handleInbox = (raw: unknown) =>
     }
     return { ok: true, value: yield* inboxView } as Reply<InboxView>;
   }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as Reply<InboxView>)));
+
+export const handleAccount = (raw: unknown) =>
+  Effect.gen(function* () {
+    const accounts = yield* AccountService;
+    const decoded = yield* decodeAccountCommand(raw).pipe(Effect.option);
+    if (decoded._tag === "None") return { ok: false, reason: "操作の形が正しくありません" } as Reply<AccountReply>;
+    const command = decoded.value;
+    const tagged =
+      <T extends AccountReply["_tag"]>(tag: T) =>
+      <A extends object>(reply: Reply<A>): Reply<AccountReply> =>
+        reply.ok ? { ok: true, value: { _tag: tag, ...reply.value } as unknown as AccountReply } : reply;
+    switch (command._tag) {
+      case "ConnectGitHub":
+        return tagged("Connection")(yield* accounts.connectGitHub(Redacted.make(command.token)));
+      case "ConnectGmail":
+        return tagged("Connection")(yield* accounts.connectGmail({ signIn: command.signIn }));
+      case "ConnectSlack":
+        return tagged("Connection")(yield* accounts.connectSlack({ workspace: command.workspace }));
+      case "ConnectSlackManually":
+        return tagged("Connection")(
+          yield* accounts.connectSlackManually({ workspace: command.workspace, userAgent: command.userAgent, token: Redacted.make(command.token), cookie: Redacted.make(command.cookie) }),
+        );
+      case "ScopePreview":
+        return tagged("ScopePreview")(yield* accounts.scopePreview(command.id, command.repositories));
+      case "RemovalPreview":
+        return tagged("RemovalPreview")(yield* accounts.removalPreview(command.id));
+    }
+  }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as Reply<AccountReply>)));
 
 /** 定期の Task の画面。null が届いたら今の姿を返し、操作が届いたら当てて、作った Task を知らせてから今の姿を返す */
 export const handleRecurring = (raw: unknown) =>

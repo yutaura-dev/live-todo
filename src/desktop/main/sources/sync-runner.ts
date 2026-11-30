@@ -9,6 +9,7 @@ import {
   massRemoval,
   reject,
   rejectRemoval as rejectSyncRemoval,
+  rescope as rescopeSync,
   resetCursor,
   restart,
   start,
@@ -61,6 +62,8 @@ export class SyncRunner extends Context.Service<
     /** 一度に大量に消えたのは間違いだとして、反映せずに止める */
     rejectRemoval(id: string): Effect.Effect<Reply<null>, StoreCorrupted>;
     retryPending(): Effect.Effect<ReadonlyArray<string>, StoreCorrupted>;
+    /** 取り込む範囲を変えた（account.spec の changeScope）。範囲の外になった事実は消し、広げたなら初めの取り込みからやり直す */
+    rescope(accountId: string, outOfScope: ReadonlyArray<string>, widened: boolean): Effect.Effect<void, StoreCorrupted>;
   }
 >()("live-todo/desktop/SyncRunner") {
   static readonly layer = Layer.effect(
@@ -233,7 +236,21 @@ export class SyncRunner extends Context.Service<
           }),
         ).pipe(Effect.provideService(DocumentStore, docs));
 
-      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, retryPending: () => delivery.retryPending() });
+      const rescope = (accountId: string, outOfScope: ReadonlyArray<string>, widened: boolean) =>
+        lockSync(accountId)(
+          Effect.gen(function* () {
+            if (outOfScope.length > 0)
+              yield* delivery.deliver(yield* ingestor.ingest(accountId, outOfScope.map((externalId) => ({ kind: "removed", externalId, reason: "範囲の外になった" }) as const)));
+            if (!widened) return;
+            const record = Option.getOrUndefined(yield* syncs.find(accountId));
+            if (record === undefined) return;
+            // 取り込んでいる最中・確かめ待ちなら、カーソルを捨てずにそのまま（次に待っているに戻ったときの範囲で取り込む）
+            const rescoped = yield* rescopeSync(record, app, yield* nowIso).pipe(Effect.option);
+            if (Option.isSome(rescoped)) yield* syncs.save(rescoped.value);
+          }),
+        ).pipe(Effect.provideService(DocumentStore, docs));
+
+      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, rescope, retryPending: () => delivery.retryPending() });
     }),
   );
 }

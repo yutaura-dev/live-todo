@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Context, Effect, Layer, Option, Schema } from "effect";
+import { Context, Duration, Effect, Layer, Option, Schema } from "effect";
 import { GmailClientLive, Gws } from "../../../sources/gmail/gmail-client-live.js";
 import { fetchGmail } from "./gmail.js";
 import { FetchHttpClient } from "effect/http";
@@ -11,7 +11,7 @@ import { fetchSlack, type SlackCursorUnreadableError } from "./slack.js";
 import type { Account } from "../../../domain/account/account.js";
 import type { GitHubRateLimitedError, GitHubRequestError, GitHubResponseError } from "../../../sources/github/github-adapter.js";
 import type { ObservedChange } from "../ingest/ingestor.js";
-import { fetchGitHub, type GitHubViewer, githubViewer } from "./github.js";
+import { fetchGitHub, type GitHubViewer, githubRepositories, githubViewer } from "./github.js";
 
 export class SourceFetchError extends Schema.TaggedError<SourceFetchError>()("SourceFetchError", {
   reason: Schema.Literals(["トークンが通らない", "回数の上限", "ネットワーク", "Source のエラー", "想定外の応答", "カーソルが使えない"]),
@@ -26,7 +26,14 @@ export const toSourceFetchError = (error: GitHubRequestError | GitHubRateLimited
 };
 
 /** アカウントが持つ、つなぐのに要る情報（トークンそのものは持たず、SecretVault に預けた名前だけ） */
-export const GitHubScope = Schema.Struct({ kind: Schema.Literal("github"), secret: Schema.String, login: Schema.String, teams: Schema.Array(Schema.String) });
+export const GitHubScope = Schema.Struct({
+  kind: Schema.Literal("github"),
+  secret: Schema.String,
+  login: Schema.String,
+  teams: Schema.Array(Schema.String),
+  /** 取り込むリポジトリの形（owner/repo・owner/*）。なければ、自分が関わるものすべて */
+  repositories: Schema.optional(Schema.Array(Schema.String)),
+});
 export type GitHubScope = typeof GitHubScope.Type;
 /** Gmail の認証は gws が持つ（アプリはトークンを持たない）。どのメールアドレスかだけを持つ */
 export const GmailScope = Schema.Struct({ kind: Schema.Literal("gmail"), email: Schema.String });
@@ -70,8 +77,12 @@ export class SourceGateway extends Context.Service<
   {
     /** 渡したトークンの持ち主（足す・つなぎ直すときに、預ける前のトークンで確かめるため、名前ではなく値を受け取る） */
     githubViewer(token: Redacted.Redacted<string>): Effect.Effect<Option.Option<GitHubViewer>, SourceFetchError>;
+    /** トークンで見えるリポジトリの名前（範囲を決めるときに当てはまる数を見せるため。取れなければ none） */
+    githubRepositories(token: Redacted.Redacted<string>): Effect.Effect<Option.Option<ReadonlyArray<string>>>;
     /** gws でログインしている Gmail のメールアドレス（読めなければ none） */
     gmailEmail(): Effect.Effect<Option.Option<string>, SourceFetchError>;
+    /** gws auth login でブラウザの Google のサインインを開き、済むまで待つ（済んだら true） */
+    gmailSignIn(): Effect.Effect<boolean>;
     /** Slack のセッションの持ち主（通らなければ none） */
     slackUser(scope: SlackScope, session: SlackSession): Effect.Effect<Option.Option<{ userId: string; team: string }>, SourceFetchError>;
     /** stream: 取り込む種類。others: 同じアカウントのほかの種類のカーソル（Slack のメンション・DM・返信が、To-do・Saved と重ねないために読む） */
@@ -87,6 +98,11 @@ export class SourceGateway extends Context.Service<
           if (isBlank(token)) return Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }));
           return githubViewer(Redacted.value(token)).pipe(Effect.mapError(toSourceFetchError));
         },
+        githubRepositories: (token) => (isBlank(token) ? Effect.succeed(Option.none()) : githubRepositories(Redacted.value(token))),
+        gmailSignIn: () =>
+          Effect.gen(function* () {
+            return (yield* (yield* Gws).run(["auth", "login"])).exitCode === 0;
+          }).pipe(Effect.provide(gwsLayer), Effect.timeoutOption(Duration.minutes(10)), Effect.map(Option.getOrElse(() => false)), Effect.orElseSucceed(() => false)),
         gmailEmail: () =>
           Effect.gen(function* () {
             const result = yield* (yield* Gws).run(["gmail", "users", "getProfile", "--params", JSON.stringify({ userId: "me" })]);
@@ -130,7 +146,7 @@ export class SourceGateway extends Context.Service<
             const scope = yield* Schema.decodeUnknownEffect(GitHubScope)(account.scope).pipe(Effect.mapError(() => new SourceFetchError({ reason: "想定外の応答" })));
             const stored = yield* vault.get(scope.secret);
             if (Option.isNone(stored) || isBlank(stored.value)) return yield* new SourceFetchError({ reason: "トークンが通らない" });
-            return yield* fetchGitHub({ token: Redacted.value(stored.value), origin: account.origin, viewer: { login: scope.login, teams: scope.teams }, cursor }).pipe(
+            return yield* fetchGitHub({ token: Redacted.value(stored.value), origin: account.origin, viewer: { login: scope.login, teams: scope.teams }, cursor, repositories: scope.repositories }).pipe(
               Effect.catchTags({
                 GitHubRateLimitedError: (error) => Effect.fail(toSourceFetchError(error)),
                 GitHubResponseError: (error) => Effect.fail(toSourceFetchError(error)),

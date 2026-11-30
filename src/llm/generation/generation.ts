@@ -1,7 +1,7 @@
 import { Cause, Context, Effect, Exit, Layer, Schema } from "effect";
 import { LanguageModel } from "effect/ai";
 import { type Answer, answered, fromAiError, unanswered } from "../shared/answer.js";
-import { AiUnreachableError } from "../shared/errors.js";
+import { AiUnreachableError, detailOf } from "../shared/errors.js";
 import type { CallRecord, Usage } from "../shared/record.js";
 import type { Writing, WritingInput, WritingOutput } from "./writing.js";
 
@@ -71,7 +71,7 @@ export const generationFromModel = Layer.effect(
         Effect.catchTag("AiError", (error) => {
           const classified = fromAiError(error);
           if (classified._tag === "Unreachable") {
-            return Effect.fail(new AiUnreachableError({ role: "Generation", purpose: writing.purpose, reason: classified.reason }));
+            return Effect.fail(new AiUnreachableError({ role: "Generation", purpose: writing.purpose, reason: classified.reason, ...detailOf(error) }));
           }
           const rejected = error.reason._tag === "StructuredOutputError" ? { value: error.reason.responseText, issue: error.reason.description } : null;
           return Effect.succeed({ answer: classified, record: recordOf(writing, classified, { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null }), rejected });

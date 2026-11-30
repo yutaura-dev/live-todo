@@ -184,6 +184,12 @@ export const AccountView = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
   origin: Schema.String,
+  /** 外の世界の誰としてつないだか（yutaura@github.com・acme.slack.com など） */
+  who: Schema.String,
+  /** 何を取り込んでいるか（自分が関わる PR・issue すべて・acme/* だけ など） */
+  scopeText: Schema.String,
+  /** GitHub の取り込むリポジトリの形（決めていなければ・GitHub でなければ null） */
+  repositories: Schema.NullOr(Schema.Array(Schema.String)),
   status: Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]),
   problem: Schema.NullOr(Schema.String),
   /** トークン・セッションを預かっているか（値は渡さない）。Gmail のようにアプリが預からないものは null */
@@ -231,6 +237,8 @@ export const RecurringInputSchema = Schema.Struct({ title: RecurringText, note: 
 const LatestChoice = Schema.Literals(["作る", "見送る"]);
 // トークン・Cookie・API キーは外に送るので、極端に長いものは受け取らない
 const SecretText = Schema.String.check(Schema.isMaxLength(8000));
+/** GitHub の取り込むリポジトリの形（null なら、自分が関わるものすべて） */
+const Repositories = Schema.NullOr(Schema.Array(Schema.String.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(100)));
 
 export const RecurringView = Schema.Struct({
   id: Id,
@@ -273,10 +281,12 @@ export const InboxCommand = Schema.Union([
     id: Id,
     to: Schema.Union([Schema.TaggedStruct("NewTask", {}), Schema.TaggedStruct("Ignore", {}), Schema.TaggedStruct("AttachTo", { taskId: Id })]),
   }),
-  /** token・cookie は画面で入れたもの。main は確かめて通ったときだけ預かり、画面には返さない */
-  Schema.TaggedStruct("AddGitHubAccount", { key: Schema.String, label: Schema.String, token: SecretText }),
-  Schema.TaggedStruct("AddGmailAccount", { key: Schema.String, label: Schema.String }),
-  Schema.TaggedStruct("AddSlackAccount", { key: Schema.String, label: Schema.String, workspace: Schema.String, userAgent: Schema.String, token: SecretText, cookie: SecretText }),
+  /** つないだ相手（AccountCommand の Connect*）を、名前と範囲を決めて足す。名前が空なら、つないだ相手からの案を使う */
+  Schema.TaggedStruct("FinishAddAccount", { pendingId: Id, label: Schema.String.check(Schema.isMaxLength(200)), repositories: Repositories }),
+  Schema.TaggedStruct("CancelAddAccount", { pendingId: Id }),
+  Schema.TaggedStruct("ChangeAccountScope", { id: Id, repositories: Repositories }),
+  /** Slack を、アプリが開くログイン画面でログインし直してつなぎ直す（ADR-0010） */
+  Schema.TaggedStruct("ReconnectSlackWithLogin", { id: Id }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
   /** 入れ直したものがあれば、それで確かめて置き換える（なければ預かっているもので確かめ直す） */
   Schema.TaggedStruct("ReconnectAccount", { id: Id, token: Schema.optional(SecretText), cookie: Schema.optional(SecretText) }),
@@ -336,6 +346,39 @@ export const AiCommand = Schema.TaggedStruct("ConfigureAi", {
 });
 export type AiCommand = typeof AiCommand.Type;
 
+/**
+ * アカウントをつなぐ（足す前に相手を確かめる）・範囲を変える前と外す前に、何が起きるかを読む。
+ * token・cookie は画面で入れたもの。main は足すまでメモリにだけ持ち、画面には返さない
+ */
+export const AccountCommand = Schema.Union([
+  Schema.TaggedStruct("ConnectGitHub", { token: SecretText }),
+  /** signIn: 先にブラウザの Google のサインインを開く */
+  Schema.TaggedStruct("ConnectGmail", { signIn: Schema.Boolean }),
+  /** アプリが開くログイン画面でログインしてもらう。workspace が空なら、最後に開いていたワークスペース */
+  Schema.TaggedStruct("ConnectSlack", { workspace: Schema.String.check(Schema.isMaxLength(200)) }),
+  Schema.TaggedStruct("ConnectSlackManually", { workspace: Schema.String.check(Schema.isMaxLength(200)), userAgent: Schema.String.check(Schema.isMaxLength(1000)), token: SecretText, cookie: SecretText }),
+  Schema.TaggedStruct("ScopePreview", { id: Id, repositories: Repositories }),
+  Schema.TaggedStruct("RemovalPreview", { id: Id }),
+]);
+export type AccountCommand = typeof AccountCommand.Type;
+
+const AccountStatus = Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]);
+export const AccountReply = Schema.Union([
+  /** つないで相手が分かったところ。same: 同じ相手のアカウント（外したものなら戻す。足しているものなら足せない） */
+  Schema.TaggedStruct("Connection", {
+    pendingId: Schema.String,
+    source: Schema.Literals(["github", "gmail", "slack"]),
+    who: Schema.String,
+    suggestedLabel: Schema.String,
+    same: Schema.NullOr(Schema.Struct({ id: Schema.String, label: Schema.String, status: AccountStatus })),
+    repositories: Schema.NullOr(Schema.Array(Schema.String)),
+  }),
+  /** 範囲を変えたら当てはまるリポジトリの数（一覧が取れなければ null）と、範囲の外として消える事実の数 */
+  Schema.TaggedStruct("ScopePreview", { before: Schema.NullOr(Schema.Number), after: Schema.NullOr(Schema.Number), sample: Schema.Array(Schema.String), removedFacts: Schema.Number }),
+  Schema.TaggedStruct("RemovalPreview", { facts: Schema.Number, pendingWrites: Schema.Number }),
+]);
+export type AccountReply = typeof AccountReply.Type;
+
 /** 断られた・見つからないは値で返す（画面は reason をそのまま見せる） */
 export type Reply<A> = { readonly ok: true; readonly value: A } | { readonly ok: false; readonly reason: string };
 
@@ -349,6 +392,7 @@ export interface LiveTodoApi {
   configureAi(command: AiCommand): Promise<Reply<AiSettingsView>>;
   inbox(): Promise<Reply<InboxView>>;
   inboxCommand(command: InboxCommand): Promise<Reply<InboxView>>;
+  account(command: AccountCommand): Promise<Reply<AccountReply>>;
   /** 定期の Task の画面（null で今の姿を読む） */
   recurring(command: RecurringCommand | null): Promise<Reply<RecurringScreen>>;
   /** main 側で Task が変わったら呼ばれる。戻り値で購読をやめる */
