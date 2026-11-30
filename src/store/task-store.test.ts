@@ -55,4 +55,14 @@ describe("TaskStore（Task と、その出来事を保存する）", () => {
       yield* Effect.forEach([open, done, gone], store.save);
       assert.deepStrictEqual((yield* store.listForBoard()).map((task) => task.id).sort(), ["t1", "t2"]);
     }).pipe(Effect.provide(layer)));
+
+  it.effect("事実を持つ Task は、やらないことにした Task も含めて読み出す", () =>
+    Effect.gen(function* () {
+      const store = yield* TaskStore;
+      const t1 = { ...(yield* newTask("t1", "請求書を送る")), sourceItemIds: ["s1"] };
+      yield* store.save(yield* dismiss(t1, user, "自分で片付けた", "頼んだものはない"));
+      yield* store.save({ ...(yield* newTask("t2", "見積もりを出す")), sourceItemIds: ["s1", "s2"] });
+      yield* store.save({ ...(yield* newTask("t3", "別の件")), sourceItemIds: ["s2"] });
+      assert.deepStrictEqual((yield* store.listHolding("s1")).map((task) => task.id).sort(), ["t1", "t2"]);
+    }).pipe(Effect.provide(layer)));
 });

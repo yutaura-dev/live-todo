@@ -35,6 +35,7 @@ import type { Answer } from "../../../llm/shared/answer.js";
 import type { AiUnreachableError } from "../../../llm/shared/errors.js";
 import type { TaskMaterial } from "../../../llm/shared/materials.js";
 import { ASPECTS, type Effort } from "../../../llm/shared/vocabulary.js";
+import type { SourceItem } from "../../../domain/source-item/source-item.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
@@ -245,6 +246,8 @@ export class Planner extends Context.Service<
   Planner,
   {
     revise(task: Task): Effect.Effect<Reply<null>, StoreCorrupted>;
+    /** 届いたものを受けて Generation が書いた計画の下書きに立て直す */
+    adopt(taskId: string, draft: PlanDraft): Effect.Effect<Reply<null>, StoreCorrupted>;
     act(taskId: string, action: PlanAction): Effect.Effect<Reply<null>, StoreCorrupted>;
     /** ほかの口（書き込み・Claude Code）が計画を進めたのを反映し、完了条件を満たしたら終える */
     progressed(task: Task, plan: PlanGroup, actor: { readonly kind: "user" } | { readonly kind: "app" } | { readonly kind: "agent" } | { readonly kind: "sync" }, target: string): Effect.Effect<Reply<null>, StoreCorrupted>;
@@ -277,17 +280,37 @@ export class Planner extends Context.Service<
             direction,
           });
           if (written.answer._tag === "Unanswered") return null;
-          const plan = written.answer.value.plan;
+          return yield* treeFromDraft(task, facts, written.answer.value.plan, decisions.value, generation.value);
+        });
+
+      /** Generation が書いた計画の下書きを、手間を Decisions に聞いて計画の木にする（比べる材料を作れない分かれ道があれば null） */
+      const treeFromDraft = (task: Task, facts: ReadonlyArray<SourceItem>, plan: PlanDraft, decisions: Decisions["Service"], generation: Generation["Service"]) =>
+        Effect.gen(function* () {
           // 題名ではなく下書きの Action Item そのものをキーにする（題名が同じ Action Item に、それぞれの手間を持たせるため）
           const efforts = new Map<ItemDraft, Effort>();
           for (const item of itemsToRate(plan)) {
-            const asked = yield* decisions.value.ask(itemEffortQuestion, { task: taskMaterialOf(task, facts), item: { title: item.title, how: summaryOfHow(item.how) } });
+            const asked = yield* decisions.ask(itemEffortQuestion, { task: taskMaterialOf(task, facts), item: { title: item.title, how: summaryOfHow(item.how) } });
             const effort = interpretEffort(asked.answers.effort);
             // 決まらなければ重いほうに倒す（すぐ済むと扱うと、優先度を低く見積もる）
             efforts.set(item, effort === "判断できなかった" ? "hard" : effort);
           }
           const tree = keepOwnEffects(treeOf(plan, (item) => efforts.get(item) ?? "easy"), new Set(facts.map((fact) => fact.uri)));
-          return yield* compareTree(tree, { decisions: decisions.value, generation: generation.value, task: taskMaterialOf(task, facts) });
+          return yield* compareTree(tree, { decisions, generation, task: taskMaterialOf(task, facts) });
+        });
+
+      /** 届いたものを受けて Generation が書いた計画に立て直す（task.spec の receive。立て直すのは、やること の Task だけ） */
+      const adopt = (taskId: string, draft: PlanDraft) =>
+        Effect.gen(function* () {
+          const generation = yield* ai.generation;
+          const decisions = yield* ai.decisions;
+          const found = yield* tasks.find(taskId);
+          if (Option.isNone(generation) || Option.isNone(decisions) || Option.isNone(found)) return { ok: false, reason: FAILED } as const;
+          const facts = yield* items.findMany(found.value.sourceItemIds);
+          const tree = yield* treeFromDraft(found.value, facts, draft, decisions.value, generation.value).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(undefined)));
+          if (tree === undefined) return { ok: false, reason: UNREACHABLE } as const;
+          if (tree === null) return { ok: false, reason: FAILED } as const;
+          const { plan } = fromDrafts(tree, () => Effect.runSync(ids.next));
+          return yield* updateAndPrioritize(taskId, (latest) => revisePlan(latest, agent, plan));
         });
 
       const saveAndPrioritize = (task: Task) =>
@@ -376,7 +399,7 @@ export class Planner extends Context.Service<
           return { ok: true, value: null } as const;
         });
 
-      return Planner.of({ revise, act, progressed });
+      return Planner.of({ revise, adopt, act, progressed });
     }),
   );
 }

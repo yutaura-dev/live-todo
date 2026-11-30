@@ -1,20 +1,37 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { factChanged } from "../../../domain/routing/routing.js";
+import { autoAccept, repropose, type TaskProposal, withdraw } from "../../../domain/proposal/task-proposal.js";
+import { appendItem } from "../../../domain/plan/plan.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
-import { receive, type Task } from "../../../domain/task/task.js";
-import { arrivalImpactQuestion, interpretArrivalImpact } from "../../../llm/decision/questions/index.js";
+import { attachFact, create, noteProgress, receive, type Task } from "../../../domain/task/task.js";
+import {
+  arrivalImpactQuestion,
+  factRequestsWorkQuestion,
+  interpretArrivalImpact,
+  interpretEffort,
+  itemEffortQuestion,
+  routingBand,
+  workNeedsNewActionQuestion,
+  workOutlivesTaskQuestion,
+} from "../../../llm/decision/questions/index.js";
+import type { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
-import { factMaterialOf, taskMaterialOf } from "../materials.js";
+import { factContentOf, factMaterialOf, taskMaterialOf } from "../materials.js";
+import { TaskIds } from "../task-service.js";
+import { Planner } from "../plan/planner.js";
 import { Prioritizer } from "../prioritizer.js";
-import { routings } from "./router.js";
+import type { PlanDraft } from "../../../llm/generation/writings/index.js";
+import { proposals, routings } from "./router.js";
 
 const agent = { kind: "agent" } as const;
 const sync = { kind: "sync" } as const;
 const UNSURE = "判定できなかった事実の変化がある。確かめる";
+// どの列へ変えるかを決める口が spec にまだない（task.spec の questions）。決まるまでは列を変えず、ユーザーに確かめてもらう
+const STATE_UNSURE = "事実の変化で、この Task をやる必要が変わったかもしれない。確かめる";
 
 export type ReceiveResult = { changedTaskIds: ReadonlyArray<string>; reroute: boolean };
 
@@ -45,6 +62,96 @@ export class Receiver extends Context.Service<
       const prioritizer = yield* Prioritizer;
       const docs = yield* DocumentStore;
       const items = yield* SourceItemStore;
+      const planner = yield* Planner;
+      const ids = yield* TaskIds;
+
+      /** 提案を自動で受け入れたあとに、Task を作る・寄せ先の計画に足す（task-proposal.spec の autoAccept のつながり） */
+      const applyAccepted = (proposal: TaskProposal, work: { title: string; detail: string }) =>
+        Effect.gen(function* () {
+          if (proposal.kind === "新しい Task" || proposal.targetTaskId === null) {
+            const created = yield* Effect.orDie(create({ id: yield* ids.next, title: proposal.title, brief: proposal.brief, actor: agent, origin: "事実から自動で作った", sourceItemIds: proposal.sourceItemIds }));
+            yield* tasks.save(created);
+            yield* tasks.save(yield* prioritizer.refresh(created));
+            yield* planner.revise(Option.getOrElse(yield* tasks.find(created.id), () => created));
+            return true;
+          }
+          const target = yield* tasks.find(proposal.targetTaskId);
+          if (Option.isNone(target)) return false;
+          const rated = yield* decisionsOrNull;
+          if (rated === null) return false;
+          const asked = yield* rated.ask(itemEffortQuestion, { task: taskMaterialOf(target.value, yield* items.findMany(target.value.sourceItemIds)), item: { title: work.title, how: "人がやる" } });
+          const effort = interpretEffort(asked.answers.effort);
+          const itemId = yield* ids.next;
+          let added = false;
+          yield* tasks.update(proposal.targetTaskId, (latest) =>
+            Effect.gen(function* () {
+              let next = latest;
+              for (const id of proposal.sourceItemIds) next = yield* attachFact(next, agent, id);
+              // 待つあいだに計画がなくなった寄せ先には足せない（受け入れずに提案のまま置く）
+              if (next.plan === null) return latest;
+              const sourceItemId = proposal.sourceItemIds[0] ?? null;
+              // 決まらなければ重いほうに倒す（すぐ済むと扱うと、優先度を低く見積もる）
+              const plan = appendItem(next.plan, { id: itemId, status: "まだ", definition: { title: work.title, effort: effort === "判断できなかった" ? "hard" : effort, due: null, completes: false, how: { type: "human" } }, addedFrom: sourceItemId, chosen: null });
+              const progressed = yield* prioritizer.refresh(yield* noteProgress(next, agent, plan, sourceItemId ?? itemId));
+              added = true;
+              return progressed;
+            }),
+          ).pipe(Effect.option);
+          return added;
+        });
+
+      const decisionsOrNull = Effect.map(ai.decisions, Option.getOrNull);
+
+      /**
+       * 提案に事実の変化を伝える（routing.spec の factChanged → repropose・task-proposal.spec の autoAccept・withdraw）。
+       * もう行動を求めないなら取り下げ、提案を生んだ判定をし直して自動の閾値を超えたら、提案中なら受け入れ、見送ったならもう一度提案する。
+       * 決められなかったら、提案はそのまま置く（黙って受け入れも取り下げもしない。fail closed）。
+       */
+      const reviewProposals = (item: SourceItem): Effect.Effect<boolean, AiUnreachableError | StoreCorrupted, DocumentStore> =>
+        Effect.gen(function* () {
+          const held = (yield* proposals.all()).filter((p) => p.sourceItemIds.includes(item.id) && (p.status === "提案中" || p.status === "見送った") && p.kind !== "切り出す");
+          if (held.length === 0) return true;
+          const save = (next: Effect.Effect<TaskProposal, unknown>) => Effect.flatMap(Effect.option(next), (saved) => (Option.isSome(saved) ? proposals.save(saved.value) : Effect.void));
+          if (item.presence !== "あり") {
+            for (const proposal of held) yield* save(withdraw(proposal, agent));
+            return true;
+          }
+          const decisions = yield* decisionsOrNull;
+          if (decisions === null) return false;
+          const content = factContentOf(item);
+          const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: content });
+          const requests = routingBand(factRequestsWorkQuestion, asks.answers.requestsWork);
+          if (requests === "低い") {
+            for (const proposal of held) yield* save(withdraw(proposal, agent));
+            return true;
+          }
+          if (requests !== "高い") return true;
+          for (const proposal of held) {
+            const work = proposal.work ?? { title: proposal.title, detail: proposal.brief };
+            let confident = false;
+            if (proposal.kind === "新しい Task") {
+              const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work: { ...work, due: null }, fact: content });
+              confident = routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) === "高い";
+            } else if (proposal.targetTaskId !== null) {
+              const target = yield* tasks.find(proposal.targetTaskId);
+              // 完了条件が未定の寄せ先には、判定 2 に答えられないので自動では足さない（routing.spec の判定 2）
+              if (Option.isSome(target) && target.value.status === "やること" && target.value.plan !== null && target.value.completion !== "未定") {
+                const material = taskMaterialOf(target.value, yield* items.findMany(target.value.sourceItemIds));
+                const outlives = yield* decisions.ask(workOutlivesTaskQuestion, { work: { ...work, due: null }, task: material });
+                confident = routingBand(workOutlivesTaskQuestion, outlives.answers.outlives) === "低い";
+              }
+            }
+            if (!confident) continue;
+            if (proposal.status === "見送った") {
+              yield* save(repropose(proposal, agent));
+              continue;
+            }
+            const accepted = yield* autoAccept(proposal, agent, "閾値を超えた").pipe(Effect.option);
+            if (Option.isNone(accepted)) continue;
+            if (yield* applyAccepted(proposal, work)) yield* proposals.save(accepted.value);
+          }
+          return true;
+        });
 
       const translate = (task: Task, item: SourceItem, cause: string) =>
         Effect.gen(function* () {
@@ -60,23 +167,36 @@ export class Receiver extends Context.Service<
             last?.kind === "removed" ? [{ before: "Source に: ある", after: "Source に: 見えなくなった" }] : last?.kind === "restored" ? [{ before: "Source に: 見えなくなった", after: "Source に: ある" }] : [];
           const lines = [...changedLines, ...presenceLine];
           const fact = factMaterialOf(item);
-          const asked = yield* decisions.value.ask(arrivalImpactQuestion, { task: taskMaterialOf(task), arrival: "事実が変わった", fact, changedLines: lines });
+          const material = taskMaterialOf(task, yield* items.findMany(task.sourceItemIds));
+          const asked = yield* decisions.value.ask(arrivalImpactQuestion, { task: material, arrival: "事実が変わった", fact, changedLines: lines });
           const impact = interpretArrivalImpact(asked.answers);
-          if (impact === "関係ない") return task;
-          if (impact === "迷った") return yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause));
-          const written = yield* generation.value.write(rewriteTaskWriting, { task: taskMaterialOf(task), arrival: { kind: "事実が変わった", fact, changedLines: lines, agentOutcome: null } });
-          if (written.answer._tag === "Unanswered") return yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause));
-          return yield* Effect.orDie(receive(task, agent, "事実", { title: written.answer.value.title, brief: written.answer.value.brief }, cause));
+          const only = (next: Task) => ({ task: next, plan: null as PlanDraft | null });
+          if (impact === "関係ない") return only(task);
+          if (impact === "迷った") return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause)));
+          if (impact === "列・終わり方が変わる") return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: STATE_UNSURE }, cause)));
+          const written = yield* generation.value.write(rewriteTaskWriting, { task: material, arrival: { kind: "事実が変わった", fact, changedLines: lines, agentOutcome: null } });
+          if (written.answer._tag === "Unanswered") return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause)));
+          const received = yield* Effect.orDie(receive(task, agent, "事実", { title: written.answer.value.title, brief: written.answer.value.brief }, cause));
+          return { task: received, plan: written.answer.value.plan };
         });
 
       const deliverTo = (item: SourceItem) =>
         Effect.gen(function* () {
           const routing = yield* routings.find(item.id);
           if (Option.isNone(routing)) return { changedTaskIds: [], reroute: false, missed: false };
-          const owners = (yield* tasks.listForBoard()).filter((task) => task.sourceItemIds.includes(item.id));
-          const open = owners.filter((task) => task.status === "やること");
+          // ボードに出ない Task も数える。やらないことにした Task だけが持つ事実を、提案だけが持つ事実と取り違えて捨てないため
+          // 提案を受け入れる前に数える（受け入れてできた・足した Task は、この変化からできたので、同じ変化を受け取り直させない）
+          const owners = yield* tasks.listHolding(item.id);
+          let missed = false;
+          if (routing.value.status === "振り分けた") {
+            // AI に届かなかったら、あとで受け取り直す（提案の判定は、何度し直しても同じところに落ち着く）
+            const reviewed = yield* reviewProposals(item).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(false)));
+            if (!reviewed) missed = true;
+          }
+          // 完了待ちは終わっていない（routing.spec の「すべて終わった」に入れると、振り分け直して同じ件の Task をもう 1 つ作る）
+          const open = owners.filter((task) => task.status !== "終わった");
           // 持ち主の Task がない「振り分けた」事実は、提案だけが持っている。すべて終わったとして振り分け直すと、変わるたびに同じ事実から提案を重ねて作る
-          if (owners.length === 0 && routing.value.status === "振り分けた") return { changedTaskIds: [], reroute: false, missed: false };
+          if (owners.length === 0 && routing.value.status === "振り分けた") return { changedTaskIds: [], reroute: false, missed };
           const next = yield* Effect.orDie(factChanged(routing.value, sync, open.length > 0 ? "開いている Task がある" : "持ち主の Task がすべて終わった"));
           if (next.status !== routing.value.status) {
             yield* routings.save({ ...next, id: item.id });
@@ -85,14 +205,14 @@ export class Receiver extends Context.Service<
           if (routing.value.status !== "振り分けた") return { changedTaskIds: [], reroute: false, missed: false };
           const cause = `activity:${item.id}:${item.history.length - 1}`;
           const changed: string[] = [];
-          let missed = false;
           for (const task of open) {
             if (task.history.some((activity) => activity.cause === cause)) continue;
             // AI に届かなかったら、今回は受け取らずに残しておく（事実が変わらないと次の同期で届かないので、receivePending で受け取り直す）
             const after = yield* translate(task, item, cause).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(null)));
             if (after === null) missed = true;
-            if (after === null || after === task) continue;
-            yield* tasks.save(yield* prioritizer.refresh(after));
+            if (after === null || after.task === task) continue;
+            yield* tasks.save(yield* prioritizer.refresh(after.task));
+            if (after.plan !== null) yield* planner.adopt(task.id, after.plan);
             changed.push(task.id);
           }
           return { changedTaskIds: changed, reroute: false, missed };

@@ -143,6 +143,8 @@ export const Command = Schema.Union([
   Schema.TaggedStruct("SetPriority", { id: Id, level: PriorityLevel }),
   Schema.TaggedStruct("ClearPriority", { id: Id }),
   Schema.TaggedStruct("RevisePlan", { id: Id }),
+  /** Task から事実を外す（関係のない事実を、緩めに紐づけてしまったとき） */
+  Schema.TaggedStruct("DetachFact", { id: Id, sourceItemId: Id }),
   Schema.TaggedStruct("PlanAction", {
     id: Id,
     action: Schema.Union([

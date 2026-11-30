@@ -57,6 +57,14 @@ const tradeoffs = (input: unknown) => {
     ),
   ]);
 };
+/** どの観点にも選択肢の差がない（得るもの・失うものが作れない） */
+const noDifference = (input: unknown) => {
+  const { options, aspects } = input as AspectsInput;
+  return Object.fromEntries([
+    ...aspects.map((_a, a) => [`aspect${a}_differs`, probability(0.05)]),
+    ...options.flatMap((_o, o) => aspects.map((_a, a) => [`option${o}_aspect${a}_better`, probability(0.5)])),
+  ]);
+};
 const echoDetails = (input: unknown) =>
   answered({
     options: (input as DetailsInput).options.map((option) => ({
@@ -355,7 +363,7 @@ describe("選んでから考える選択肢の、先の計画", () => {
     }).pipe(
       Effect.provide(
         laterWith(() => answered(laterChoice), {
-          decisions: { [optionAspectsQuestion.purpose]: (input) => ((input as { question: string }).question === "どう調べるか" ? {} : tradeoffs(input)) },
+          decisions: { [optionAspectsQuestion.purpose]: (input) => ((input as { question: string }).question === "どう調べるか" ? noDifference(input) : tradeoffs(input)) },
         }),
       ),
     ));
@@ -424,7 +432,7 @@ describe("選ぶ分かれ道の、得るもの・失うものとおすすめ（a
       const result = yield* (yield* Planner).revise(yield* seed);
       assert.isFalse(result.ok);
       assert.strictEqual((yield* reload).plan, null);
-    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { decisions: { [optionAspectsQuestion.purpose]: () => ({}) } }))));
+    }).pipe(Effect.provide(layerWith(() => answered(draft), undefined, { decisions: { [optionAspectsQuestion.purpose]: noDifference } }))));
 
   it.effect("中身を Decisions の決めた観点のとおりに書けなければ、計画を立てられなかったことにする", () =>
     Effect.gen(function* () {
