@@ -175,6 +175,13 @@ export const invariants = {
     before.id === after.id && before.uri === after.uri && before.firstSeenAt === after.firstSeenAt,
 };
 
+export const questions = [
+  {
+    ask: "Slack のメンション・DM・返信の会話は、直近 14 日の検索でしか見えない。窓から外れた会話を消えた（範囲の外になった）にするか。今は消えたにせず、最後の姿のまま残している（返事を待っているまま窓から外れた会話を、Task が「もう要らない」と取り違えないため・一度に大量に消えたの確かめを、窓が動くたびに働かせないため）。そのため、窓の中で消されたメッセージにも気づかない",
+    about: remove,
+  },
+];
+
 export const reviewed = {
   "unused-field:streams": "見えている種類は、どの種類から外れたかを同期が書き換える記録。消えるかは同期が決める（どの種類にも見えなくなったときだけ消す）。Source にあるかとそろっていることを、不変条件で確かめるために読んでいる",
   "ignores-input:remove": "削除されたか範囲の外になったかで、Source Item の振る舞いは変わらない。消えた理由は出来事に残り、Task が受け取って判定するときの材料になる",
