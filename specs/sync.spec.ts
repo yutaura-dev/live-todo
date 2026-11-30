@@ -238,12 +238,7 @@ export const decisions = {
   },
 };
 
-export const questions = [
-  {
-    ask: "1 つのアカウントに取り込む種類が 2 つある Slack（To-do・Saved と、メンション・DM・返信）で、取り込みの記録を種類ごとに分けるか（片方の失敗・大量に消えたの確かめ・カーソルを捨てるのを、もう片方に効かせないか）。今はアカウントに 1 つの記録で両方をまとめて取り、カーソルも 1 つにまとめている。片方が失敗したら両方とも進めず、カーソルを捨てたあとの突き合わせは記録の種類（To-do・Saved）だけにしている",
-    about: initial,
-  },
-];
+export const questions = [];
 
 export const scenarios = {
   "一度に大量に消えたら、反映を止めてユーザーに確かめる": [

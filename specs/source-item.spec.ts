@@ -110,6 +110,7 @@ export function update(item: SourceItem, actor: Actor): SourceItem {
  * 削除されたのか、見張る範囲・一覧の条件から外れただけなのか（閉じた PR が一覧から抜けた など）を、消えた理由として残す。
  * 同じアカウントのどの種類にも見えなくなったときだけ消える（受信箱から外れてもラベルに残っていれば、見えている種類が減るだけ）。
  * 範囲の外になったときは、取れるなら最後の姿を取り直して、事実を変えてから消す（マージ済みだったことを、Task が「もう要らない」と取り違えないため）。
+ * 探す窓でしか見えない Source（Slack のメンション・DM・返信は直近 14 日の検索）で、窓から外れて見えなくなっただけのものは消えたにせず、最後の姿のまま残す（返事を待っている会話が、窓から外れただけで Task から黙って消えるほうが困るため。一度に大量に消えたの確かめを、窓が動くたびに働かせないため）。そのため、窓の中で消されたメッセージにも気づかない（ADR-0010）。
  */
 export function remove(item: SourceItem, actor: Actor, removal: Removal): SourceItem {
   ensure(actor.kind === "sync", "同期だけ");
@@ -174,13 +175,6 @@ export const invariants = {
   "見分けるための値（ID・uri・初めて届いた日時）は、変わらない": (before: SourceItem, after: SourceItem) =>
     before.id === after.id && before.uri === after.uri && before.firstSeenAt === after.firstSeenAt,
 };
-
-export const questions = [
-  {
-    ask: "Slack のメンション・DM・返信の会話は、直近 14 日の検索でしか見えない。窓から外れた会話を消えた（範囲の外になった）にするか。今は消えたにせず、最後の姿のまま残している（返事を待っているまま窓から外れた会話を、Task が「もう要らない」と取り違えないため・一度に大量に消えたの確かめを、窓が動くたびに働かせないため）。そのため、窓の中で消されたメッセージにも気づかない",
-    about: remove,
-  },
-];
 
 export const reviewed = {
   "unused-field:streams": "見えている種類は、どの種類から外れたかを同期が書き換える記録。消えるかは同期が決める（どの種類にも見えなくなったときだけ消す）。Source にあるかとそろっていることを、不変条件で確かめるために読んでいる",
