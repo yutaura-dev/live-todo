@@ -20,6 +20,8 @@ mac:
     - target: zip
       arch: [arm64]
   category: public.app-category.productivity
+  # build/icon.svg（画面の左のレールのロゴ）から scripts/make-icon.cjs で作る
+  icon: build/icon.icns
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist

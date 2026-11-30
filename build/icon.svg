@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- macOS のアイコンの格子: 1024 の中に 824 の台紙を置く（周りの余白は影とほかのアイコンとの揃えのため） -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#f4f5f2"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#2c4c9c" stroke-opacity="0.12" stroke-width="1"/>
+  <!-- 画面の左のレールのロゴ（src/design/components.tsx の Logo）を、そのまま 35 倍にして中央に置く -->
+  <g transform="translate(162 83.25) scale(35)" fill="none" stroke="#2c4c9c" stroke-width="1.8" stroke-linecap="round">
+    <path d="M5 13a5 5 0 0110 0"/>
+    <path d="M2 13h16"/>
+    <path d="M4 16.5h12" opacity="0.55"/>
+  </g>
+</svg>

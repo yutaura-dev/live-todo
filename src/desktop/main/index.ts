@@ -129,6 +129,8 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   if (smokeTest) app.dock?.hide();
+  // 配る版はアプリのアイコン（build/icon.icns）が Dock に出る。開発中は Electron のアイコンになるので、同じ絵に差し替える
+  else if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(join(import.meta.dirname, "../../build/icon.png"));
   if (app.isPackaged && process.platform === "darwin" && !smokeTest) await loadLoginShellPath();
   ipcMain.handle(CHANNELS.command, (_event, raw: unknown) => runtime.runPromise(handleCommand(raw)));
   ipcMain.handle(CHANNELS.query, (_event, raw: unknown) => runtime.runPromise(handleQuery(raw)));
