@@ -4,10 +4,13 @@ productName: live-todo
 directories:
   output: release
   buildResources: build
+# 配るのは作り直しのアプリ（src/desktop）。package.json の main は今のアプリ（out/main）を指したままなので、配る版だけ差し替える
+extraMetadata:
+  main: out-desktop/main/index.js
 files:
-  - out/**
-  # 起動時に DB のマイグレーションを当てるので同梱する（app.getAppPath()/drizzle から読む）
-  - drizzle/**
+  - out-desktop/**
+  # 起動時に DB のマイグレーションを当てるので同梱する（ビルドした main から見た ../../drizzle-store を読む）
+  - drizzle-store/**
   - package.json
   - "!**/*.map"
 mac:

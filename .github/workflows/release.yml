@@ -60,7 +60,7 @@ jobs:
 
       - run: pnpm typecheck
       - run: pnpm test
-      - run: pnpm app:build
+      - run: pnpm desktop:build
 
       - name: 署名・公証したアプリを作る
         env:
