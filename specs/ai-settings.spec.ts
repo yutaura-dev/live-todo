@@ -10,8 +10,12 @@ import { ensure } from "@yutaura/live-spec";
  * - Agent: 複雑な作業・調査（Claude Code・Codex・agy・OpenCode・pi code など）。計画の中の Action Item から頼まれたときだけ動き、Task は直接変えない
  * 3 つとも設定して確かめるまで、アプリは使えない。どれかの認証が通らなくなったら、直すまでアプリ全体を使えない（同期・判定・AI の作業を止める）。
  * 会社の PC には、会社が許可したものだけを設定する（charter の前提と制約）。
- * 認証情報（API キー）は設定画面で受け取り、safeStorage（macOS のキーチェーン）で暗号化してアプリのデータに預かる。renderer には返さない（預かっているかだけを見せる）。
- * キーはプロバイダごとに 1 つ預かる（Decisions と Generation で同じプロバイダを選んだら、入れるのは 1 回）。キーチェーンが使えなければ預からない（平文では保存しない）。
+ * 使い道ごとに、プラットフォーム → モデル → 認証情報 の順に選ぶ（選べるプラットフォームと、要る認証情報は判断表のとおり）。
+ * - プラットフォーム: どこにつなぐか（OpenAI・Anthropic・Azure OpenAI・Microsoft-Decision・Claude Code）
+ * - モデル: プラットフォームごとの候補から選ぶか、候補にない名前を入れる（Azure ではデプロイメント名を入れる）。Agent は選ばない
+ * - 認証情報: つなぎ先ごとに 1 つ預かる（OpenAI・Anthropic は API キー、Azure はエンドポイントと API キー）。Decisions と Generation で同じつなぎ先を選んだら、入れるのは 1 回。Azure OpenAI と Microsoft-Decision は、同じ Azure の認証情報を使う
+ * API キーは設定画面で受け取り、safeStorage（macOS のキーチェーン）で暗号化してアプリのデータに預かる。renderer には返さない（預かっているかだけを見せる）。キーチェーンが使えなければ預からない（平文では保存しない）。
+ * Azure のエンドポイントは秘匿情報ではないので、画面に見せる。API キーを送る先なので、Azure のホスト（*.openai.azure.com・*.cognitiveservices.azure.com・*.services.ai.azure.com）だけを受け付ける。
  * 開発のときは、環境変数（LIVE_TODO_SECRET_<名前>）があればそちらを、預かったキーより先に使う。
  * Decisions の閾値は固定で、判定ごとに決める（architecture.md）。設定には持たない。
  */
@@ -24,8 +28,8 @@ export type AiSettings = {
   problem: { use: "Decisions" | "Generation" | "Agent"; reason: "API キーが切れた" | "権限がない" } | null;
 };
 
-/** どれを使うか（Decisions・Generation ならプロバイダとモデル、Agent ならどの Agent か。形は provider が決める） */
-export type Choice = { provider: string; model: string | null };
+/** どれを使うか（プラットフォームとモデル。Agent はモデルを選ばないので null） */
+export type Choice = { platform: string; model: string | null };
 
 export const Status = {
   /** 3 つのどれかが、まだ設定されていない。アプリは使えない（設定の画面だけ出す） */
@@ -54,21 +58,25 @@ export function initial(actor: Actor): AiSettings {
 /**
  * 使い道を 1 つ設定する・選び直す・直す（どれを使うかを選び、認証を確かめて通ったときだけ）
  *
- * 3 つとも設定して確かめたら、アプリを使えるようにする。認証が通らなかった使い道を直したときも、使えるようにする。
- * キーの要る AI は、そのプロバイダのキーを預かっているか、いま入れたときだけ確かめる。いま入れたキーは、確かめて通ったときだけ預かる（通らなければ預からず、前のキーのまま）。
- * キーを差し替えたら、同じキーを使うほかの使い道も新しいキーでつなぎ直す。
+ * プラットフォームとモデルを選び、認証情報を入れて確かめる。3 つとも設定して確かめたら、アプリを使えるようにする。認証が通らなかった使い道を直したときも、使えるようにする。
+ * 認証情報の要るプラットフォームは、そのつなぎ先の認証情報を預かっているか、いま入れたときだけ確かめる。いま入れた認証情報は、確かめて通ったときだけ預かる（通らなければ預からず、前のまま）。
+ * Azure のエンドポイントが Azure のホストでなければ、外に問い合わせずに断る（API キーをほかのホストに送らない）。
+ * 認証情報を差し替えたら、同じ認証情報を使うほかの使い道も新しい認証情報でつなぎ直す。
  * 使えないあいだに、認証が通らなかったのとは別の使い道だけを設定し直しても、使えないのまま（通らない使い道が残っているので）。
  */
 export function configure(
   settings: AiSettings,
   actor: Actor,
   use: "decisions" | "generation" | "agent",
-  key: "預かっている" | "いま入れた" | "要らない" | "ない" | "預けられない",
+  model: "選んだ・入れた" | "要らない" | "ない",
+  credential: "預かっている" | "いま入れた" | "要らない" | "ない" | "Azure 以外のエンドポイント" | "預けられない",
   check: "通った" | "通らない",
 ): AiSettings {
   ensure(actor.kind === "user", "ユーザーだけ");
-  ensure(key !== "ない", "API キーを預かっているか、いま入れたときだけ（キーの要らない AI は除く）");
-  ensure(key !== "預けられない", "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）");
+  ensure(model !== "ない", "モデルを選んだか入れたときだけ（モデルを選ばない Agent は除く）");
+  ensure(credential !== "ない", "認証情報を預かっているか、いま入れたときだけ（認証情報の要らない AI は除く）");
+  ensure(credential !== "Azure 以外のエンドポイント", "エンドポイントが Azure のホストのときだけ（API キーを送る先なので、ほかのホストには送らない）");
+  ensure(credential !== "預けられない", "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）");
   ensure(check === "通った", "認証を確かめて通ったときだけ");
   const uses = { ...settings.uses, [use]: CHOICES[use] };
   const complete = uses.decisions !== null && uses.generation !== null && uses.agent !== null;
@@ -80,9 +88,9 @@ export function configure(
 const USE_KEY = { Decisions: "decisions", Generation: "generation", Agent: "agent" } as const;
 
 const CHOICES: Record<"decisions" | "generation" | "agent", Choice> = {
-  decisions: { provider: "openai", model: "gpt-6-luna" },
-  generation: { provider: "gemini", model: "gemini-3-pro" },
-  agent: { provider: "claude-code", model: null },
+  decisions: { platform: "azure-openai", model: "gpt-6-luna" },
+  generation: { platform: "anthropic", model: "claude-sonnet-5-5" },
+  agent: { platform: "claude-code", model: null },
 };
 
 /**
@@ -98,12 +106,14 @@ export function reject(settings: AiSettings, actor: Actor): AiSettings {
 
 export const inputs = {
   configure: {
-    Decisions: ["decisions", "いま入れた", "通った"],
-    Generation: ["generation", "預かっている", "通った"],
-    Agent: ["agent", "要らない", "通った"],
-    通らない: ["decisions", "いま入れた", "通らない"],
-    キーがない: ["generation", "ない", "通った"],
-    預けられない: ["decisions", "預けられない", "通った"],
+    Decisions: ["decisions", "選んだ・入れた", "いま入れた", "通った"],
+    Generation: ["generation", "選んだ・入れた", "預かっている", "通った"],
+    Agent: ["agent", "要らない", "要らない", "通った"],
+    通らない: ["decisions", "選んだ・入れた", "いま入れた", "通らない"],
+    モデルがない: ["generation", "ない", "預かっている", "通った"],
+    認証情報がない: ["generation", "選んだ・入れた", "ない", "通った"],
+    Azure以外のエンドポイント: ["decisions", "選んだ・入れた", "Azure 以外のエンドポイント", "通った"],
+    預けられない: ["decisions", "選んだ・入れた", "預けられない", "通った"],
   },
 };
 
@@ -122,11 +132,50 @@ export const reviewed = {
 
 export const questions = [];
 
+type Platform = "OpenAI" | "Anthropic" | "Azure OpenAI" | "Microsoft-Decision" | "Claude Code";
+
+/** 使い道ごとに選べるプラットフォーム（つなぐ実装があるものだけ。Gemini・Bedrock は Effect 4 で呼ぶ口ができたら足す） */
+const platformsFor = (input: { 使い道: "Decisions" | "Generation" | "Agent" }): string =>
+  ({ Decisions: "OpenAI・Azure OpenAI・Microsoft-Decision", Generation: "Anthropic・OpenAI・Azure OpenAI", Agent: "Claude Code" })[input.使い道];
+
+/** プラットフォームを選んだら、何を入れるか（認証情報はつなぎ先ごとに 1 つで、同じつなぎ先のプラットフォームどうしで使い回す） */
+const whatToEnter = (input: { プラットフォーム: Platform }): string =>
+  ({
+    OpenAI: "モデル（候補か名前）・OpenAI の API キー",
+    Anthropic: "モデル（候補か名前）・Anthropic の API キー",
+    "Azure OpenAI": "デプロイメント名・Azure のエンドポイントと API キー",
+    "Microsoft-Decision": "デプロイメント名・Azure のエンドポイントと API キー（Azure OpenAI と同じもの）",
+    "Claude Code": "なし（claude コマンドにログインしてあること）",
+  })[input.プラットフォーム];
+
+export const decisions = {
+  選べるプラットフォーム: {
+    decide: platformsFor,
+    cases: [
+      { input: { 使い道: "Decisions" }, expect: "OpenAI・Azure OpenAI・Microsoft-Decision" },
+      { input: { 使い道: "Generation" }, expect: "Anthropic・OpenAI・Azure OpenAI" },
+      { input: { 使い道: "Agent" }, expect: "Claude Code" },
+    ],
+  },
+  "プラットフォームを選んだら、何を入れるか": {
+    decide: whatToEnter,
+    cases: [
+      { input: { プラットフォーム: "OpenAI" }, expect: "モデル（候補か名前）・OpenAI の API キー" },
+      { input: { プラットフォーム: "Anthropic" }, expect: "モデル（候補か名前）・Anthropic の API キー" },
+      { input: { プラットフォーム: "Azure OpenAI" }, expect: "デプロイメント名・Azure のエンドポイントと API キー" },
+      { input: { プラットフォーム: "Microsoft-Decision" }, expect: "デプロイメント名・Azure のエンドポイントと API キー（Azure OpenAI と同じもの）" },
+      { input: { プラットフォーム: "Claude Code" }, expect: "なし（claude コマンドにログインしてあること）" },
+    ],
+  },
+};
+
 export const scenarios = {
   "3 つとも設定したら、アプリを使えるようになる": [
     { do: initial, by: "アプリ", expect: { status: "初期設定中" } },
     { do: configure, by: "ユーザー", input: "通らない", denied: "認証を確かめて通ったときだけ" },
-    { do: configure, by: "ユーザー", input: "キーがない", denied: "API キーを預かっているか、いま入れたときだけ（キーの要らない AI は除く）" },
+    { do: configure, by: "ユーザー", input: "モデルがない", denied: "モデルを選んだか入れたときだけ（モデルを選ばない Agent は除く）" },
+    { do: configure, by: "ユーザー", input: "認証情報がない", denied: "認証情報を預かっているか、いま入れたときだけ（認証情報の要らない AI は除く）" },
+    { do: configure, by: "ユーザー", input: "Azure以外のエンドポイント", denied: "エンドポイントが Azure のホストのときだけ（API キーを送る先なので、ほかのホストには送らない）" },
     { do: configure, by: "ユーザー", input: "預けられない", denied: "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）" },
     { do: configure, by: "アプリ", input: "Decisions", denied: "ユーザーだけ" },
     { do: configure, by: "ユーザー", input: "Decisions", expect: { status: "初期設定中" } },

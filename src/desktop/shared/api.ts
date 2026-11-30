@@ -298,9 +298,18 @@ export type InboxCommand = typeof InboxCommand.Type;
 export const InboxView = Schema.Struct({ proposals: Schema.Array(ProposalView), undecided: Schema.Array(FactView), accounts: Schema.Array(AccountView), writes: Schema.Array(WriteView), autonomy: Schema.Array(AutonomyView) });
 export type InboxView = typeof InboxView.Type;
 
-/** key: キーの要る AI なら、どのプロバイダのキーか・もう預かっているか（キーの値は渡さない）。キーの要らない AI は null */
-const AiOptionView = Schema.Struct({ id: Schema.String, label: Schema.String, key: Schema.NullOr(Schema.Struct({ provider: Schema.String, stored: Schema.Boolean })) });
-const AiUseView = Schema.Struct({ selected: Schema.NullOr(Schema.String), options: Schema.Array(AiOptionView) });
+/**
+ * 選べるプラットフォーム 1 つ。model: モデルの候補（Agent のようにモデルを選ばないものは null）。
+ * credential: どのつなぎ先の認証情報か・API キーを預かっているか（キーの値は渡さない）。endpoint は要るつなぎ先（Azure）だけで、秘匿情報ではないので預かっている値を見せる
+ */
+const AiPlatformView = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  model: Schema.NullOr(Schema.Struct({ label: Schema.Literals(["モデル", "デプロイメント名"]), candidates: Schema.Array(Schema.String) })),
+  credential: Schema.NullOr(Schema.Struct({ label: Schema.String, keyStored: Schema.Boolean, endpoint: Schema.NullOr(Schema.Struct({ value: Schema.NullOr(Schema.String) })) })),
+});
+export type AiPlatformView = typeof AiPlatformView.Type;
+const AiUseView = Schema.Struct({ selected: Schema.NullOr(Schema.Struct({ platform: Schema.String, model: Schema.NullOr(Schema.String) })), platforms: Schema.Array(AiPlatformView) });
 
 /** AI 設定（API キーは含めない。預かっているかだけを見せる） */
 export const AiSettingsView = Schema.Struct({
@@ -310,8 +319,17 @@ export const AiSettingsView = Schema.Struct({
 });
 export type AiSettingsView = typeof AiSettingsView.Type;
 
-/** apiKey: 画面で入れた API キー（main に渡したら、確かめて通ったときだけ預かる。入れていなければ預かっているキーで確かめる） */
-export const AiCommand = Schema.TaggedStruct("ConfigureAi", { use: Schema.Literals(["decisions", "generation", "agent"]), option: Schema.String, apiKey: Schema.optional(SecretText) });
+/**
+ * model: 候補から選んだか入れたモデル名（Azure ではデプロイメント名）。
+ * apiKey・endpoint: 画面で入れた認証情報（main に渡したら、確かめて通ったときだけ預かる。入れていなければ預かっているもので確かめる）
+ */
+export const AiCommand = Schema.TaggedStruct("ConfigureAi", {
+  use: Schema.Literals(["decisions", "generation", "agent"]),
+  platform: Id,
+  model: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
+  apiKey: Schema.optional(SecretText),
+  endpoint: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+});
 export type AiCommand = typeof AiCommand.Type;
 
 /** 断られた・見つからないは値で返す（画面は reason をそのまま見せる） */

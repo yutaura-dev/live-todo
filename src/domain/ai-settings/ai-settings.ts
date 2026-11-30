@@ -2,7 +2,8 @@ import { Effect, Schema } from "effect";
 
 // specs/ai-settings.spec.ts の AI Settings（PC に 1 つ）
 
-export const Choice = Schema.Struct({ provider: Schema.String, model: Schema.NullOr(Schema.String) });
+/** どれを使うか（プラットフォームとモデル。Agent はモデルを選ばないので null） */
+export const Choice = Schema.Struct({ platform: Schema.String, model: Schema.NullOr(Schema.String) });
 export type Choice = typeof Choice.Type;
 
 export const AiUse = Schema.Literals(["decisions", "generation", "agent"]);
@@ -29,16 +30,27 @@ const guard = (operation: string) => (holds: boolean, reason: string) => (holds 
 
 export const initialSettings: AiSettings = { status: "初期設定中", uses: { decisions: null, generation: null, agent: null }, problem: null };
 
-/** 使い道を 1 つ設定する・選び直す・直す。3 つとも設定して確かめたら使える（認証が通らなかったものを直したときも） */
-export type AiKey = "預かっている" | "いま入れた" | "要らない" | "ない" | "預けられない";
+export type AiModel = "選んだ・入れた" | "要らない" | "ない";
+export type AiCredential = "預かっている" | "いま入れた" | "要らない" | "ない" | "Azure 以外のエンドポイント" | "預けられない";
 
 const USE_KEY = { Decisions: "decisions", Generation: "generation", Agent: "agent" } as const satisfies Record<AiProblem["use"], AiUse>;
 
-export const configure = Effect.fn("AiSettings.configure")(function* (settings: AiSettings, actor: AiSettingsActor, use: AiUse, choice: Choice, key: AiKey, check: "通った" | "通らない") {
+/** 使い道を 1 つ設定する・選び直す・直す。3 つとも設定して確かめたら使える（認証が通らなかったものを直したときも） */
+export const configure = Effect.fn("AiSettings.configure")(function* (
+  settings: AiSettings,
+  actor: AiSettingsActor,
+  use: AiUse,
+  choice: Choice,
+  model: AiModel,
+  credential: AiCredential,
+  check: "通った" | "通らない",
+) {
   const ensure = guard("configure");
   yield* ensure(actor.kind === "user", "ユーザーだけ");
-  yield* ensure(key !== "ない", "API キーを預かっているか、いま入れたときだけ（キーの要らない AI は除く）");
-  yield* ensure(key !== "預けられない", "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）");
+  yield* ensure(model !== "ない", "モデルを選んだか入れたときだけ（モデルを選ばない Agent は除く）");
+  yield* ensure(credential !== "ない", "認証情報を預かっているか、いま入れたときだけ（認証情報の要らない AI は除く）");
+  yield* ensure(credential !== "Azure 以外のエンドポイント", "エンドポイントが Azure のホストのときだけ（API キーを送る先なので、ほかのホストには送らない）");
+  yield* ensure(credential !== "預けられない", "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）");
   yield* ensure(check === "通った", "認証を確かめて通ったときだけ");
   const uses = { ...settings.uses, [use]: choice };
   const complete = uses.decisions !== null && uses.generation !== null && uses.agent !== null;

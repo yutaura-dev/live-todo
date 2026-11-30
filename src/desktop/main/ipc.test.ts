@@ -48,10 +48,16 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
 
   it.effect("AI 設定の操作も、形を確かめる", () =>
     Effect.gen(function* () {
-      assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "everything", option: "x" }), { ok: false, reason: "操作の形が正しくありません" });
-      assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions" }), { ok: false, reason: "OpenAI の API キーを入れてください" });
-      assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions", apiKey: "sk-test" }), { ok: false, reason: "テストでは AI につながない" });
-      assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions", apiKey: 42 }), { ok: false, reason: "操作の形が正しくありません" });
+      const openai = { _tag: "ConfigureAi", use: "decisions", platform: "openai-decisions", model: "gpt-6-luna" };
+      assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "everything", platform: "x" }), { ok: false, reason: "操作の形が正しくありません" });
+      assert.deepStrictEqual(yield* handleAiCommand(openai), { ok: false, reason: "OpenAI の API キーを入れてください" });
+      assert.deepStrictEqual(yield* handleAiCommand({ ...openai, model: "" }), { ok: false, reason: "モデルを選ぶか入れてください" });
+      assert.deepStrictEqual(yield* handleAiCommand({ ...openai, apiKey: "sk-test" }), { ok: false, reason: "テストでは AI につながない" });
+      assert.deepStrictEqual(yield* handleAiCommand({ ...openai, apiKey: 42 }), { ok: false, reason: "操作の形が正しくありません" });
+      assert.deepStrictEqual(
+        yield* handleAiCommand({ _tag: "ConfigureAi", use: "decisions", platform: "azure-openai", model: "gpt-6-luna", apiKey: "az", endpoint: "https://attacker.example.com" }),
+        { ok: false, reason: "Azure のエンドポイント（https://<リソース名>.openai.azure.com など）を入れてください" },
+      );
     }).pipe(Effect.provide(layer)));
 
   it.effect("書き込みを頼む操作は、書き込みの口に渡す（ない Task なら断る）", () =>
