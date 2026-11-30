@@ -238,7 +238,8 @@ export function complete(
 /**
  * AI が「定期の Task にしませんか」と下書きを置く
  *
- * Generation が書き、決まった形で返らなければ置かない。決まりを作るのは、ユーザーが承認してから
+ * Generation が書き、決まった形で返らなければ置かない。決まりを作るのは、ユーザーが承認してから。
+ * 下書きを置くのは、ユーザーが Task の画面で頼んだときだけ。AI が頼まれずに自分から置くことはしない（自分から置くと、毎回の Task の画面に下書きが出て邪魔になるため）
  */
 export function proposeRecurring(task: Task, actor: Actor): Task {
   ensure(actor.kind === "agent", "AI だけ");
@@ -769,9 +770,4 @@ export const reviewed = {
   "same-for-similar-actors:satisfyCompletion": "完了条件を満たすのは、最後の完了条件を誰が果たしたかによらない",
 };
 
-export const questions = [
-  {
-    ask: "AI が、頼まれなくても自分から「定期の Task にしませんか」と下書きを置くのはいつか（似た Task が何回終わったら、など）。今は、ユーザーが Task の画面で頼んだときだけ置く",
-    note: "自分から置くと、毎回の Task の画面に下書きが出て邪魔になるおそれがある。置く頃合いを決めるまでは、頼まれたときだけにする",
-  },
-];
+export const questions = [];

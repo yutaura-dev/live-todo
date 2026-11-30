@@ -1,7 +1,21 @@
 import { useState } from "react";
 import { Button, Pill } from "../../design/components.js";
+import type { DueDate } from "../../domain/values.js";
 import type { PlanRow } from "../shared/api.js";
 import type { PanelCommand } from "./TaskPanel.js";
+
+const pad = (n: number) => String(n).padStart(2, "0");
+export const localDateOf = (iso: string) => {
+  const date = new Date(iso);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+};
+
+/** 日付だけを選ぶので、その日のうち（その地域の 0 時〜23 時 59 分）を期日にする */
+export function dueOfDate(value: string): DueDate | null {
+  if (value === "") return null;
+  const [y, m, d] = value.split("-").map(Number) as [number, number, number];
+  return { text: `${m} 月 ${d} 日まで`, earliest: new Date(y, m - 1, d, 0, 0, 0).toISOString(), latest: new Date(y, m - 1, d, 23, 59, 59).toISOString(), precision: "日" };
+}
 
 const TURN_LABELS = { 番が来ている: "今できる", 番待ち: "番待ち", 済んだ: "済んだ", やらない: "やらない" } as const;
 const STATE_CLASS = { 番が来ている: "now", 番待ち: "waiting", 済んだ: "done", やらない: "skipped" } as const;
@@ -151,6 +165,18 @@ export function PlanView(props: {
                       <Button size="sm" tone="quiet" onClick={() => props.onCommand({ _tag: "PlanAction", action: { _tag: "SkipItem", itemId: row.id } })}>
                         やらない
                       </Button>
+                    </div>
+                  )}
+                  {props.open && (row.kind === "item" || row.kind === "decision") && (row.turn === "番が来ている" || row.turn === "番待ち") && (
+                    <div className="ui-row ui-sub">
+                      <span aria-hidden="true">期日</span>
+                      <input
+                        type="date"
+                        className="ui-input"
+                        aria-label={`「${row.title}」の期日`}
+                        value={row.due ? localDateOf(row.due.earliest) : ""}
+                        onChange={(event) => props.onCommand({ _tag: "PlanAction", action: { _tag: "SetItemDue", itemId: row.id, due: dueOfDate(event.target.value) } })}
+                      />
                     </div>
                   )}
                   {row.condition && (

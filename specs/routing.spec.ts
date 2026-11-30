@@ -284,8 +284,4 @@ export const reviewed = {
   "same-for-similar-actors:addTask": "ほかの Task に紐づけるのは、同期・AI・ユーザーの誰でもよく、誰が紐づけても同じように持つ。数の上限も置かない（ADR-0025）",
 };
 
-export const questions = [
-  {
-    ask: "事実への書き込み（メールのアーカイブ・既読など）は、同じ事実を持つほかの Task にも響く。ほかの開いている Task も持っているときは、承認の画面で知らせるか、自動では書き込まないか？",
-  },
-];
+export const questions = [];

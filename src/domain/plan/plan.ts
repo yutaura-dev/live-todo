@@ -425,6 +425,15 @@ export const skipItem = Effect.fn("Plan.skipItem")(function* (plan: PlanGroup, i
   return setStatus(plan, id, "やらなくなった");
 });
 
+/** まだの Action Item の期日を直す（ユーザーが Task の詳細で）。期日のほかの中身は変えない */
+export const setItemDue = Effect.fn("Plan.setItemDue")(function* (plan: PlanGroup, id: string, actor: PlanActor, due: DueDate | null, task: "やること" | "やることでない") {
+  const ensure = guard("action-item", "setDue");
+  yield* ensure(actor.kind === "user", "ユーザーだけ");
+  yield* ensure(findItem(plan, id)?.status === "まだ", "まだのときだけ");
+  yield* ensure(task === "やること", "Task がやること のときだけ");
+  return mapItems(plan, (item) => (item.id === id ? { ...item, definition: { ...item.definition, due } } : item));
+});
+
 /** 分かれ道で選ぶ。先の計画が決まっていれば、その中身から Action Item を作って、分かれ道のすぐ後ろに枝として差し込む */
 export const chooseOption = Effect.fn("Plan.chooseOption")(function* (plan: PlanGroup, id: string, optionIndex: number, actor: PlanActor, nextId: () => string) {
   const ensure = guard("action-item", "choose");

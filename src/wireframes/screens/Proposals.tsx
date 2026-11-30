@@ -285,7 +285,7 @@ function FactCard({ item, onDecide }: { item: UndecidedFact; onDecide: (outcome:
 }
 
 export const PROPOSAL_QUESTIONS = [
-  "「確率が中間」の幅（提案にする範囲）と、自動で受け入れる閾値は、ベンチマークで決める（specs/task-proposal.spec.ts の questions）。提案が毎朝いくつも溜まるようなら、幅を狭める",
+  "「確率が中間」の幅（提案にする範囲）と、自動で受け入れる閾値は、今の値を初期値にする（specs/task-proposal.spec.ts の autoAccept）。提案が毎朝いくつも溜まるようなら、幅を狭める",
 ];
 
 export const PROPOSAL_NOTES = [

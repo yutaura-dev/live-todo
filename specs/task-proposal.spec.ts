@@ -99,6 +99,11 @@ export function addFact(proposal: TaskProposal, actor: Actor): TaskProposal {
  * 確信が上がったので、自動で受け入れる
  *
  * 事実が足されて判定し直した確率が、自動で作る・足す閾値を超えた。切り出す提案は、ユーザーが決める（自動で閉じるのを止めたあとの判断なので）。
+ *
+ * 「確率が中間」の幅（提案にする範囲）と、自動で受け入れる閾値は、初めは次の値にする（自動で作る・足す閾値と同じ）。提案が毎朝いくつも溜まるようなら、幅を狭める。
+ * - 事実が作業を求めているか: 0.7 以上なら判定し直しに進む（0.2 未満なら提案を取り下げる。その間は提案のまま置く）
+ * - 新しい Task の提案（自分が新しく行動する必要があるか）: 0.4 以上 0.8 未満が中間。0.8 以上で自動で受け入れる
+ * - 既存の Task に足す提案（完了条件を満たしたあとも作業が残るか）: 0.35 以上 0.75 未満が中間。0.35 未満で自動で受け入れる（0.75 以上は別の Task の候補にする）
  */
 export function autoAccept(proposal: TaskProposal, actor: Actor, confidence: "閾値を超えた" | "閾値に届かない"): TaskProposal {
   ensure(actor.kind === "agent", "AI だけ");
@@ -167,6 +172,7 @@ export const scenarios = {
     { do: initial, by: "AI", input: "新しい Task" },
     { do: addFact, by: "AI", expect: { status: "提案中" } },
     { do: autoAccept, by: "AI", input: "まだ迷う", denied: "判定し直した確率が、自動の閾値を超えたときだけ" },
+    { do: autoAccept, by: "ユーザー", input: "確信が上がった", denied: "AI だけ" },
     { do: addFact, by: "AI" },
     { do: autoAccept, by: "AI", input: "確信が上がった", expect: { status: "受け入れた" } },
     { do: addFact, by: "AI", denied: "提案中のときだけ" },
@@ -192,10 +198,4 @@ export const reviewed = {
   "ignores-input:accept": "提案どおりか別の形かで変わるのは、何を作るか（新しい Task か、既存の Task の計画に足すか）で、つながり（links）に書いている。提案の段階はどちらも受け入れたになる",
 };
 
-export const questions = [
-  {
-    ask: "「確率が中間」の幅（提案にする範囲）と、確信が上がって自動で受け入れる閾値は、初めはいくつにするか？（提案が毎朝いくつも溜まるようなら、幅を狭める）",
-    about: autoAccept,
-    note: "正解ラベル付きのケースを作り、判定のハーネスでベンチマークしてから決める（spike/task-first/bench と同じ形）",
-  },
-];
+export const questions = [];

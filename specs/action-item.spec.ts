@@ -3,13 +3,13 @@ import type { ActionDefinition } from "./action-definition.value.ts";
 
 /**
  * Action Item（次にやること 1 つ）。Task の計画（plan）の中にあり、Task と一緒に扱う。
- * Action Item は、中身（definition: 何をするか・何によって果たされるか）と、進み具合（status・progress）からなる。中身は作ったあと変わらない。
+ * Action Item は、中身（definition: 何をするか・何によって果たされるか）と、進み具合（status・progress）からなる。中身は作ったあと変わらない（期日だけは、まだの間にユーザーが直せる）。
  * いつ着手できる（番が来る）かは、Task の計画の中の位置で決まる。
  */
 export type ActionItem = {
   /** 済んだか */
   status: ItemStatus;
-  /** 中身。作ったあと変わらない */
+  /** 中身。作ったあと変わらない（期日だけは、まだの間にユーザーが直せる） */
   definition: ActionDefinition;
   /** 果たされ方ごとの進み具合 */
   progress: Progress;
@@ -103,7 +103,21 @@ export const inputs = {
   request: { 終わっている: ["終わっていない作業はない", "開いている"], 終わっていない: ["終わっていない作業がある", "開いている"], 完了待ち: ["終わっていない作業はない", "開いていない"] },
   succeed: { 番が来ている: ["番が来ている", "やり遂げた", "頼んだときのまま"], 番待ち: ["番待ち", "やり遂げた", "頼んだときのまま"], まだやり遂げていない: ["番が来ている", "まだやり遂げていない", "頼んだときのまま"], 元の項目が変わった: ["番が来ている", "やり遂げた", "変わった"] },
   choose: { 番が来ている: ["番が来ている"], 番待ち: ["番待ち"] },
+  setDue: { 日付: ["12 月 20 日まで", "やること"], なし: ["なし", "やること"], "Task が終わった": ["12 月 20 日まで", "やることでない"] },
 };
+
+/**
+ * 期日を直す
+ *
+ * ユーザーが、Task の詳細の計画の行で直す。計画を立てたときに入った期日が違っていた・期日に間に合わないので延ばした（見通しの期日の確認待ちで「期日を直す」を選んだら、Task の詳細を開いて、Task の期日か、この Action Item の期日を直す）。期日をなくしてもよい。
+ * 期日のほかの中身は変えない。
+ */
+export function setDue(item: ActionItem, actor: Actor, due: "12 月 20 日まで" | "なし", task: "やること" | "やることでない"): ActionItem {
+  ensure(actor.kind === "user", "ユーザーだけ");
+  ensure(item.status === "まだ", "まだのときだけ");
+  ensure(task === "やること", "Task がやること のときだけ");
+  return { ...item, definition: { ...item.definition, due: due === "なし" ? null : { text: "12 月 20 日まで", earliest: "2026-12-20T00:00", latest: "2026-12-20T23:59", precision: "日" } } };
+}
 
 /** ユーザーが「済んだ」を押す（Claude Code が果たす Action Item も、自分で済ませてよい） */
 export function complete(item: ActionItem, actor: Actor, turn: Turn): ActionItem {
@@ -267,13 +281,17 @@ export function skip(item: ActionItem, actor: Actor): ActionItem {
 }
 
 export const invariants = {
-  "中身は、作ったあと変わらない": (before: ActionItem, after: ActionItem) => JSON.stringify(before.definition) === JSON.stringify(after.definition),
+  "期日のほかの中身は、作ったあと変わらない": (before: ActionItem, after: ActionItem) =>
+    JSON.stringify({ ...before.definition, due: null }) === JSON.stringify({ ...after.definition, due: null }),
+  "期日が変わるのは、まだの Action Item だけ": (before: ActionItem, after: ActionItem) =>
+    JSON.stringify(before.definition.due) === JSON.stringify(after.definition.due) || (before.status === "まだ" && after.status === "まだ"),
   "進み具合の種類は、果たされ方と合っている": (item: ActionItem) =>
     item.progress.type === (item.definition.how.type === "claude" || item.definition.how.type === "decision" || item.definition.how.type === "condition" ? item.definition.how.type : "none"),
   "やらなくなった Action Item は、もう動かない": (before: ActionItem, after: ActionItem) => before.status !== "やらなくなった" || JSON.stringify(before) === JSON.stringify(after),
 };
 
 export const reviewed = {
+  "equivalent-states:済んだ · { due: なし, how: decision:選ぶ } · decision:選んだ/済んだ · { due: {…}, how: decision:選ぶ } · decision:選んだ": "済んだ Action Item は期日を直せないので、期日があってもなくても、できることは同じ。計画の行で見せる期日だけが違う",
   "same-for-similar-actors:skip": "やらなくなるのは、ユーザー（分かれ道の選び直し・Task を片付けた）、同期（Task を絞り込みの外にした）、AI（計画の立て直し）の、どの出来事からでも起きる",
 };
 
@@ -333,10 +351,20 @@ export const links = [
   { from: resetCondition, to: "watch-target", action: "addWaiter", label: "また待つので、その対象を待つ" },
   { from: skip, to: "write", action: "withdraw", label: "書き込みで果たされる Action Item をやらなくなったら、承認待ちの書き込みを取りやめる" },
   { to: "watch-target", action: "addWaiter", label: "待つ条件の Action Item を作ったら、その対象を待つ（見張っていなければ見張りを始める）" },
+  { from: setDue, to: "prioritization", action: "basisChanged", label: "Action Item の期日を直したら、優先度を決め直す（材料が変わった）" },
   { from: autoStart, to: "agent-thread", label: "Claude Code に、この Action Item をやる作業を頼む（作業を始めたら、Task が AI の作業中になる）" },
 ];
 
 export const scenarios = {
+  "まだの Action Item の期日は、ユーザーが Task の詳細で直せる": [
+    { do: initial, by: "AI", input: "人がやる" },
+    { do: setDue, by: "AI", input: "日付", denied: "ユーザーだけ" },
+    { do: setDue, by: "ユーザー", input: "Task が終わった", denied: "Task がやること のときだけ" },
+    { do: setDue, by: "ユーザー", input: "日付", expect: { status: "まだ", definition: { due: { text: "12 月 20 日まで" } } } },
+    { do: setDue, by: "ユーザー", input: "なし", expect: { definition: { due: null } } },
+    { do: complete, by: "ユーザー", input: "番が来ている" },
+    { do: setDue, by: "ユーザー", input: "日付", denied: "まだのときだけ" },
+  ],
   "番待ちの間に成り立った待つ条件は、番が来たときに確かめ直してから果たす": [
     { do: initial, by: "AI", input: "条件で果たす" },
     { do: observeCondition, by: "同期", input: "成り立った" },

@@ -151,7 +151,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const reply = yield* handleInbox({ _tag: "ApproveWrite", id: "w1" }).pipe(
         Effect.provideService(
           WriteService,
-          WriteService.of({ ...writes, approve: () => Effect.succeed({ ok: true, value: { id: "w1", taskId: "t1", taskTitle: "x", summary: "merge する", detail: null, stage: "書き込んだ", failure: null, nextStep: null } } as const) }),
+          WriteService.of({ ...writes, approve: () => Effect.succeed({ ok: true, value: { id: "w1", taskId: "t1", taskTitle: "x", summary: "merge する", detail: null, stage: "書き込んだ", failure: null, nextStep: null, sharedWith: [] } } as const) }),
         ),
         Effect.provideService(AgentService, AgentService.of({ ...agents, settleFinished: (taskId) => Effect.sync(() => void settled.push(taskId)) })),
       );

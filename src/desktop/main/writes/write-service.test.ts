@@ -755,3 +755,50 @@ describe("計画を立てたときの版のまま、自動で書き込む（acti
     }).pipe(Effect.provide(layer));
   });
 });
+
+describe("書き込む対象の事実を、ほかの開いている Task も持っていれば、承認の画面で知らせる（write.spec）", () => {
+  const PR = "github://me@github.com/acme/app/pull/42";
+  const seedShared = Effect.gen(function* () {
+    yield* seed;
+    const item = yield* capture({ id: "s1", uri: PR, url: null, stream: "通知", snapshot: { title: "PR", author: "alice", fact: { trusted: [], body: "" }, sourceUpdatedAt: null } }, { kind: "sync" });
+    yield* (yield* SourceItemStore).save(item, { accountId: "a", externalId: "pr42" });
+    const store = yield* TaskStore;
+    yield* store.save({ ...(yield* taskOf), sourceItemIds: ["s1"] });
+    const other = yield* create({ id: "t2", title: "リリースノートを書く", actor: { kind: "user" }, origin: "手で足した" });
+    yield* store.save({ ...other, sourceItemIds: ["s1"] });
+    const finished = yield* create({ id: "t3", title: "先週のリリース", actor: { kind: "user" }, origin: "手で足した" });
+    yield* store.save({ ...finished, sourceItemIds: ["s1"], status: "終わった", closure: { outcome: "done", reason: "完了条件を満たした" } });
+  });
+
+  it.effect("承認待ちの書き込みに、同じ事実を持つほかの開いている Task（id と題）を添える。頼んだ Task と終わった Task は出さない", () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seedShared;
+      const service = yield* WriteService;
+      const reply = yield* service.requestFromItem("t1", "a1");
+      assert.deepStrictEqual(reply.ok ? reply.value.sharedWith : reply, [{ id: "t2", title: "リリースノートを書く" }]);
+      assert.deepStrictEqual((yield* service.list()).map((w) => w.sharedWith), [[{ id: "t2", title: "リリースノートを書く" }]]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("ほかの Task が持っていても、知らせるだけで、承認すれば書き込む", () => {
+    const { executed, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seedShared;
+      const service = yield* WriteService;
+      const reply = yield* service.requestFromItem("t1", "a1");
+      const done = yield* service.approve(reply.ok ? reply.value.id : "");
+      assert.strictEqual(done.ok ? done.value.stage : done.reason, "書き込んだ");
+      assert.deepStrictEqual(executed, [PR]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("対象の事実をまだ取り込んでいなければ、知らせる Task はない", () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed;
+      const reply = yield* (yield* WriteService).requestFromItem("t1", "a1");
+      assert.deepStrictEqual(reply.ok ? reply.value.sharedWith : reply, []);
+    }).pipe(Effect.provide(layer));
+  });
+});
