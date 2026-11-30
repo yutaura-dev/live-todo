@@ -40,7 +40,8 @@ export const CHECK_FAILED_ROLES: AiRole[] = KEY_NEEDED_ROLES.map((role) =>
 export const SUSPENDED_ROLES: AiRole[] = ROLES.map((role) => (role.name === "Generation" ? { ...role, problem: "API キーが切れた" } : role));
 
 /**
- * 自動でやってよい範囲（specs/autonomy-policy.spec.ts）。
+ * 自動でやってよい範囲（specs/autonomy-policy.spec.ts）。つないでいる（つなぎ直しが要るを含む）アカウントごとに、その Source の操作を並べる。
+ * 足したアカウントの操作が並び、外したアカウント（会社の Notion）とまだつないでいないアカウント（会社の Outlook）は並ばない。外したアカウントの設定は消える。
  * 段の表（4 段 + 決めない の 5 択）にしない理由: 操作の段は provider が決めていて、どの列を選んでも答えは
  * 「自動でやる」か「承認してから」の 2 通りしかなく、段を覚えて比べないと選べなかったため。
  */
@@ -55,14 +56,19 @@ const LEVEL_LABELS: Record<Level, string> = {
 };
 
 const OPERATIONS: Operation[] = [
+  // 同じ GitHub でも、アカウントごとに決める（会社は PR へのコメントまで自動、私用は merge まで自動）
+  { group: "会社の GitHub", source: "github", name: "draft の PR を作る", level: "外への書き込み（下書き）", setting: "自動でやる" },
+  { group: "会社の GitHub", source: "github", name: "issue・PR にコメントする", level: "外への書き込み（本番）", setting: "自動でやる" },
+  { group: "会社の GitHub", source: "github", name: "PR を merge する", level: "外への書き込み（本番）", setting: null },
+  { group: "私用の GitHub", source: "github", name: "draft の PR を作る", level: "外への書き込み（下書き）", setting: null },
+  { group: "私用の GitHub", source: "github", name: "issue・PR にコメントする", level: "外への書き込み（本番）", setting: null },
+  { group: "私用の GitHub", source: "github", name: "PR を merge する", level: "外への書き込み（本番）", setting: "自動でやる" },
+  { group: "会社の Slack", source: "slack", name: "スレッドに返信する", level: "外への書き込み（本番）", setting: "承認してから" },
+  { group: "私用の Gmail", source: "gmail", name: "返信の下書きを作る", level: "外への書き込み（下書き）", setting: "自動でやる" },
+  { group: "私用の Gmail", source: "gmail", name: "メールを送る", level: "外への書き込み（本番）", setting: null },
+  // アカウントに属さない Claude Code の作業は、最後にまとめる
   { group: "Claude Code", source: null, name: "調べる（コード・ログを読む）", level: "調べる", setting: null },
   { group: "Claude Code", source: null, name: "直す（作業場所でファイルを書き換える）", level: "ローカルの書き込み", setting: null },
-  { group: "GitHub", source: "github", name: "draft の PR を作る", level: "外への書き込み（下書き）", setting: "自動でやる" },
-  { group: "GitHub", source: "github", name: "issue・PR にコメントする", level: "外への書き込み（本番）", setting: "自動でやる" },
-  { group: "GitHub", source: "github", name: "PR を merge する", level: "外への書き込み（本番）", setting: null },
-  { group: "Slack", source: "slack", name: "スレッドに返信する", level: "外への書き込み（本番）", setting: "承認してから" },
-  { group: "Gmail", source: "gmail", name: "返信の下書きを作る", level: "外への書き込み（下書き）", setting: "自動でやる" },
-  { group: "Gmail", source: "gmail", name: "メールを送る", level: "外への書き込み（本番）", setting: null },
 ];
 
 /** 決めていない操作は、手元で書くまでを自動でやる（新しく足された操作が、知らないうちに外へ書かないように） */
@@ -279,7 +285,7 @@ function AutonomyPolicy() {
           自動でやってよい範囲
         </h2>
         <p className="ui-sub">
-          自動にした操作は、計画の項目の番が来たら確かめずにやります。自動で書き込むのは、その Task が追っている事実（その PR・そのスレッド）だけで、ほかへの書き込みは自動にしていても承認を求めます
+          自動にした操作は、計画の項目の番が来たら確かめずにやります。自動で書き込むのは、その Task が追っている事実（その PR・そのスレッド）だけで、ほかへの書き込みは自動にしていても承認を求めます。アカウントごとに決め、外したアカウントの設定は消えます
         </p>
       </div>
       <table className="ui-policy ui-policy--choice">
@@ -299,6 +305,7 @@ function AutonomyPolicy() {
                   <span className="ui-row">
                     {source && <SourceMarks sources={[source]} size={14} />}
                     {group}
+                    {ACCOUNTS.find((account) => account.label === group)?.status === "つなぎ直しが要る" && <span className="ui-sub">つなぎ直すまで自動ではしません</span>}
                   </span>
                 </th>
               </tr>
