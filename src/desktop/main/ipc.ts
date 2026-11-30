@@ -92,8 +92,6 @@ export const syncOnce = Effect.gen(function* () {
   const runner = yield* SyncRunner;
   const tasks = yield* TaskService;
   const writes = yield* WriteService;
-  // 今回取り込む分より先にやり直す（今回 AI に届かなかったものを、同じ回でもう一度呼ばないように）
-  const retried = yield* runner.retryPending();
   const outcomes = yield* runner.runOnce();
   // 待つ条件が成り立った Action Item を済ませる（済んで番が来た書き込み・Claude Code も、続けて動かす）
   const watched = yield* (yield* WatchService).runOnce().pipe(Effect.orElseSucceed(() => []));
@@ -103,15 +101,35 @@ export const syncOnce = Effect.gen(function* () {
   // 追う PR が片付いた作業を、取り消す・やめるか続けるか聞く（Claude Code に聞くと時間がかかるので、取り込みの回を待たせない）
   yield* Effect.forkDetach(agents.checkSubjects().pipe(Effect.ignore));
   // 見張り・書き込み・取り込みで計画が進んだ Task は、番が来た Action Item を、やり遂げていた Claude Code の作業で果たす
-  for (const id of new Set([...retried, ...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written])) {
+  for (const id of new Set([...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written])) {
     yield* agents.settleFinished(id).pipe(Effect.ignore);
     yield* writes.withdrawSkipped(id).pipe(Effect.ignore);
   }
   const asked = yield* agents.autoStart().pipe(Effect.orElseSucceed(() => []));
   yield* agents.pump().pipe(Effect.ignore);
-  for (const id of new Set([...retried, ...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written, ...asked])) yield* tasks.notify(id);
+  for (const id of new Set([...outcomes.flatMap((outcome) => outcome.changedTaskIds), ...watched, ...written, ...asked])) yield* tasks.notify(id);
   return outcomes;
 });
+
+/**
+ * 取り込んだ事実を振り分け、1 件振り分けるたびに announce で画面に知らせる（取り込みの回とは別に、決まった間隔で回す）。
+ * Task が変わらず提案だけができたときも知らせるので、TaskService.notify（Task の ID を渡す）ではなく announce を受け取る
+ */
+export const routeOnce = (announce: Effect.Effect<void>) =>
+  Effect.gen(function* () {
+    if (!(yield* (yield* AiServices).active)) return;
+    const agents = yield* AgentService;
+    const writes = yield* WriteService;
+    yield* (yield* SyncRunner).routePending((changed) =>
+      Effect.gen(function* () {
+        for (const id of new Set(changed)) {
+          yield* agents.settleFinished(id).pipe(Effect.ignore);
+          yield* writes.withdrawSkipped(id).pipe(Effect.ignore);
+        }
+        yield* announce;
+      }),
+    );
+  });
 
 /** 提案・事実・アカウントの画面。null が届いたら今の姿を返し、操作が届いたら当ててから今の姿を返す */
 export const handleInbox = (raw: unknown) =>

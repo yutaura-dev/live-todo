@@ -10,7 +10,7 @@ import { StoreDatabase } from "../../store/database.js";
 import { CHANNELS } from "../shared/api.js";
 import { liveConnector } from "./ai/connector-live.js";
 import { slackLoginLive } from "./sources/slack-login-live.js";
-import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, recurringOnce, syncOnce } from "./ipc.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, recurringOnce, routeOnce, syncOnce } from "./ipc.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { SyncRunner } from "./sources/sync-runner.js";
 import { WriteProvider } from "./writes/write-provider.js";
@@ -89,6 +89,10 @@ const runtime = ManagedRuntime.make(
 // 日が変わったら期日までの日数が変わるので、起動したときと 1 時間おきに優先度を決め直す（変わらなければ何も起きない）
 const REFRESH_EVERY = Duration.hours(1);
 const SYNC_TICK = Duration.seconds(30);
+// 振り分けは取り込みとは別に回す。未振り分けを片付け終えたら、次に取り込まれた分を待つ間隔
+const ROUTE_TICK = Duration.seconds(10);
+
+const broadcastChanged = () => BrowserWindow.getAllWindows().forEach((window) => window.webContents.send(CHANNELS.changed));
 
 function createWindow() {
   const window = new BrowserWindow({
@@ -141,12 +145,11 @@ app.whenReady().then(async () => {
   await runtime.runPromise(
     Effect.gen(function* () {
       const service = yield* TaskService;
-      const broadcast = () => BrowserWindow.getAllWindows().forEach((window) => window.webContents.send(CHANNELS.changed));
-      yield* service.onChanged(broadcast);
+      yield* service.onChanged(broadcastChanged);
       // Claude Code の答え・途中経過はあとから届くので、届いたら画面に知らせる
-      yield* (yield* AgentService).onChanged(broadcast);
+      yield* (yield* AgentService).onChanged(broadcastChanged);
       // 認証が通らなくて AI 設定を使えないにしたら、画面を設定だけにするよう知らせる
-      yield* (yield* AiSettingsService).onChanged(broadcast);
+      yield* (yield* AiSettingsService).onChanged(broadcastChanged);
     }),
   );
   // 書き込み中のまま止まっていた書き込みを、やり直さずに確かめる（二重に書き込まないため。write.spec）
@@ -172,6 +175,7 @@ app.whenReady().then(async () => {
   runtime.runFork(recurringOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("定期の Task を作れなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))));
   // 取り込みは 30 秒おきに見に行く（アカウントごとの間隔と失敗のときの延ばし方は SyncRunner が決める）
   runtime.runFork(syncOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("取り込めなかった", cause)), Effect.repeat(Schedule.spaced(SYNC_TICK))));
+  runtime.runFork(routeOnce(Effect.sync(broadcastChanged)).pipe(Effect.catchCause((cause) => Effect.logWarning("振り分けられなかった", cause)), Effect.repeat(Schedule.spaced(ROUTE_TICK))));
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

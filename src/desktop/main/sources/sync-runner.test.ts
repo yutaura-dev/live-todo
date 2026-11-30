@@ -5,7 +5,7 @@ import * as AccountSpec from "../../../../specs/account.spec.ts";
 import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import { route, startRouting } from "../../../domain/routing/routing.js";
 import { complete, create } from "../../../domain/task/task.js";
-import { arrivalImpactQuestion, blocksOthersQuestion, factRequestsWorkQuestion, priorityLevelQuestion, workNeedsNewActionQuestion } from "../../../llm/decision/questions/index.js";
+import { arrivalImpactQuestion, blocksOthersQuestion, factBelongsToTaskQuestion, factRequestsWorkQuestion, priorityLevelQuestion, workNeedsNewActionQuestion } from "../../../llm/decision/questions/index.js";
 import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { extractWorkWriting, proposalReasonWriting, rewriteTaskWriting, taskDraftWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
@@ -648,11 +648,12 @@ const owned = (open: boolean) =>
     yield* (yield* TaskStore).save(open ? task : yield* complete(task, { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
     yield* routings.save({ ...(yield* route(yield* startRouting("x1", { kind: "sync" }), { kind: "agent" }, "既存の Task の事実にする", "j")), id: "x1" });
   });
-/** アプリの取り込み 1 回（ipc の syncOnce と同じく、やり直しを先にしてから取り込む） */
+/** アプリの取り込み 1 回と、そのあとの振り分け（ipc の syncOnce と routeOnce） */
 const round = Effect.gen(function* () {
   const runner = yield* SyncRunner;
-  yield* runner.retryPending();
-  return yield* runner.runOnce();
+  const outcomes = yield* runner.runOnce();
+  yield* runner.routePending(() => Effect.void);
+  return outcomes;
 });
 const nextRound = Effect.gen(function* () {
   yield* TestClock.adjust(Duration.minutes(1));
@@ -666,6 +667,89 @@ const statusOf = (id: string) =>
     return Option.map(yield* routings.find(id), (r) => r.status);
   });
 const rewriteTo = (brief: string) => ({ [rewriteTaskWriting.purpose]: () => answered({ title: null, brief, plan: null }) });
+
+const createsTask: AiScripts = {
+  decisions: { ...noPriority, [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.05) }), [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }) },
+  generation: {
+    [extractWorkWriting.purpose]: () => answered({ works: [{ title: "PR #42 をレビューする", detail: "x", due: null }] }),
+    [taskDraftWriting.purpose]: () => answered({ title: "PR #42 をレビューする", brief: "x", due: null }),
+    "plan.draft": () => unanswered("Refused"),
+  },
+};
+let asked = 0;
+const issue: ObservedChange = { ...pr, item: { ...pr.item, externalId: "issue7", uri: "github://me@github.com/acme/app/issues/7" } } as ObservedChange;
+
+describe("振り分けを取り込みから切り離す（1 件に AI を何度も呼ぶので、待つと取り込みも画面も止まる）", () => {
+  it.effect("取り込みは振り分けを待たずに、事実を未振り分けで置いてカーソルを進める", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const [outcome] = yield* (yield* SyncRunner).runOnce();
+      assert.strictEqual(outcome?.result, "取り込めた");
+      assert.deepStrictEqual(Option.getOrThrow(yield* syncs.find("github-work")).cursor, { since: "x" });
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("未振り分け"));
+      assert.deepStrictEqual(yield* (yield* TaskStore).listForBoard(), []);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: { since: "x" } }), undefined, createsTask))));
+
+  it.effect("未振り分けの事実は 1 件ずつ振り分け、振り分けるたびに変わった Task を知らせる", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      const told: Array<ReadonlyArray<string>> = [];
+      yield* runner.routePending((changed) => Effect.sync(() => void told.push(changed)));
+      assert.deepStrictEqual([yield* statusOf("x1"), yield* statusOf("x2")], [Option.some("振り分けた"), Option.some("振り分けた")]);
+      assert.deepStrictEqual(told.map((ids) => ids.length), [1, 1]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr, issue], nextCursor: { since: "x" } }), undefined, createsTask))));
+
+  it.effect("AI に届かずに振り分けられなかった事実は、知らせない", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      let told = 0;
+      yield* runner.routePending(() => Effect.sync(() => void (told += 1)));
+      assert.deepStrictEqual([yield* statusOf("x1"), told], [Option.some("未振り分け"), 0]);
+    }).pipe(
+      Effect.provide(
+        layerWith(() => Effect.succeed({ changes: [pr], nextCursor: { since: "x" } }), undefined, {
+          ...createsTask,
+          decisions: { ...createsTask.decisions, [factRequestsWorkQuestion.purpose]: unreachable },
+        }),
+      ),
+    ));
+it.effect("AI に届かなかったら、その回の残りの事実は振り分けに行かない（届かないあいだ AI を呼び続けないため）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      yield* runner.routePending(() => Effect.void);
+      assert.strictEqual(asked, 1);
+    }).pipe(
+      Effect.provide(
+        layerWith(() => Effect.succeed({ changes: [pr, issue], nextCursor: { since: "x" } }), undefined, {
+          ...createsTask,
+          decisions: { ...createsTask.decisions, [factRequestsWorkQuestion.purpose]: () => ((asked += 1), unreachable()) },
+        }),
+      ),
+    ));
+it.effect("振り分けの記録がないまま止まった事実（前の版で振り分ける前にアプリを閉じた）は、変わっていなくても未振り分けで置く", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      assert.isTrue(Option.isNone(yield* routings.find("x1")));
+      yield* TestClock.adjust(Duration.minutes(1));
+      yield* runner.runOnce();
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("未振り分け"));
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr], [pr]), undefined, createsTask, undefined, undefined, (real) => {
+          let calls = 0;
+          return { ...real, deliver: (ingested) => (++calls === 1 ? Effect.succeed([]) : real.deliver(ingested)) };
+        }),
+      ),
+    ));
+});
 
 describe("取り込みの繰り返しから、届いた事実を Task と振り分けに回す", () => {
   it.effect("AI に届かずに未振り分けで置いた事実は、中身が変わらなくても、次の同期で振り分ける", () =>
@@ -704,13 +788,15 @@ describe("取り込みの繰り返しから、届いた事実を Task と振り�
       ),
     ));
 
-  it.effect("AI に届かずに受け取れなかった変化は、中身が変わらなくても、次の同期で受け取り直す", () =>
+  it.effect("AI に届かずに受け取れなかった変化は、中身が変わらなくても、振り分けの回で受け取り直す", () =>
     Effect.gen(function* () {
       yield* owned(true);
       yield* round;
-      yield* nextRound;
+      yield* TestClock.adjust(Duration.minutes(1));
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
       assert.strictEqual((yield* taskT1).brief, null);
-      yield* nextRound;
+      yield* runner.routePending(() => Effect.void);
       assert.strictEqual((yield* taskT1).brief, "merge された");
     }).pipe(
       Effect.provide(
