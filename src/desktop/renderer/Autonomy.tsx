@@ -85,7 +85,13 @@ export function Autonomy(props: { rows: ReadonlyArray<AutonomyView>; onInbox: (c
                               </label>
                             ))}
                           </span>
-                          {row.limit === null && <span className="ui-sub">既定</span>}
+                          {row.limit === null ? (
+                            <span className="ui-sub">既定</span>
+                          ) : (
+                            <button type="button" className="ui-text-button" onClick={() => void props.onInbox({ _tag: "SetOperationLimit", operation: row.operation, limit: null })}>
+                              既定に戻す
+                            </button>
+                          )}
                         </span>
                       )}
                     </td>

@@ -182,6 +182,15 @@ describe("自動でやってよい範囲", () => {
     );
   });
 
+  it("一度選んだ操作は「既定に戻す」で決めていないに戻せる（決めていない操作には出さない）", async () => {
+    const { inboxSent } = setup({ autonomy: rows });
+    const comment = screen.getByRole("radiogroup", { name: "issue・PR にコメントするを承認なしでやるか" }).closest("tr")!;
+    const merge = screen.getByRole("radiogroup", { name: "PR を merge するを承認なしでやるか" }).closest("tr")!;
+    assert.isNull(within(merge).queryByRole("button", { name: "既定に戻す" }));
+    fireEvent.click(within(comment).getByRole("button", { name: "既定に戻す" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "SetOperationLimit", operation: "github.issue_comment", limit: null }]));
+  });
+
   it("操作は Source ごとにまとめて出す（Claude Code の操作は Claude Code の見出しにまとめる）", () => {
     setup({ autonomy: rows });
     const table = within(screen.getByRole("table"));

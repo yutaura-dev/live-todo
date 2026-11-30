@@ -450,6 +450,5 @@ export const SETUP_NOTES = [
 ];
 
 export const SETTINGS_QUESTIONS = [
-  "自動でやってよい範囲を 2 択で見せると、「決めていない（既定）」に戻す操作がなくなる。spec の clearOperationLimit を画面から使えるようにする必要はあるか？",
   "自動でやってよい範囲を、アカウントごとではなく PC で 1 つにしているが、会社の GitHub と私用の GitHub で変えたくならないか？",
 ];
