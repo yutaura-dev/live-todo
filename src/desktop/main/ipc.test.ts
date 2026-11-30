@@ -19,7 +19,7 @@ import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { sequentialIds, TaskService } from "./task-service.js";
 
-const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live({}), writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
+const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live, writer: (stores) => WriteProvider.live().pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
 
 // 取り込みの回は AI 設定が使えるときだけ動くので、回の中身を確かめるテストでは使えるにする
 const aiActive = Effect.gen(function* () {
@@ -49,7 +49,9 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
   it.effect("AI 設定の操作も、形を確かめる", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "everything", option: "x" }), { ok: false, reason: "操作の形が正しくありません" });
-      assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions" }), { ok: false, reason: "テストでは AI につながない" });
+      assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions" }), { ok: false, reason: "OpenAI の API キーを入れてください" });
+      assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions", apiKey: "sk-test" }), { ok: false, reason: "テストでは AI につながない" });
+      assert.deepStrictEqual(yield* handleAiCommand({ _tag: "ConfigureAi", use: "decisions", option: "openai-decisions", apiKey: 42 }), { ok: false, reason: "操作の形が正しくありません" });
     }).pipe(Effect.provide(layer)));
 
   it.effect("書き込みを頼む操作は、書き込みの口に渡す（ない Task なら断る）", () =>
@@ -135,7 +137,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const accounts = yield* AccountService;
       const forgotten: string[] = [];
       const reply = yield* handleInbox({ _tag: "RemoveAccount", id: "github-me" }).pipe(
-        Effect.provideService(AccountService, AccountService.of({ ...accounts, remove: () => Effect.succeed({ ok: true, value: { id: "github-me", label: "me", origin: "github://me@github.com", status: "外した", problem: null, secrets: [] } } as const) })),
+        Effect.provideService(AccountService, AccountService.of({ ...accounts, remove: () => Effect.succeed({ ok: true, value: { id: "github-me", label: "me", origin: "github://me@github.com", status: "外した", problem: null, secret: "まだ" } } as const) })),
         Effect.provideService(WriteService, WriteService.of({ ...writes, forgetAccount: (origin) => Effect.sync(() => void forgotten.push(origin)) })),
       );
       assert.deepStrictEqual([reply.ok, forgotten], [true, ["github://me@github.com"]]);

@@ -59,7 +59,7 @@ const clientLayer = (token: string) => GitHubClientLive({ token: Redacted.make(t
 
 /**
  * トークンの持ち主を確かめる（つなぐときの認証の確かめ）。401 なら none。
- * ネットワーク・回数の上限・5xx は失敗のまま返す（none に潰すと、トークンは正しいのに .env.local を疑わせるため）
+ * ネットワーク・回数の上限・5xx は失敗のまま返す（none に潰すと、トークンは正しいのに、入れ直すよう案内してしまうため）
  */
 export const viewerOf = Effect.gen(function* () {
   const client = yield* GitHubClient;

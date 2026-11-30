@@ -9,7 +9,10 @@ import { ensure } from "@yutaura/live-spec";
  * - Generation: 文章を伴う Structured Output（Task の説明・計画を作る。Agent の成果物も入力にする）
  * - Agent: 複雑な作業・調査（Claude Code・Codex・agy・OpenCode・pi code など）。計画の中の Action Item から頼まれたときだけ動き、Task は直接変えない
  * 3 つとも設定して確かめるまで、アプリは使えない。どれかの認証が通らなくなったら、直すまでアプリ全体を使えない（同期・判定・AI の作業を止める）。
- * 会社の PC には、会社が許可したものだけを設定する（charter の前提と制約）。認証情報（API キー）は .env.local に置き、renderer には渡さない。
+ * 会社の PC には、会社が許可したものだけを設定する（charter の前提と制約）。
+ * 認証情報（API キー）は設定画面で受け取り、safeStorage（macOS のキーチェーン）で暗号化してアプリのデータに預かる。renderer には返さない（預かっているかだけを見せる）。
+ * キーはプロバイダごとに 1 つ預かる（Decisions と Generation で同じプロバイダを選んだら、入れるのは 1 回）。キーチェーンが使えなければ預からない（平文では保存しない）。
+ * 開発のときは、環境変数（LIVE_TODO_SECRET_<名前>）があればそちらを、預かったキーより先に使う。
  * Decisions の閾値は固定で、判定ごとに決める（architecture.md）。設定には持たない。
  */
 export type AiSettings = {
@@ -52,10 +55,20 @@ export function initial(actor: Actor): AiSettings {
  * 使い道を 1 つ設定する・選び直す・直す（どれを使うかを選び、認証を確かめて通ったときだけ）
  *
  * 3 つとも設定して確かめたら、アプリを使えるようにする。認証が通らなかった使い道を直したときも、使えるようにする。
+ * キーの要る AI は、そのプロバイダのキーを預かっているか、いま入れたときだけ確かめる。いま入れたキーは、確かめて通ったときだけ預かる（通らなければ預からず、前のキーのまま）。
+ * キーを差し替えたら、同じキーを使うほかの使い道も新しいキーでつなぎ直す。
  * 使えないあいだに、認証が通らなかったのとは別の使い道だけを設定し直しても、使えないのまま（通らない使い道が残っているので）。
  */
-export function configure(settings: AiSettings, actor: Actor, use: "decisions" | "generation" | "agent", check: "通った" | "通らない"): AiSettings {
+export function configure(
+  settings: AiSettings,
+  actor: Actor,
+  use: "decisions" | "generation" | "agent",
+  key: "預かっている" | "いま入れた" | "要らない" | "ない" | "預けられない",
+  check: "通った" | "通らない",
+): AiSettings {
   ensure(actor.kind === "user", "ユーザーだけ");
+  ensure(key !== "ない", "API キーを預かっているか、いま入れたときだけ（キーの要らない AI は除く）");
+  ensure(key !== "預けられない", "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）");
   ensure(check === "通った", "認証を確かめて通ったときだけ");
   const uses = { ...settings.uses, [use]: CHOICES[use] };
   const complete = uses.decisions !== null && uses.generation !== null && uses.agent !== null;
@@ -84,7 +97,14 @@ export function reject(settings: AiSettings, actor: Actor): AiSettings {
 }
 
 export const inputs = {
-  configure: { Decisions: ["decisions", "通った"], Generation: ["generation", "通った"], Agent: ["agent", "通った"], 通らない: ["decisions", "通らない"] },
+  configure: {
+    Decisions: ["decisions", "いま入れた", "通った"],
+    Generation: ["generation", "預かっている", "通った"],
+    Agent: ["agent", "要らない", "通った"],
+    通らない: ["decisions", "いま入れた", "通らない"],
+    キーがない: ["generation", "ない", "通った"],
+    預けられない: ["decisions", "預けられない", "通った"],
+  },
 };
 
 export const invariants = {
@@ -106,6 +126,8 @@ export const scenarios = {
   "3 つとも設定したら、アプリを使えるようになる": [
     { do: initial, by: "アプリ", expect: { status: "初期設定中" } },
     { do: configure, by: "ユーザー", input: "通らない", denied: "認証を確かめて通ったときだけ" },
+    { do: configure, by: "ユーザー", input: "キーがない", denied: "API キーを預かっているか、いま入れたときだけ（キーの要らない AI は除く）" },
+    { do: configure, by: "ユーザー", input: "預けられない", denied: "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）" },
     { do: configure, by: "アプリ", input: "Decisions", denied: "ユーザーだけ" },
     { do: configure, by: "ユーザー", input: "Decisions", expect: { status: "初期設定中" } },
     { do: reject, by: "アプリ", denied: "使えるときだけ" },

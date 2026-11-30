@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Redacted, Schema } from "effect";
 import { AiCommand, Command, InboxCommand, type InboxView, Query, RecurringCommand, type RecurringScreen, type Reply } from "../shared/api.js";
 import { RecurringService } from "./recurring/recurring-service.js";
 import { ProposalService } from "./proposals/proposal-service.js";
@@ -64,7 +64,7 @@ export const handleAiCommand = (raw: unknown) =>
       Effect.matchEffect({
         onFailure: () => Effect.succeed({ ok: false, reason: "操作の形が正しくありません" } as const),
         onSuccess: (command) =>
-          settings.configure(command.use, command.option).pipe(
+          settings.configure(command.use, command.option, command.apiKey === undefined ? undefined : Redacted.make(command.apiKey)).pipe(
             // 使えるようになったら、AI 設定がないあいだ未判定のまま置いた優先度を決め直す（返事は待たせない）
             Effect.tap((reply) => (reply.ok && reply.value.status === "使える" ? Effect.forkDetach(tasks.refreshAll()) : Effect.void)),
           ),
@@ -128,15 +128,15 @@ export const handleInbox = (raw: unknown) =>
             : command._tag === "RouteFact"
               ? yield* proposals.routeFact(command.id, command.to)
               : command._tag === "AddGitHubAccount"
-                ? yield* accounts.addGitHub({ key: command.key, label: command.label })
+                ? yield* accounts.addGitHub({ key: command.key, label: command.label, token: Redacted.make(command.token) })
                 : command._tag === "AddGmailAccount"
                   ? yield* accounts.addGmail({ key: command.key, label: command.label })
                 : command._tag === "AddSlackAccount"
-                  ? yield* accounts.addSlack({ key: command.key, label: command.label, workspace: command.workspace, userAgent: command.userAgent })
+                  ? yield* accounts.addSlack({ key: command.key, label: command.label, workspace: command.workspace, userAgent: command.userAgent, token: Redacted.make(command.token), cookie: Redacted.make(command.cookie) })
                 : command._tag === "RemoveAccount"
                   ? yield* accounts.remove(command.id).pipe(Effect.tap((reply) => (reply.ok ? writes.forgetAccount(reply.value.origin) : Effect.void)))
                 : command._tag === "ReconnectAccount"
-                  ? yield* accounts.reconnect(command.id)
+                  ? yield* accounts.reconnect(command.id, { ...(command.token === undefined ? {} : { token: Redacted.make(command.token) }), ...(command.cookie === undefined ? {} : { cookie: Redacted.make(command.cookie) }) })
                 : command._tag === "ConfirmRemoval"
                   ? yield* (yield* SyncRunner).confirmRemoval(command.id)
                 : command._tag === "RejectRemoval"

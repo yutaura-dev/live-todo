@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Option } from "effect";
+import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import * as AccountSpec from "../../../../specs/account.spec.ts";
 import * as RoutingSpec from "../../../../specs/routing.spec.ts";
@@ -25,7 +25,8 @@ import { Receiver } from "../ingest/receiver.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { Planner } from "../plan/planner.js";
-import { AccountService, accounts, githubSecretOf } from "./account-service.js";
+import { AccountService, accounts } from "./account-service.js";
+import { SecretVault } from "../secrets/secret-vault.js";
 import { SourceFetchError, SourceGateway } from "./gateway.js";
 import { backoffAfter, SyncRunner, syncs } from "./sync-runner.js";
 import * as SyncSpec from "../../../../specs/sync.spec.ts";
@@ -56,7 +57,7 @@ function layerWith(
   const gateway = Layer.succeed(SourceGateway, SourceGateway.of({ githubViewer: () => (Effect.isEffect(viewer) ? viewer : Effect.succeed(viewer)), gmailEmail: () => Effect.sync(() => (typeof gmailEmail === "function" ? gmailEmail() : gmailEmail)), slackUser: () => Effect.sync(() => (typeof slackUser === "function" ? slackUser() : slackUser)), fetch: (_account, cursor) => fetch(cursor) }));
   const ai = scripts === undefined ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(decisionsTest({ [blocksOthersQuestion.purpose]: () => ({ blocksOthers: probability(0.1) }), ...scripts.decisions }).layer, generationTest(scripts.generation).layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
-  const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway).pipe(Layer.provideMerge(stores));
+  const core = Layer.mergeAll(prioritizer, sequentialIds("x"), gateway, SecretVault.memory()).pipe(Layer.provideMerge(stores));
   const deps = Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)));
   const router = Router.layer.pipe(Layer.provideMerge(deps));
   const ingestor = Ingestor.layer.pipe(Layer.provide(deps));
@@ -65,37 +66,39 @@ function layerWith(
   return Layer.mergeAll(SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(deps, ingestor, delivery))), AccountService.layer.pipe(Layer.provide(deps))).pipe(Layer.provideMerge(router));
 }
 
+const slackSession = { token: Redacted.make("xoxc-test"), cookie: Redacted.make("xoxd-test") };
+
 const start = Effect.gen(function* () {
   yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
-  return yield* (yield* AccountService).addGitHub({ key: "work", label: "会社の GitHub" });
+  return yield* (yield* AccountService).addGitHub({ key: "work", label: "会社の GitHub", token: Redacted.make("ghp_test") });
 });
 
 const loggedInAs = { email: "a@example.com", login: "a" };
 
 describe("アカウントを足してつなぐ", () => {
-  it.effect("Slack のアカウントは、.env.local のセッションで持ち主を確かめ、ワークスペースで origin を決める", () =>
+  it.effect("Slack のアカウントは、入れたセッションで持ち主を確かめ、ワークスペースで origin を決める", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
-      const reply = yield* (yield* AccountService).addSlack({ key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" });
-      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secrets: reply.value.secrets } : reply, {
+      const reply = yield* (yield* AccountService).addSlack({ key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0", ...slackSession });
+      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secret: reply.value.secret } : reply, {
         id: "slack-acme",
         origin: "slack://acme.slack.com",
         status: "つないでいる",
-        secrets: ["LIVE_TODO_SECRET_SLACK_ACME_TOKEN", "LIVE_TODO_SECRET_SLACK_ACME_COOKIE"],
+        secret: "預かっている",
       });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 
-  it.effect("Slack のセッションが通らなければ、どの名前を確かめればよいかを返す", () =>
+  it.effect("Slack のセッションが通らなければ、何を確かめて入れ直せばよいかを返す", () =>
     Effect.gen(function* () {
-      assert.deepStrictEqual(yield* (yield* AccountService).addSlack({ key: "acme", label: "x", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" }), {
+      assert.deepStrictEqual(yield* (yield* AccountService).addSlack({ key: "acme", label: "x", workspace: "acme.slack.com", userAgent: "Mozilla/5.0", ...slackSession }), {
         ok: false,
-        reason: "Slack のセッションが通りません。.env.local の LIVE_TODO_SECRET_SLACK_ACME_TOKEN と LIVE_TODO_SECRET_SLACK_ACME_COOKIE、ワークスペースのドメイン、User-Agent を確かめてください",
+        reason: "Slack のセッションが通りません。トークンと Cookie、ワークスペースのドメイン、User-Agent を確かめて、入れ直してください（入れたセッションは預かっていません）",
       });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, Option.none()))));
 
   it.effect("Slack のワークスペースのドメインでなければ断る", () =>
     Effect.gen(function* () {
-      assert.deepStrictEqual(yield* (yield* AccountService).addSlack({ key: "acme", label: "x", workspace: "evil.example.com", userAgent: "Mozilla/5.0" }), { ok: false, reason: "ワークスペースのドメインは <名前>.slack.com の形で書いてください" });
+      assert.deepStrictEqual(yield* (yield* AccountService).addSlack({ key: "acme", label: "x", workspace: "evil.example.com", userAgent: "Mozilla/5.0", ...slackSession }), { ok: false, reason: "ワークスペースのドメインは <名前>.slack.com の形で書いてください" });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 
   it.effect("ほかのアカウントが使っている名前では、ログイン先が違っても足さず、前のアカウントを上書きしない", () =>
@@ -127,9 +130,9 @@ describe(specOf(AccountSpec.connect) + "（アカウントを足してつなぐ�
     Effect.gen(function* () {
       loggedInAs.login = "a";
       const service = yield* AccountService;
-      yield* service.addGitHub({ key: "work", label: "a の GitHub" });
+      yield* service.addGitHub({ key: "work", label: "a の GitHub", token: Redacted.make("ghp_test") });
       loggedInAs.login = "b";
-      const reply = yield* service.addGitHub({ key: "work", label: "b の GitHub" });
+      const reply = yield* service.addGitHub({ key: "work", label: "b の GitHub", token: Redacted.make("ghp_test") });
       const kept = Option.map(yield* accounts.find("github-work"), (a) => a.origin);
       assert.deepStrictEqual([reply, kept], [{ ok: false, reason: "その名前は、ほかのアカウントが使っています" }, Option.some("github://a@github.com")]);
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), Effect.sync(() => Option.some({ login: loggedInAs.login, teams: [] }))))));
@@ -137,17 +140,17 @@ describe(specOf(AccountSpec.connect) + "（アカウントを足してつなぐ�
   it.effect("トークンの持ち主で origin を決め、つないでいるにする", () =>
     Effect.gen(function* () {
       const reply = yield* start;
-      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secrets: reply.value.secrets } : reply, {
+      assert.deepStrictEqual(reply.ok ? { id: reply.value.id, origin: reply.value.origin, status: reply.value.status, secret: reply.value.secret } : reply, {
         id: "github-work",
         origin: "github://me@github.com",
         status: "つないでいる",
-        secrets: ["LIVE_TODO_SECRET_GITHUB_WORK_TOKEN"],
+        secret: "預かっている",
       });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 
-  it.effect("トークンが通らなければ、どの名前を確かめればよいかを返す", () =>
+  it.effect("トークンが通らなければ、確かめて入れ直すよう返す", () =>
     Effect.gen(function* () {
-      assert.deepStrictEqual(yield* start, { ok: false, reason: `トークンが通りません。.env.local の ${githubSecretOf("work")} を確かめてください` });
+      assert.deepStrictEqual(yield* start, { ok: false, reason: "トークンが通りません。GitHub でトークンを確かめて、入れ直してください（入れたトークンは預かっていません）" });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), Option.none()))));
 
   it.effect("GitHub に届かなかったときは、トークンを疑わせずに、届かなかったことを返す", () =>
@@ -158,7 +161,7 @@ describe(specOf(AccountSpec.connect) + "（アカウントを足してつなぐ�
   it.effect("同じ GitHub のアカウントは、二度足せない", () =>
     Effect.gen(function* () {
       yield* start;
-      assert.deepStrictEqual(yield* (yield* AccountService).addGitHub({ key: "work2", label: "x" }), { ok: false, reason: "同じ GitHub のアカウントを、もう足しています" });
+      assert.deepStrictEqual(yield* (yield* AccountService).addGitHub({ key: "work2", label: "x", token: Redacted.make("ghp_test") }), { ok: false, reason: "同じ GitHub のアカウントを、もう足しています" });
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 });
 
@@ -167,12 +170,12 @@ describe(specOf(AccountSpec.restore), () => {
     Effect.gen(function* () {
       yield* start;
       yield* (yield* AccountService).remove("github-work");
-      const again = yield* (yield* AccountService).addGitHub({ key: "other", label: "戻した" });
+      const again = yield* (yield* AccountService).addGitHub({ key: "other", label: "戻した", token: Redacted.make("ghp_test") });
       assert.deepStrictEqual(again.ok ? [again.value.id, again.value.status] : again, ["github-work", "つないでいる"]);
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 });
 
-const slackAccount = { key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" };
+const slackAccount = { key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0", ...slackSession };
 
 describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Slack のセッション。ADR-0010）", () => {
   it.effect("User-Agent が空なら断り、セッションを Slack に送らない（違う User-Agent は全端末のログアウトを招くので fail closed）", () => {
@@ -201,17 +204,17 @@ describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Sla
 });
 
 describe(specOf(AccountSpec.reject) + "（Slack のセッション）", () => {
-  it.effect("Slack のセッションが通らなくなったら、セッションが切れたとしてつなぎ直しが要るにし、トークンと Cookie の両方の名前を見せる", () =>
+  it.effect("Slack のセッションが通らなくなったら、セッションが切れたとしてつなぎ直しが要るにする（預かっているかは見せるが、値は見せない）", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
       const service = yield* AccountService;
       yield* service.addSlack(slackAccount);
       yield* (yield* SyncRunner).runOnce();
       const view = (yield* service.list()).find((account) => account.id === "slack-acme");
-      assert.deepStrictEqual(view === undefined ? null : { status: view.status, problem: view.problem, secrets: view.secrets }, {
+      assert.deepStrictEqual(view === undefined ? null : { status: view.status, problem: view.problem, secret: view.secret }, {
         status: "つなぎ直しが要る",
         problem: "セッションが切れた",
-        secrets: ["LIVE_TODO_SECRET_SLACK_ACME_TOKEN", "LIVE_TODO_SECRET_SLACK_ACME_COOKIE"],
+        secret: "預かっている",
       });
     }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))))));
 });
@@ -400,7 +403,7 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
   const reconnect = Effect.gen(function* () {
     const service = yield* AccountService;
     yield* service.remove("github-work");
-    return yield* service.addGitHub({ key: "work", label: "会社の GitHub" });
+    return yield* service.addGitHub({ key: "work", label: "会社の GitHub", token: Redacted.make("ghp_test") });
   });
 
   it.effect(specOf(SyncSpec.resume) + "：トークンが通らずに止まったアカウントを外し、tick を挟まずに足し直すと、次の回で取り込む", () =>
@@ -628,7 +631,7 @@ describe("つなぎ直す（account.spec の connect と、sync.spec の resume�
       yield* start;
       const account = Option.getOrThrow(yield* accounts.find("github-work"));
       yield* accounts.save({ ...account, status: "つなぎ直しが要る", problem: "トークンが切れた", scope: { ...(account.scope as object), login: "someone-else" } });
-      assert.deepStrictEqual(yield* (yield* AccountService).reconnect("github-work"), { ok: false, reason: `トークンが通りません。.env.local の ${githubSecretOf("work")} を確かめてください` });
+      assert.deepStrictEqual(yield* (yield* AccountService).reconnect("github-work"), { ok: false, reason: "預かっているトークンが通りません。新しいトークンを入れて、つなぎ直してください" });
       assert.strictEqual(Option.getOrThrow(yield* accounts.find("github-work")).status, "つなぎ直しが要る");
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
 
@@ -659,7 +662,7 @@ describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Sla
   });
   const addSlack = Effect.gen(function* () {
     yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
-    yield* (yield* AccountService).addSlack({ key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0" });
+    yield* (yield* AccountService).addSlack({ key: "acme", label: "会社の Slack", workspace: "acme.slack.com", userAgent: "Mozilla/5.0", ...slackSession });
     yield* needsReconnect;
   });
   const statusOfSlack = Effect.map(accounts.find("slack-acme"), (found) => Option.getOrThrow(found).status);
@@ -703,13 +706,13 @@ describe(specOf(AccountSpec.connect, "認証が通ったときだけ") + "（Sla
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }))));
   });
 
-  it.effect("セッションが通らなければ、つながず、確かめる名前を返す（セッションの中身は出さない）", () => {
+  it.effect("セッションが通らなければ、つながず、入れ直すよう返す（セッションの中身は出さない）", () => {
     const world = { ok: true };
     return Effect.gen(function* () {
       yield* addSlack;
       world.ok = false;
       const reply = yield* (yield* AccountService).reconnect("slack-acme");
-      assert.deepStrictEqual([reply, yield* statusOfSlack], [{ ok: false, reason: "Slack のセッションが通りません。.env.local の LIVE_TODO_SECRET_SLACK_ACME_TOKEN と LIVE_TODO_SECRET_SLACK_ACME_COOKIE を確かめてください" }, "つなぎ直しが要る"]);
+      assert.deepStrictEqual([reply, yield* statusOfSlack], [{ ok: false, reason: "預かっている Slack のセッションが通りません。ブラウザの新しいセッション（トークンと Cookie）を入れて、つなぎ直してください" }, "つなぎ直しが要る"]);
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null }), undefined, undefined, undefined, () => (world.ok ? Option.some({ userId: "U0", team: "acme" }) : Option.none()))));
   });
 });

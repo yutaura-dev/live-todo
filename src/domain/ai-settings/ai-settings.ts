@@ -30,11 +30,15 @@ const guard = (operation: string) => (holds: boolean, reason: string) => (holds 
 export const initialSettings: AiSettings = { status: "初期設定中", uses: { decisions: null, generation: null, agent: null }, problem: null };
 
 /** 使い道を 1 つ設定する・選び直す・直す。3 つとも設定して確かめたら使える（認証が通らなかったものを直したときも） */
+export type AiKey = "預かっている" | "いま入れた" | "要らない" | "ない" | "預けられない";
+
 const USE_KEY = { Decisions: "decisions", Generation: "generation", Agent: "agent" } as const satisfies Record<AiProblem["use"], AiUse>;
 
-export const configure = Effect.fn("AiSettings.configure")(function* (settings: AiSettings, actor: AiSettingsActor, use: AiUse, choice: Choice, check: "通った" | "通らない") {
+export const configure = Effect.fn("AiSettings.configure")(function* (settings: AiSettings, actor: AiSettingsActor, use: AiUse, choice: Choice, key: AiKey, check: "通った" | "通らない") {
   const ensure = guard("configure");
   yield* ensure(actor.kind === "user", "ユーザーだけ");
+  yield* ensure(key !== "ない", "API キーを預かっているか、いま入れたときだけ（キーの要らない AI は除く）");
+  yield* ensure(key !== "預けられない", "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）");
   yield* ensure(check === "通った", "認証を確かめて通ったときだけ");
   const uses = { ...settings.uses, [use]: choice };
   const complete = uses.decisions !== null && uses.generation !== null && uses.agent !== null;

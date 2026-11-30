@@ -12,9 +12,9 @@ const agent = { provider: "claude-code", model: null };
 const reasonOf = <A, E extends { readonly reason: string }>(effect: Effect.Effect<A, E>) => Effect.map(Effect.flip(effect), (error) => error.reason);
 
 const ready = Effect.gen(function* () {
-  const one = yield* configure(initialSettings, user, "decisions", decisions, "通った");
-  const two = yield* configure(one, user, "generation", generation, "通った");
-  return yield* configure(two, user, "agent", agent, "通った");
+  const one = yield* configure(initialSettings, user, "decisions", decisions, "いま入れた", "通った");
+  const two = yield* configure(one, user, "generation", generation, "預かっている", "通った");
+  return yield* configure(two, user, "agent", agent, "要らない", "通った");
 });
 
 describe("AI 設定を始める（spec の initial）", () => {
@@ -26,7 +26,7 @@ describe("AI 設定を始める（spec の initial）", () => {
 describe(specOf(Spec.configure), () => {
   it.effect("1 つ設定しただけでは、まだ初期設定中", () =>
     Effect.gen(function* () {
-      const settings = yield* configure(initialSettings, user, "decisions", decisions, "通った");
+      const settings = yield* configure(initialSettings, user, "decisions", decisions, "いま入れた", "通った");
       assert.deepStrictEqual({ status: settings.status, uses: settings.uses }, { status: "初期設定中", uses: { decisions, generation: null, agent: null } });
     }));
 
@@ -38,25 +38,38 @@ describe(specOf(Spec.configure), () => {
   it.effect("認証が通らなくなった使い道を直したら、また使える", () =>
     Effect.gen(function* () {
       const broken = yield* reject(yield* ready, app, { use: "Decisions", reason: "API キーが切れた" });
-      const fixed = yield* configure(broken, user, "decisions", decisions, "通った");
+      const fixed = yield* configure(broken, user, "decisions", decisions, "いま入れた", "通った");
       assert.deepStrictEqual({ status: fixed.status, problem: fixed.problem }, { status: "使える", problem: null });
     }));
 
   it.effect(specOf(Spec, { scenario: "どれかの認証が通らなくなったら、直すまでアプリ全体を使えない" }) + "：通らなかったのとは別の使い道だけを設定し直しても、使えないのまま", () =>
     Effect.gen(function* () {
       const broken = yield* reject(yield* ready, app, { use: "Decisions", reason: "API キーが切れた" });
-      const other = yield* configure(broken, user, "generation", generation, "通った");
+      const other = yield* configure(broken, user, "generation", generation, "預かっている", "通った");
       assert.deepStrictEqual({ status: other.status, problem: other.problem }, { status: "使えない", problem: { use: "Decisions", reason: "API キーが切れた" } });
     }));
 
   it.effect(specOf(Spec.configure, "ユーザーだけ"), () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* reasonOf(configure(initialSettings, app, "decisions", decisions, "通った")), "ユーザーだけ");
+      assert.strictEqual(yield* reasonOf(configure(initialSettings, app, "decisions", decisions, "いま入れた", "通った")), "ユーザーだけ");
+    }));
+
+  it.effect(specOf(Spec.configure, "API キーを預かっているか、いま入れたときだけ（キーの要らない AI は除く）"), () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* reasonOf(configure(initialSettings, user, "generation", generation, "ない", "通った")), "API キーを預かっているか、いま入れたときだけ（キーの要らない AI は除く）");
+    }));
+
+  it.effect(specOf(Spec.configure, "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）"), () =>
+    Effect.gen(function* () {
+      assert.strictEqual(
+        yield* reasonOf(configure(initialSettings, user, "decisions", decisions, "預けられない", "通った")),
+        "いま入れたキーを預けられるときだけ（キーチェーンが使えなければ、平文で保存せず使わない）",
+      );
     }));
 
   it.effect(specOf(Spec.configure, "認証を確かめて通ったときだけ"), () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* reasonOf(configure(initialSettings, user, "decisions", decisions, "通らない")), "認証を確かめて通ったときだけ");
+      assert.strictEqual(yield* reasonOf(configure(initialSettings, user, "decisions", decisions, "いま入れた", "通らない")), "認証を確かめて通ったときだけ");
     }));
 });
 

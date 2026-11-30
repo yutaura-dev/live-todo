@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { app, BrowserWindow, ipcMain } from "electron";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -19,6 +19,8 @@ import { AgentService } from "./agent/agent-service.js";
 import { AiSettingsService } from "./ai/ai-settings-service.js";
 import { ClaudeCodeRunner } from "./agent/claude-code-runner.js";
 import { FixWorkspace } from "./agent/fix-workspace.js";
+import { safeStorageCipher } from "./secrets/safe-storage.js";
+import { SecretVault } from "./secrets/secret-vault.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { TaskIds, TaskService } from "./task-service.js";
@@ -26,9 +28,6 @@ import { TaskIds, TaskService } from "./task-service.js";
 // 今のアプリ（live-todo.db）とは別のファイルにする（作り直しの間、両方を並べて動かせるように）
 const DATABASE_FILE = "live-todo-store.db";
 
-// API キーは .env.local に置く（ai-settings.spec）。dev ではリポジトリの直下にある
-const ENV_LOCAL = join(import.meta.dirname, "../../.env.local");
-if (existsSync(ENV_LOCAL)) process.loadEnvFile(ENV_LOCAL);
 
 const commandSucceeds = (command: string, args: ReadonlyArray<string>) =>
   Effect.callback<boolean>((resume) => {
@@ -47,17 +46,19 @@ const runtime = ManagedRuntime.make(
     }),
     calendar: Calendar.system,
     ids: TaskIds.random,
-    connector: liveConnector({ env: process.env, commandSucceeds }),
-    gateway: SourceGateway.live(process.env),
-    writer: (stores) => WriteProvider.live(process.env).pipe(Layer.provide(stores), Layer.provide(fixWorkspace)),
-    checker: (stores) => ConditionChecker.live(process.env).pipe(Layer.provide(stores)),
-    involved: (stores) => InvolvedProvider.live(process.env).pipe(Layer.provide(stores)),
+    // API キー・トークンは設定画面で受け取り、safeStorage で暗号化して預かる。環境変数 LIVE_TODO_SECRET_<名前> は開発用の上書き（ai-settings.spec・account.spec）
+    vault: (stores) => SecretVault.layer(process.env).pipe(Layer.provide(stores), Layer.provide(safeStorageCipher)),
+    connector: liveConnector({ commandSucceeds }),
+    gateway: SourceGateway.live,
+    writer: (stores) => WriteProvider.live().pipe(Layer.provide(stores), Layer.provide(fixWorkspace)),
+    checker: (stores) => ConditionChecker.live.pipe(Layer.provide(stores)),
+    involved: (stores) => InvolvedProvider.live.pipe(Layer.provide(stores)),
     workspace: fixWorkspace,
     agent: ClaudeCodeRunner.live({
       env: process.env,
       // Claude Code の会話は作業場所に結び付くので、Task ごとに決まった場所で動かす
       workRoot: join(app.getPath("userData"), "agent-work"),
-      // アプリのソースと .env.local（dev ではリポジトリの直下）を、直す作業の Bash から読ませない
+      // アプリのソース（dev ではリポジトリの直下。開発用の .env.local もある）を、直す作業の Bash から読ませない
       denyRead: [join(import.meta.dirname, "../..")],
       newSessionId: randomUUID,
       ensureDir: (path) => void mkdirSync(path, { recursive: true }),

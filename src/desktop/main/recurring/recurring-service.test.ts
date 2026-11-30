@@ -30,8 +30,8 @@ const layer = Layer.suspend(() =>
     calendar,
     ids: sequentialIds("t"),
     connector: AiConnector.unavailable,
-    gateway: SourceGateway.live({}),
-    writer: (stores) => WriteProvider.live({}).pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)),
+    gateway: SourceGateway.live,
+    writer: (stores) => WriteProvider.live().pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)),
     agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer,
   }),
 );

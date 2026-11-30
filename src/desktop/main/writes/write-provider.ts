@@ -1,9 +1,10 @@
-import { Context, Effect, Layer, Option, Schema } from "effect";
+import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { GitHubClient, type GitHubClientError } from "../../../sources/github/github-adapter.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { githubClient, isTokenRejected, locatePullRequest, rejectTokenOf } from "../sources/pull-request.js";
 import { agentRuns } from "../agent/agent-runs.js";
 import { FixWorkspace } from "../agent/fix-workspace.js";
+import { SecretVault } from "../secrets/secret-vault.js";
 import { inspectPush, PUSH_OPERATION } from "./push-fix.js";
 
 /** 書き込む前に確かめた、今の姿（版・書き込める状態・見せる説明） */
@@ -38,13 +39,13 @@ export class WriteProvider extends Context.Service<
   }
 >()("live-todo/desktop/WriteProvider") {
   /** client はテストで GitHub に問い合わせないための差し替え口（渡さなければ本物の GitHub に問い合わせる） */
-  static readonly live = (env: Readonly<Record<string, string | undefined>>, options: { readonly client?: (token: string) => Layer.Layer<GitHubClient> } = {}) =>
+  static readonly live = (options: { readonly client?: (token: Redacted.Redacted<string>) => Layer.Layer<GitHubClient> } = {}) =>
     Layer.effect(
       WriteProvider,
       Effect.gen(function* () {
         const docs = yield* DocumentStore;
         const workspace = yield* FixWorkspace;
-        const locate = locatePullRequest(env, docs);
+        const locate = locatePullRequest(yield* SecretVault, docs);
         const rejectToken = rejectTokenOf(docs);
         const RunRef = Schema.Struct({ runId: Schema.String });
         /** push する直した結果。頼んだ PR を直した、終わった作業のものだけ（ほかの PR を直した結果を push させない） */
@@ -95,7 +96,7 @@ export class WriteProvider extends Context.Service<
               const fix = yield* fixOf(subjectUri, params);
               // 承認したときの版（PR の head）が、直し始めたときの head と同じときだけ push する
               if (fix === null || target === null || version !== fix.headSha) return { ok: false, kind: "書き込み先のエラー", message: "push する直した結果が見つかりません" } as WriteOutcome;
-              return yield* workspace.push(fix, target.token).pipe(
+              return yield* workspace.push(fix, Redacted.value(target.token)).pipe(
                 Effect.as({ ok: true } as WriteOutcome),
                 Effect.catch((error) => Effect.succeed({ ok: false, kind: "書き込み先のエラー", message: error.message } as WriteOutcome)),
               );

@@ -99,7 +99,7 @@ revision が変わった → すぐ確認 / unknown が残る → 延ばさな�
 | 種類 | 置き場所 | 読み込み |
 |------|------|------|
 | アカウント・LLM Profile・フィルター | PC ごとの `config.json`（形式は `config.example.json`） | `src/app/config/app-config.ts`。読み込み時に項目同士の整合性まで検証する |
-| トークン・API キー | 今は環境変数 `LIVE_TODO_SECRET_<キー>`（`.env.local`）。Electron に載せるときに safeStorage に差し替える | `src/core/config/secret-store.ts`（`SecretStore`）。値は `Redacted` で持つ |
+| トークン・API キー | 設定画面で受け取り、Electron `safeStorage` で暗号化して、暗号文をアプリのデータ（`documents`）に預かる。renderer には返さない（預かっているかだけ）。safeStorage が使えなければ預からない。環境変数 `LIVE_TODO_SECRET_<キー>` は開発用の上書きで、あれば預かったものより先に使う | `src/desktop/main/secrets/secret-vault.ts`（`SecretVault`・`SecretCipher`）。値は `Redacted` で持つ |
 
 - アカウントごとに Source 名を分ける（`github:<id>`、見張りは `github:<id>:watch`）
 - アカウントが LLM Profile を省略したら `defaultLlmProfile` を使う。当面は PC 単位の 1 つで運用し、データ構造だけ先にアカウント単位にしてある（charter の前提と制約）
@@ -171,7 +171,7 @@ revision が変わった → すぐ確認 / unknown が残る → 延ばさな�
 | `pnpm-workspace.yaml` | pnpm の設定（供給網対策など） |
 | `.envrc` | `use flake` で devShell を有効化し、`dotenv_if_exists` で `.env` / `.env.local` を読み込む |
 | `.env` | 非秘匿の環境差分。gitignore |
-| `.env.local` | 秘匿値（API キー・トークン）。gitignore |
+| `.env.local` | 開発用の上書き（`LIVE_TODO_SECRET_<キー>`）だけを置く。アプリはこのファイルを読まない（設定画面で預かる）。gitignore |
 | `.env.example` | 上の 2 つの雛形。キーと説明だけを書く |
 | `.worktreeinclude` | worktree 作成時にコピーする gitignore 対象ファイルの一覧 |
 

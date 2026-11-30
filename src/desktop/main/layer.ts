@@ -29,29 +29,34 @@ import type { AgentRunner } from "../../llm/agent/agent.js";
 import { ConditionChecker } from "./watch/condition-checker.js";
 import { InvolvedProvider } from "./watch/involved.js";
 import { WatchService } from "./watch/watch-service.js";
+import { SecretVault } from "./secrets/secret-vault.js";
 
 /** main プロセスの層の組み立て（起動とテストで同じ形にする）。AI につなぐ口（connector）は、起動とテストで差し替える */
 export const desktopLayer = (options: {
   database: Layer.Layer<StoreDatabase>;
   calendar: Layer.Layer<Calendar>;
   ids: Layer.Layer<TaskIds>;
-  connector: Layer.Layer<AiConnector>;
-  gateway: Layer.Layer<SourceGateway>;
-  writer: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<WriteProvider>;
+  connector: Layer.Layer<AiConnector, never, SecretVault>;
+  gateway: Layer.Layer<SourceGateway, never, SecretVault>;
+  writer: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<WriteProvider, never, SecretVault>;
+  /** API キー・トークンの預かり先。渡さなければ、何も預かっていないところから始めるメモリの中のもの（テスト用） */
+  vault?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<SecretVault>;
   agent: Layer.Layer<AgentRunner>;
   /** 待つ条件を確かめる口。渡さなければ、どの条件も「分からない」にする（トークンを持たないので、外に問い合わせない） */
-  checker?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<ConditionChecker>;
+  checker?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<ConditionChecker, never, SecretVault>;
   /** 自分が関わっている対象の一覧と確かめ方。渡さなければ、一覧は取れず、確かめても分からないにする（外に問い合わせない） */
-  involved?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<InvolvedProvider>;
+  involved?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<InvolvedProvider, never, SecretVault>;
   /** 直す作業の作業場所。渡さなければ用意できない（直す作業は始まらずに止まる） */
   workspace?: Layer.Layer<FixWorkspace>;
 }) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, AiSettingsStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provide(options.database));
+  const vault = (options.vault ?? (() => SecretVault.memory()))(stores);
   const ai = AiServices.live;
-  const settings = AiSettingsService.layer.pipe(Layer.provide(Layer.mergeAll(stores, ai, options.connector)));
+  const connector = options.connector.pipe(Layer.provide(vault));
+  const settings = AiSettingsService.layer.pipe(Layer.provide(Layer.mergeAll(stores, ai, connector, vault)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provide(Layer.mergeAll(stores, options.calendar, ai)));
-  const core = Layer.mergeAll(stores, prioritizer, ai, options.ids, options.gateway, options.calendar);
-  const writer = options.writer(stores);
+  const core = Layer.mergeAll(stores, prioritizer, ai, options.ids, options.gateway.pipe(Layer.provide(vault)), options.calendar, vault);
+  const writer = options.writer(stores).pipe(Layer.provide(vault));
   const versions = TargetVersions.fromProvider.pipe(Layer.provide(writer));
   const base = Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(Layer.mergeAll(core, versions))));
   const router = Router.layer.pipe(Layer.provide(base));
@@ -60,10 +65,11 @@ export const desktopLayer = (options: {
   const delivery = Delivery.layer.pipe(Layer.provide(Layer.mergeAll(base, router, receiver)));
   const sync = SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(base, ingestor, delivery)));
   // Claude Code に頼んだときから元の項目が変わったかを、見張りと同じ確かめ方で見る
-  const involved = options.involved?.(stores) ?? InvolvedProvider.none;
+  const involved = options.involved?.(stores).pipe(Layer.provide(vault)) ?? InvolvedProvider.none;
   return Layer.mergeAll(
     // テストが保存した中身を確かめられるように、保存の層も出す（同じ DB を指すものが 1 つだけになるように）
     stores,
+    vault,
     // 取り込みの回が AI 設定が使えるかを見るので、つないだ AI も出す
     ai,
     TaskService.layer.pipe(Layer.provide(base)),
@@ -76,7 +82,7 @@ export const desktopLayer = (options: {
     RecurringService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.calendar))),
     WatchService.layer.pipe(
       Layer.provide(
-        Layer.mergeAll(base, ingestor, delivery, (options.checker ?? ((s) => ConditionChecker.live({}).pipe(Layer.provide(s))))(stores), involved),
+        Layer.mergeAll(base, ingestor, delivery, (options.checker ?? ((s) => ConditionChecker.live.pipe(Layer.provide(s))))(stores).pipe(Layer.provide(vault)), involved),
       ),
     ),
   );

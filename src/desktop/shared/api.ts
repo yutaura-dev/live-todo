@@ -184,7 +184,8 @@ export const AccountView = Schema.Struct({
   origin: Schema.String,
   status: Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]),
   problem: Schema.NullOr(Schema.String),
-  secrets: Schema.Array(Schema.String),
+  /** トークン・セッションを預かっているか（値は渡さない）。Gmail のようにアプリが預からないものは null */
+  secret: Schema.NullOr(Schema.Literals(["預かっている", "まだ"])),
   /** 取り込みの段階（一度に大量に消えて、ユーザーに確かめているか など） */
   syncStatus: Schema.optional(Schema.String),
   /** 続けて取り込めていないこと（sync.spec の判断表「取り込めないことを知らせるか」で知らせるときだけ） */
@@ -220,6 +221,8 @@ export type AutonomyView = typeof AutonomyView.Type;
 const RecurringText = Schema.String.check(Schema.isMaxLength(2000));
 export const RecurringInputSchema = Schema.Struct({ title: RecurringText, note: RecurringText, steps: Schema.Array(RecurringText).check(Schema.isMaxLength(50)), schedule: RecurringScheduleInput });
 const LatestChoice = Schema.Literals(["作る", "見送る"]);
+// トークン・Cookie・API キーは外に送るので、極端に長いものは受け取らない
+const SecretText = Schema.String.check(Schema.isMaxLength(8000));
 
 export const RecurringView = Schema.Struct({
   id: Id,
@@ -262,11 +265,13 @@ export const InboxCommand = Schema.Union([
     id: Id,
     to: Schema.Union([Schema.TaggedStruct("NewTask", {}), Schema.TaggedStruct("Ignore", {}), Schema.TaggedStruct("AttachTo", { taskId: Id })]),
   }),
-  Schema.TaggedStruct("AddGitHubAccount", { key: Schema.String, label: Schema.String }),
+  /** token・cookie は画面で入れたもの。main は確かめて通ったときだけ預かり、画面には返さない */
+  Schema.TaggedStruct("AddGitHubAccount", { key: Schema.String, label: Schema.String, token: SecretText }),
   Schema.TaggedStruct("AddGmailAccount", { key: Schema.String, label: Schema.String }),
-  Schema.TaggedStruct("AddSlackAccount", { key: Schema.String, label: Schema.String, workspace: Schema.String, userAgent: Schema.String }),
+  Schema.TaggedStruct("AddSlackAccount", { key: Schema.String, label: Schema.String, workspace: Schema.String, userAgent: Schema.String, token: SecretText, cookie: SecretText }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
-  Schema.TaggedStruct("ReconnectAccount", { id: Id }),
+  /** 入れ直したものがあれば、それで確かめて置き換える（なければ預かっているもので確かめ直す） */
+  Schema.TaggedStruct("ReconnectAccount", { id: Id, token: Schema.optional(SecretText), cookie: Schema.optional(SecretText) }),
   Schema.TaggedStruct("ConfirmRemoval", { id: Id }),
   Schema.TaggedStruct("RejectRemoval", { id: Id }),
   Schema.TaggedStruct("SyncNow", {}),
@@ -289,10 +294,11 @@ export type InboxCommand = typeof InboxCommand.Type;
 export const InboxView = Schema.Struct({ proposals: Schema.Array(ProposalView), undecided: Schema.Array(FactView), accounts: Schema.Array(AccountView), writes: Schema.Array(WriteView), autonomy: Schema.Array(AutonomyView) });
 export type InboxView = typeof InboxView.Type;
 
-const AiOptionView = Schema.Struct({ id: Schema.String, label: Schema.String, secret: Schema.NullOr(Schema.String) });
+/** key: キーの要る AI なら、どのプロバイダのキーか・もう預かっているか（キーの値は渡さない）。キーの要らない AI は null */
+const AiOptionView = Schema.Struct({ id: Schema.String, label: Schema.String, key: Schema.NullOr(Schema.Struct({ provider: Schema.String, stored: Schema.Boolean })) });
 const AiUseView = Schema.Struct({ selected: Schema.NullOr(Schema.String), options: Schema.Array(AiOptionView) });
 
-/** AI 設定（API キーは含めない。どの名前で .env.local に書くかだけを見せる） */
+/** AI 設定（API キーは含めない。預かっているかだけを見せる） */
 export const AiSettingsView = Schema.Struct({
   status: Schema.Literals(["初期設定中", "使える", "使えない"]),
   problem: Schema.NullOr(Schema.Struct({ use: Schema.Literals(["Decisions", "Generation", "Agent"]), reason: Schema.String })),
@@ -300,7 +306,8 @@ export const AiSettingsView = Schema.Struct({
 });
 export type AiSettingsView = typeof AiSettingsView.Type;
 
-export const AiCommand = Schema.TaggedStruct("ConfigureAi", { use: Schema.Literals(["decisions", "generation", "agent"]), option: Schema.String });
+/** apiKey: 画面で入れた API キー（main に渡したら、確かめて通ったときだけ預かる。入れていなければ預かっているキーで確かめる） */
+export const AiCommand = Schema.TaggedStruct("ConfigureAi", { use: Schema.Literals(["decisions", "generation", "agent"]), option: Schema.String, apiKey: Schema.optional(SecretText) });
 export type AiCommand = typeof AiCommand.Type;
 
 /** 断られた・見つからないは値で返す（画面は reason をそのまま見せる） */

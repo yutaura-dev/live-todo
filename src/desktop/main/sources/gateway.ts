@@ -4,6 +4,7 @@ import { GmailClientLive, Gws } from "../../../sources/gmail/gmail-client-live.j
 import { fetchGmail } from "./gmail.js";
 import { FetchHttpClient } from "effect/http";
 import { Redacted } from "effect";
+import { SecretVault } from "../secrets/secret-vault.js";
 import { SlackClient, type SlackClientError } from "../../../sources/slack/slack-client.js";
 import { SLACK_SESSION_ERRORS, SlackClientLive } from "../../../sources/slack/slack-client-live.js";
 import { fetchSlackSaved } from "./slack.js";
@@ -24,23 +25,32 @@ export const toSourceFetchError = (error: GitHubRequestError | GitHubRateLimited
   return new SourceFetchError({ reason: error.status === 401 ? "トークンが通らない" : error.status === undefined ? "ネットワーク" : "Source のエラー" });
 };
 
-/** アカウントが持つ、つなぐのに要る情報（トークンそのものは持たず、.env.local のどの名前かだけ） */
+/** アカウントが持つ、つなぐのに要る情報（トークンそのものは持たず、SecretVault に預けた名前だけ） */
 export const GitHubScope = Schema.Struct({ kind: Schema.Literal("github"), secret: Schema.String, login: Schema.String, teams: Schema.Array(Schema.String) });
 export type GitHubScope = typeof GitHubScope.Type;
 /** Gmail の認証は gws が持つ（アプリはトークンを持たない）。どのメールアドレスかだけを持つ */
 export const GmailScope = Schema.Struct({ kind: Schema.Literal("gmail"), email: Schema.String });
 
-/** Slack はブラウザのセッション（xoxc- のトークンと d の Cookie）で読む（ADR-0010）。秘密は .env.local の名前だけを持つ。User-Agent はセッションを取ったブラウザのもの */
+/** Slack はブラウザのセッション（xoxc- のトークンと d の Cookie）で読む（ADR-0010）。秘密は SecretVault に預けた名前だけを持つ。User-Agent はセッションを取ったブラウザのもの */
 export const SlackScope = Schema.Struct({ kind: Schema.Literal("slack"), workspace: Schema.String, userAgent: Schema.String, secret: Schema.String, cookieSecret: Schema.String, userId: Schema.optional(Schema.String), team: Schema.optional(Schema.String) });
 export type SlackScope = typeof SlackScope.Type;
 
 /** セッションを送る口。セッションか User-Agent が欠けていれば作らない（違う User-Agent で送ると全端末のログアウトを招くことがあるので、空のまま送らない。ADR-0010） */
-export const slackLayer = (env: Readonly<Record<string, string | undefined>>, scope: SlackScope) => {
-  const token = env[scope.secret];
-  const cookie = env[scope.cookieSecret];
-  if (token === undefined || token.trim() === "" || cookie === undefined || cookie.trim() === "" || scope.userAgent.trim() === "") return null;
-  return SlackClientLive({ workspace: scope.workspace, token: Redacted.make(token), cookie: Redacted.make(cookie), userAgent: scope.userAgent }).pipe(Layer.provide(FetchHttpClient.layer));
+export type SlackSession = { readonly token: Redacted.Redacted<string>; readonly cookie: Redacted.Redacted<string> };
+const isBlank = (value: Redacted.Redacted<string>) => Redacted.value(value).trim() === "";
+
+export const slackLayer = (session: SlackSession, scope: SlackScope) => {
+  if (isBlank(session.token) || isBlank(session.cookie) || scope.userAgent.trim() === "") return null;
+  return SlackClientLive({ workspace: scope.workspace, token: session.token, cookie: session.cookie, userAgent: scope.userAgent }).pipe(Layer.provide(FetchHttpClient.layer));
 };
+
+/** 預かっている Slack のセッション（トークンと Cookie の片方でも欠けていれば none） */
+export const storedSlackSession = (vault: SecretVault["Service"], scope: SlackScope) =>
+  Effect.gen(function* () {
+    const token = yield* vault.get(scope.secret);
+    const cookie = yield* vault.get(scope.cookieSecret);
+    return Option.isSome(token) && Option.isSome(cookie) ? Option.some<SlackSession>({ token: token.value, cookie: cookie.value }) : Option.none<SlackSession>();
+  });
 
 export const toSlackFetchError = (error: SlackClientError) => {
   if (error._tag === "SlackRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
@@ -57,22 +67,23 @@ const Profile = Schema.Struct({ emailAddress: Schema.String });
 export class SourceGateway extends Context.Service<
   SourceGateway,
   {
-    githubViewer(secret: string): Effect.Effect<Option.Option<GitHubViewer>, SourceFetchError>;
+    /** 渡したトークンの持ち主（足す・つなぎ直すときに、預ける前のトークンで確かめるため、名前ではなく値を受け取る） */
+    githubViewer(token: Redacted.Redacted<string>): Effect.Effect<Option.Option<GitHubViewer>, SourceFetchError>;
     /** gws でログインしている Gmail のメールアドレス（読めなければ none） */
     gmailEmail(): Effect.Effect<Option.Option<string>, SourceFetchError>;
     /** Slack のセッションの持ち主（通らなければ none） */
-    slackUser(scope: SlackScope): Effect.Effect<Option.Option<{ userId: string; team: string }>, SourceFetchError>;
+    slackUser(scope: SlackScope, session: SlackSession): Effect.Effect<Option.Option<{ userId: string; team: string }>, SourceFetchError>;
     fetch(account: Account, cursor: unknown): Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>;
   }
 >()("live-todo/desktop/SourceGateway") {
-  static readonly live = (env: Readonly<Record<string, string | undefined>>) =>
-    Layer.succeed(
-      SourceGateway,
-      SourceGateway.of({
-        githubViewer: (secret) => {
-          const token = env[secret];
-          if (token === undefined || token.trim() === "") return Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }));
-          return githubViewer(token).pipe(Effect.mapError(toSourceFetchError));
+  static readonly live = Layer.effect(
+    SourceGateway,
+    Effect.gen(function* () {
+      const vault = yield* SecretVault;
+      return SourceGateway.of({
+        githubViewer: (token) => {
+          if (isBlank(token)) return Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }));
+          return githubViewer(Redacted.value(token)).pipe(Effect.mapError(toSourceFetchError));
         },
         gmailEmail: () =>
           Effect.gen(function* () {
@@ -80,8 +91,8 @@ export class SourceGateway extends Context.Service<
             if (result.exitCode !== 0) return Option.none<string>();
             return Option.map(Schema.decodeUnknownOption(Schema.fromJsonString(Profile))(result.stdout), (profile) => profile.emailAddress);
           }).pipe(Effect.provide(gwsLayer), Effect.orElseSucceed(() => Option.none<string>())),
-        slackUser: (scope) => {
-          const layer = slackLayer(env, scope);
+        slackUser: (scope, session) => {
+          const layer = slackLayer(session, scope);
           if (layer === null) return Effect.succeed(Option.none());
           return Effect.gen(function* () {
             const me = yield* (yield* SlackClient).authTest;
@@ -92,7 +103,8 @@ export class SourceGateway extends Context.Service<
           Effect.gen(function* () {
             const slack = Schema.decodeUnknownOption(SlackScope)(account.scope);
             if (Option.isSome(slack)) {
-              const layer = slackLayer(env, slack.value);
+              const session = yield* storedSlackSession(vault, slack.value);
+              const layer = Option.isNone(session) ? null : slackLayer(session.value, slack.value);
               if (layer === null) return yield* new SourceFetchError({ reason: "トークンが通らない" });
               return yield* fetchSlackSaved(account.origin, slack.value.workspace, cursor).pipe(
                 Effect.provide(layer),
@@ -114,9 +126,9 @@ export class SourceGateway extends Context.Service<
               );
             }
             const scope = yield* Schema.decodeUnknownEffect(GitHubScope)(account.scope).pipe(Effect.mapError(() => new SourceFetchError({ reason: "想定外の応答" })));
-            const token = env[scope.secret];
-            if (token === undefined || token.trim() === "") return yield* new SourceFetchError({ reason: "トークンが通らない" });
-            return yield* fetchGitHub({ token, origin: account.origin, viewer: { login: scope.login, teams: scope.teams }, cursor }).pipe(
+            const stored = yield* vault.get(scope.secret);
+            if (Option.isNone(stored) || isBlank(stored.value)) return yield* new SourceFetchError({ reason: "トークンが通らない" });
+            return yield* fetchGitHub({ token: Redacted.value(stored.value), origin: account.origin, viewer: { login: scope.login, teams: scope.teams }, cursor }).pipe(
               Effect.catchTags({
                 GitHubRateLimitedError: (error) => Effect.fail(toSourceFetchError(error)),
                 GitHubResponseError: (error) => Effect.fail(toSourceFetchError(error)),
@@ -125,6 +137,7 @@ export class SourceGateway extends Context.Service<
               }),
             );
           }),
-      }),
-    );
+      });
+    }),
+  );
 }

@@ -10,6 +10,7 @@ import { GitHubRateLimitedError, GitHubRequestError } from "../../../sources/git
 import { mergeOutcomeOf, paramsOf, WriteProvider, type WriteOutcome } from "./write-provider.js";
 import { GitHubClient } from "../../../sources/github/github-adapter.js";
 import { gitHubClientStub } from "../../../sources/github/test-client.js";
+import { SecretVault } from "../secrets/secret-vault.js";
 
 const kindOf = (outcome: WriteOutcome) => (outcome.ok ? null : outcome.kind);
 
@@ -81,7 +82,7 @@ const pushWith = (run: AgentRun, version: string | null) => {
     }),
   );
   const docs = DocumentStore.layer.pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const layer = WriteProvider.live({ LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "tok" }).pipe(Layer.provideMerge(Layer.mergeAll(docs, workspace)));
+  const layer = WriteProvider.live().pipe(Layer.provide(SecretVault.memory({ LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "tok" })), Layer.provideMerge(Layer.mergeAll(docs, workspace)));
   return Effect.gen(function* () {
     yield* accounts.save({ id: "github-work", status: "つないでいる", origin: "github://me@github.com", label: "会社", scope: { kind: "github", secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN", login: "me", teams: [] }, problem: null });
     yield* agentRuns.save(run);
@@ -127,7 +128,7 @@ const mergeWith = (status: number) => {
   const docs = DocumentStore.layer.pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const workspace = Layer.succeed(FixWorkspace, FixWorkspace.of({ prepare: () => Effect.die("呼ばない"), commit: () => Effect.die("呼ばない"), push: () => Effect.die("呼ばない") }));
   const client = () => Layer.succeed(GitHubClient, gitHubClientStub({ mergePullRequest: () => Effect.fail(new GitHubRequestError({ message: "断られた", status })) }));
-  const layer = WriteProvider.live({ LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "tok" }, { client }).pipe(Layer.provideMerge(Layer.mergeAll(docs, workspace)));
+  const layer = WriteProvider.live({ client }).pipe(Layer.provide(SecretVault.memory({ LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "tok" })), Layer.provideMerge(Layer.mergeAll(docs, workspace)));
   return Effect.gen(function* () {
     yield* accounts.save({ id: "github-work", status: "つないでいる", origin: "github://me@github.com", label: "会社", scope: { kind: "github", secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN", login: "me", teams: [] }, problem: null });
     const outcome = yield* (yield* WriteProvider).execute(PR, "github.merge", { method: "squash" }, "head1");

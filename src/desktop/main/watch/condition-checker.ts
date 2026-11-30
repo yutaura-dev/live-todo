@@ -2,6 +2,7 @@ import { Context, Effect, Layer, Option, Schema } from "effect";
 import { GitHubClient } from "../../../sources/github/github-adapter.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { githubClient, isTokenRejected, locatePullRequest, rejectTokenOf } from "../sources/pull-request.js";
+import { SecretVault } from "../secrets/secret-vault.js";
 
 const UNKNOWN: ConditionVerdict = { verdict: "分からない", fingerprint: null };
 const Pull = Schema.Struct({ state: Schema.String, merged: Schema.optional(Schema.Boolean), head: Schema.Struct({ sha: Schema.String }) });
@@ -30,12 +31,12 @@ export const CONDITIONS = [{ name: "github.merged", description: "PR が merge �
 
 /** 待つ条件を確かめる口（Source ごとの provider。テストでは差し替える） */
 export class ConditionChecker extends Context.Service<ConditionChecker, { check(subjectUri: string, name: string): Effect.Effect<ConditionVerdict> }>()("live-todo/desktop/ConditionChecker") {
-  static readonly live = (env: Readonly<Record<string, string | undefined>>) =>
+  static readonly live =
     Layer.effect(
       ConditionChecker,
       Effect.gen(function* () {
         const docs = yield* DocumentStore;
-        const locate = locatePullRequest(env, docs);
+        const locate = locatePullRequest(yield* SecretVault, docs);
         const rejectToken = rejectTokenOf(docs);
 
         const check = (subjectUri: string, name: string): Effect.Effect<ConditionVerdict> =>
