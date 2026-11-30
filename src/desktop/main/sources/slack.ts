@@ -13,7 +13,7 @@ export function slackSavedObserved(origin: string, item: SlackSavedItem): Observ
     externalId: item.externalId,
     uri: `${origin}/archives/${item.channel}/p${item.ts.replace(".", "")}`,
     url: item.url,
-    stream: "To-do・Saved",
+    stream: SLACK_SAVED_STREAM,
     snapshot: {
       title: item.title,
       author: null,
@@ -40,8 +40,9 @@ export const fetchSlackSaved = (origin: string, workspace: string, cursor: Slack
     return { changes, nextCursor: result.nextCursor };
   });
 
+export const SLACK_SAVED_STREAM = "To-do・Saved";
 export const SLACK_INBOX_STREAM = "メンション・DM・返信";
-// 探す窓。これより前に動いた会話は検索に出ないので、カーソルからも外す（事実は消えたにせず残す。source-item.spec の questions）
+// 探す窓。これより前に動いた会話は検索に出ないので、カーソルからも外す（事実は消えたにせず残す。source-item.spec の remove）
 const LOOKBACK_DAYS = 14;
 // 最初の取り込みで届ける期間。それより前は見たことだけ覚える（ADR-0010）
 const FIRST_RUN_DAYS = 3;
@@ -74,8 +75,8 @@ export type SlackConversation = {
 
 const InboxCursor = Schema.Struct({ conversations: Schema.Record(Schema.String, Schema.Struct({ fingerprint: Schema.String, lastTs: Schema.String })) });
 type InboxCursor = typeof InboxCursor.Type;
-/** To-do・Saved と、メンション・DM・返信を 1 つの取り込みで取るので、カーソルも 1 つにまとめる（sync.spec の questions） */
-const SlackCursor = Schema.Struct({ saved: Schema.NullOr(SlackSavedCursorSchema), inbox: Schema.NullOr(InboxCursor) });
+/** 種類ごとに記録を分ける前は、2 つの種類のカーソルを 1 つにまとめて保存していた。その記録も、それぞれの種類の続きとして読む */
+const CombinedCursor = Schema.Struct({ saved: Schema.NullOr(SlackSavedCursorSchema), inbox: Schema.NullOr(InboxCursor) });
 
 /** 保存したカーソルが今の形で読めない。なかったものとして取り直すと、前の回にあったものが外れたことを取りこぼすので、取り込みにカーソルを捨てさせる */
 export class SlackCursorUnreadableError extends Schema.TaggedError<SlackCursorUnreadableError>()("SlackCursorUnreadableError", {}) {}
@@ -216,13 +217,36 @@ export const fetchSlackInbox = (origin: string, workspace: string, cursor: Inbox
     return { changes, nextCursor: { conversations: next } satisfies InboxCursor };
   });
 
-/** Slack の To-do・Saved と、メンション・DM・返信を取る。To-do・Saved にしたメッセージの会話は、メンション・DM・返信の事実と重ねない */
-export const fetchSlack = (origin: string, workspace: string, cursor: unknown) =>
+const decodeOption = <A>(schema: Schema.Codec<A, unknown>) => Schema.decodeUnknownOption(schema as Schema.Codec<A, unknown>);
+
+/** To-do・Saved のカーソル（null: まだ一度も取り込んでいない・none: 読めない） */
+const savedCursorOf = (cursor: unknown): Option.Option<SlackSavedCursor | null> => {
+  if (cursor === null) return Option.some(null);
+  const bare = decodeOption(SlackSavedCursorSchema)(cursor);
+  return Option.isSome(bare) ? bare : Option.map(decodeOption(CombinedCursor)(cursor), (combined) => combined.saved);
+};
+const inboxCursorOf = (cursor: unknown): Option.Option<InboxCursor | null> => {
+  if (cursor === null) return Option.some(null);
+  const bare = decodeOption(InboxCursor)(cursor);
+  return Option.isSome(bare) ? bare : Option.map(decodeOption(CombinedCursor)(cursor), (combined) => combined.inbox);
+};
+
+/**
+ * Slack の 1 つの種類（To-do・Saved / メンション・DM・返信）を取る。種類ごとに別のカーソルで取るので、片方の失敗がもう片方を止めない（sync.spec: アカウント×種類ごとに 1 つ）。
+ * others: 同じアカウントのほかの種類のカーソル。To-do・Saved にしたメッセージの会話は、To-do・Saved の側の最後に取り込めた状態で見分けて、メンション・DM・返信の事実と重ねない
+ */
+export const fetchSlack = (origin: string, workspace: string, stream: string, cursor: unknown, others: ReadonlyMap<string, unknown>) =>
   Effect.gen(function* () {
-    const decoded = Schema.decodeUnknownOption(SlackCursor)(cursor);
-    if (cursor !== null && Option.isNone(decoded)) return yield* new SlackCursorUnreadableError();
-    const previous = Option.getOrNull(decoded);
-    const saved = yield* fetchSlackSaved(origin, workspace, previous?.saved ?? null);
-    const inbox = yield* fetchSlackInbox(origin, workspace, previous?.inbox ?? null, new Set(Object.keys(saved.nextCursor.fingerprints)));
-    return { changes: [...saved.changes, ...inbox.changes], nextCursor: { saved: saved.nextCursor, inbox: inbox.nextCursor } as unknown };
+    if (stream === SLACK_SAVED_STREAM) {
+      const previous = savedCursorOf(cursor);
+      if (Option.isNone(previous)) return yield* new SlackCursorUnreadableError();
+      const saved = yield* fetchSlackSaved(origin, workspace, previous.value);
+      return { changes: saved.changes, nextCursor: saved.nextCursor as unknown };
+    }
+    const previous = inboxCursorOf(cursor);
+    if (stream !== SLACK_INBOX_STREAM || Option.isNone(previous)) return yield* new SlackCursorUnreadableError();
+    // To-do・Saved がまだ一度も取り込めていなければ重ねる相手が分からないので、重ねないとはせずに届ける（To-do・Saved が取り込めたら、その会話の状態が「To-do・Saved にした」に変わる）
+    const savedState = Option.getOrNull(Option.flatMap(Option.fromNullishOr(others.get(SLACK_SAVED_STREAM)), (other) => Option.flatMap(savedCursorOf(other), Option.fromNullishOr)));
+    const inbox = yield* fetchSlackInbox(origin, workspace, previous.value, new Set(Object.keys(savedState?.fingerprints ?? {})));
+    return { changes: inbox.changes, nextCursor: inbox.nextCursor as unknown };
   });

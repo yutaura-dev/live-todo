@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Button, SourceMarks } from "../../design/components.js";
 import type { AccountView, InboxCommand } from "../shared/api.js";
 
@@ -138,6 +138,9 @@ const RECONNECT_HINT: Record<Kind, string> = {
 function AccountRow(props: { account: AccountView; onCommand: (command: InboxCommand) => Promise<string | null> }) {
   const { account } = props;
   const kind = kindOf(account);
+  const syncs = account.syncs ?? [];
+  // 種類が 1 つのアカウントで種類の名前（通知・受信トレイ）を出しても、読む手間が増えるだけなので、2 つ以上のときだけ出す
+  const named = (sync: { stream: string }, particle: string) => (syncs.length > 1 ? `「${sync.stream}」${particle}` : "");
   const [token, setToken] = useState("");
   const [cookie, setCookie] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -156,31 +159,36 @@ function AccountRow(props: { account: AccountView; onCommand: (command: InboxCom
           {account.status}
           {account.problem && `（${account.problem}。${RECONNECT_HINT[kind]}）`}
         </span>
-        {account.status === "つないでいる" && account.syncFailure && (
-          <span className="ui-queue-problem" role="alert">
-            {account.syncFailure.failures} 回続けて取り込めていません（{account.syncFailure.reason}）。しばらくすると、もう一度取りに行きます
-          </span>
-        )}
-        {account.status === "つないでいる" && account.syncStatus === "止めている" && (
-          <span className="ui-queue-problem" role="alert">
-            取り込みを止めています。範囲や権限を直してから、つなぎ直すと続きから取り込みます
-          </span>
-        )}
-        {account.syncStatus === "ユーザー待ち" && (
-          <span className="ui-stack-4" role="alert">
-            <span className="ui-queue-problem">一度にたくさん消えました。権限や範囲が変わって、消えたように見えているだけかもしれません。確かめるまで反映していません</span>
-            <span className="ui-row">
-              <Button size="sm" onClick={() => void props.onCommand({ _tag: "ConfirmRemoval", id: account.id })}>
-                消えたことにする
-              </Button>
-              <Button size="sm" tone="quiet" onClick={() => void props.onCommand({ _tag: "RejectRemoval", id: account.id })}>
-                間違いなので止める
-              </Button>
-            </span>
-          </span>
-        )}
+        {syncs.map((sync) => (
+          <Fragment key={sync.id}>
+            {account.status === "つないでいる" && sync.failure && (
+              <span className="ui-queue-problem" role="alert">
+                {named(sync, "を ")}
+                {sync.failure.failures} 回続けて取り込めていません（{sync.failure.reason}）。しばらくすると、もう一度取りに行きます
+              </span>
+            )}
+            {account.status === "つないでいる" && sync.status === "止めている" && (
+              <span className="ui-queue-problem" role="alert">
+                {named(sync, "の")}取り込みを止めています。範囲や権限を直してから、つなぎ直すと続きから取り込みます
+              </span>
+            )}
+            {sync.status === "ユーザー待ち" && (
+              <span className="ui-stack-4" role="alert">
+                <span className="ui-queue-problem">{named(sync, "で")}一度にたくさん消えました。権限や範囲が変わって、消えたように見えているだけかもしれません。確かめるまで反映していません</span>
+                <span className="ui-row">
+                  <Button size="sm" onClick={() => void props.onCommand({ _tag: "ConfirmRemoval", id: sync.id })}>
+                    消えたことにする
+                  </Button>
+                  <Button size="sm" tone="quiet" onClick={() => void props.onCommand({ _tag: "RejectRemoval", id: sync.id })}>
+                    間違いなので止める
+                  </Button>
+                </span>
+              </span>
+            )}
+          </Fragment>
+        ))}
       </span>
-      {(account.status === "つなぎ直しが要る" || (account.status === "つないでいる" && account.syncStatus === "止めている")) && (
+      {(account.status === "つなぎ直しが要る" || (account.status === "つないでいる" && syncs.some((sync) => sync.status === "止めている"))) && (
         <span className="ui-stack-4">
           {kind === "github" && <SecretField label={`${account.label} の新しいトークン`} value={token} onChange={setToken} />}
           {kind === "slack" && (

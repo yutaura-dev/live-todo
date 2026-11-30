@@ -74,7 +74,8 @@ export class SourceGateway extends Context.Service<
     gmailEmail(): Effect.Effect<Option.Option<string>, SourceFetchError>;
     /** Slack のセッションの持ち主（通らなければ none） */
     slackUser(scope: SlackScope, session: SlackSession): Effect.Effect<Option.Option<{ userId: string; team: string }>, SourceFetchError>;
-    fetch(account: Account, cursor: unknown): Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>;
+    /** stream: 取り込む種類。others: 同じアカウントのほかの種類のカーソル（Slack のメンション・DM・返信が、To-do・Saved と重ねないために読む） */
+    fetch(account: Account, cursor: unknown, context: { stream: string; others: ReadonlyMap<string, unknown> }): Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>;
   }
 >()("live-todo/desktop/SourceGateway") {
   static readonly live = Layer.effect(
@@ -100,14 +101,14 @@ export class SourceGateway extends Context.Service<
             return Option.some({ userId: me.userId, team: me.team });
           }).pipe(Effect.provide(layer), Effect.orElseSucceed(() => Option.none()));
         },
-        fetch: (account, cursor) =>
+        fetch: (account, cursor, context) =>
           Effect.gen(function* () {
             const slack = Schema.decodeUnknownOption(SlackScope)(account.scope);
             if (Option.isSome(slack)) {
               const session = yield* storedSlackSession(vault, slack.value);
               const layer = Option.isNone(session) ? null : slackLayer(session.value, slack.value);
               if (layer === null) return yield* new SourceFetchError({ reason: "トークンが通らない" });
-              return yield* fetchSlack(account.origin, slack.value.workspace, cursor).pipe(
+              return yield* fetchSlack(account.origin, slack.value.workspace, context.stream, cursor, context.others).pipe(
                 Effect.provide(layer),
                 Effect.mapError(toSlackFetchError),
               );

@@ -39,13 +39,13 @@ describe("取り込むときは、預かったトークンで問い合わせる"
 
   it.effect("GitHub のトークンを預かっていなければ、問い合わせずにトークンが通らないにする", () =>
     Effect.gen(function* () {
-      const error = yield* Effect.flip((yield* SourceGateway).fetch(github, null));
+      const error = yield* Effect.flip((yield* SourceGateway).fetch(github, null, { stream: "通知", others: new Map() }));
       assert.strictEqual(error.reason, "トークンが通らない");
     }).pipe(Effect.provide(SourceGateway.live), Effect.provide(SecretVault.memory())));
 
   it.effect("Slack のセッションを預かっていなければ、問い合わせずにトークンが通らないにする", () =>
     Effect.gen(function* () {
-      const error = yield* Effect.flip((yield* SourceGateway).fetch(slack, null));
+      const error = yield* Effect.flip((yield* SourceGateway).fetch(slack, null, { stream: "To-do・Saved", others: new Map() }));
       assert.strictEqual(error.reason, "トークンが通らない");
     }).pipe(Effect.provide(SourceGateway.live), Effect.provide(SecretVault.memory({ LIVE_TODO_SECRET_SLACK_ACME_TOKEN: "xoxc-test" }))));
 });

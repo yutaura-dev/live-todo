@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { guard } from "../denied.js";
 
-// specs/sync.spec.ts の Sync（Source の取り込み 1 つ。アカウントごと）
+// specs/sync.spec.ts の Sync（Source の取り込み 1 つ。アカウント×種類ごと）
 
 export const SyncStatus = Schema.Literals(["待っている", "取り込んでいる", "ユーザー待ち", "止めている", "外した"]);
 export const SyncError = Schema.Literals(["回数の上限", "ネットワーク", "Source のエラー", "想定外の応答"]);
@@ -9,6 +9,8 @@ export type SyncError = typeof SyncError.Type;
 
 export const Sync = Schema.Struct({
   id: Schema.String,
+  /** どのアカウントの取り込みか。種類ごとに記録を分ける前の記録は持たず、ID がアカウントの ID（accountIdOf で読む） */
+  accountId: Schema.optionalKey(Schema.String),
   // 状態を持つ前に保存した記録も読めるよう、ない項目は既定の値で読む
   status: Schema.optionalKey(SyncStatus).pipe(Schema.withDecodingDefaultKey(Effect.succeed("待っている" as const))),
   stream: Schema.optionalKey(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed("通知"))),
@@ -23,12 +25,13 @@ export const Sync = Schema.Struct({
   reconcile: Schema.optionalKey(Schema.Boolean).pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 });
 export type Sync = typeof Sync.Type;
+export const accountIdOf = (sync: Sync) => sync.accountId ?? sync.id;
 export type SyncActor = { readonly kind: "app" } | { readonly kind: "source" } | { readonly kind: "user" };
 
 /** アカウントをつないだので、取り込みを始める（すぐ初めの取り込みをする） */
-export const startSync = Effect.fn("Sync.initial")(function* (actor: SyncActor, accountId: string, stream: string, now: string) {
+export const startSync = Effect.fn("Sync.initial")(function* (actor: SyncActor, accountId: string, stream: string, now: string, id: string = accountId) {
   yield* guard("sync", "initial")(actor.kind === "app", "アプリだけ");
-  return { id: accountId, status: "待っている", stream, cursor: null, nextRunAt: now, failures: 0, lastError: null, pending: null, reconcile: false } satisfies Sync as Sync;
+  return { id, accountId, status: "待っている", stream, cursor: null, nextRunAt: now, failures: 0, lastError: null, pending: null, reconcile: false } satisfies Sync as Sync;
 });
 
 export const start = Effect.fn("Sync.start")(function* (sync: Sync, actor: SyncActor, now: string) {

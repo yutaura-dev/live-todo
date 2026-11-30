@@ -3,7 +3,7 @@ import { specOf } from "@yutaura/live-spec/testing";
 import { Effect, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as SyncSpec from "../../../../specs/sync.spec.ts";
-import { SlackClient, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
+import { SlackClient, SlackRateLimitedError, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
 import { slackClientStub } from "../../../sources/slack/test-client.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 import { fetchSlack, fetchSlackSaved } from "./slack.js";
@@ -119,10 +119,13 @@ const workspace = () => {
 };
 type Workspace = ReturnType<typeof workspace>;
 
-const run = (ws: Workspace, cursor: unknown) =>
+/** 取り込みの 1 回と同じく、To-do・Saved を取ってから、その状態を渡してメンション・DM・返信を取る（カーソルは種類ごと） */
+const run = (ws: Workspace, cursor: { saved: unknown; inbox: unknown } | null) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
-    return yield* fetchSlack(ORIGIN, "acme.slack.com", cursor).pipe(Effect.provideService(SlackClient, ws.client));
+    const saved = yield* fetchSlack(ORIGIN, "acme.slack.com", "To-do・Saved", cursor?.saved ?? null, new Map()).pipe(Effect.provideService(SlackClient, ws.client));
+    const inbox = yield* fetchSlack(ORIGIN, "acme.slack.com", INBOX, cursor?.inbox ?? null, new Map([["To-do・Saved", saved.nextCursor]])).pipe(Effect.provideService(SlackClient, ws.client));
+    return { changes: [...saved.changes, ...inbox.changes], nextCursor: { saved: saved.nextCursor, inbox: inbox.nextCursor } };
   });
 const inboxOf = (changes: ReadonlyArray<ObservedChange>) => changes.filter((change) => change.kind === "removed" || change.item.stream === INBOX);
 const observedOf = (changes: ReadonlyArray<ObservedChange>) => inboxOf(changes).flatMap((change) => (change.kind === "upserted" ? [change.item] : []));
@@ -288,10 +291,61 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
 });
 
 describe(specOf(SyncSpec.resetCursor), () => {
-  it.effect("保存したカーソルが読めない（To-do・Saved だけを取っていたころの形など）なら、Slack に問い合わせずに、カーソルが読めないとして返す", () =>
+  it.effect("保存したカーソルが読めないなら、Slack に問い合わせずに、カーソルが読めないとして返す（種類ごとに）", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const ws = workspace();
+      const fetchOf = (stream: string) => fetchSlack(ORIGIN, "acme.slack.com", stream, { broken: true }, new Map()).pipe(Effect.provideService(SlackClient, ws.client), Effect.flip);
+      const errors = [yield* fetchOf("To-do・Saved"), yield* fetchOf(INBOX)];
+      assert.deepStrictEqual([errors.map((error) => error._tag), ws.state.queries], [["SlackCursorUnreadableError", "SlackCursorUnreadableError"], []]);
+    }));
+});
+
+describe("Slack の取り込みは、種類（To-do・Saved / メンション・DM・返信）ごとに別に取る（sync.spec: アカウント×種類ごとに 1 つ）", () => {
+  it.effect("メンション・DM・返信の検索が回数の上限で断られても、To-do・Saved は検索を使わずに取り込める", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const client = slackClientStub({
+        savedList: ({ filter }) => Effect.succeed({ items: filter === "completed" ? [] : [saved("1.0", "to_do")], nextCursor: "", totalCount: undefined }),
+        message: () => Effect.succeed(Option.some({ text: "請求書を送る", user: "U2" })),
+        channel: () => Effect.succeed(Option.some({ name: "経理", isDirect: false })),
+        searchMessages: () => Effect.fail(new SlackRateLimitedError({ resetAt: "2026-11-30T00:15:00.000Z" })),
+      });
+      const todo = yield* fetchSlack(ORIGIN, "acme.slack.com", "To-do・Saved", null, new Map()).pipe(Effect.provideService(SlackClient, client));
+      const inbox = yield* fetchSlack(ORIGIN, "acme.slack.com", INBOX, null, new Map([["To-do・Saved", todo.nextCursor]])).pipe(Effect.provideService(SlackClient, client), Effect.flip);
+      assert.deepStrictEqual([todo.changes.map((change) => (change.kind === "upserted" ? change.item.externalId : change.kind)), inbox._tag], [["C1:1.0"], "SlackRateLimitedError"]);
+    }));
+
+  it.effect("To-do・Saved だけを取っていたころのカーソルは、To-do・Saved の続きとして読む（前に保存した記録を壊さない）", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const first = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(Effect.provideService(SlackClient, slack([saved("1.0", "saved")])));
+      const next = yield* fetchSlack(ORIGIN, "acme.slack.com", "To-do・Saved", first.nextCursor, new Map()).pipe(Effect.provideService(SlackClient, slack([])));
+      assert.deepStrictEqual(next.changes, [{ kind: "removed", externalId: "C1:1.0" }]);
+    }));
+
+  it.effect("To-do・Saved とメンション・DM・返信を 1 つのカーソルにまとめていたころの形も、それぞれの続きとして読む", () =>
     Effect.gen(function* () {
       const ws = workspace();
-      const error = yield* run(ws, { fingerprints: {}, titles: {} }).pipe(Effect.flip);
-      assert.deepStrictEqual([error._tag, ws.state.queries], ["SlackCursorUnreadableError", []]);
+      ws.state.mentions = [m({ ts: hoursAgo(2) })];
+      ws.state.saved = [saved("1.0", "saved")];
+      const first = yield* run(ws, null);
+      ws.state.saved = [];
+      const combined = { saved: first.nextCursor.saved, inbox: first.nextCursor.inbox };
+      const todo = yield* fetchSlack(ORIGIN, "acme.slack.com", "To-do・Saved", combined, new Map()).pipe(Effect.provideService(SlackClient, ws.client));
+      const inbox = yield* fetchSlack(ORIGIN, "acme.slack.com", INBOX, combined, new Map([["To-do・Saved", todo.nextCursor]])).pipe(Effect.provideService(SlackClient, ws.client));
+      assert.deepStrictEqual([todo.changes, inbox.changes], [[{ kind: "removed", externalId: "C1:1.0" }], []]);
+    }));
+
+  it.effect("To-do・Saved と重ねないかは、渡された To-do・Saved の側の状態で決める", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const ws = workspace();
+      const ts = hoursAgo(2);
+      ws.state.mentions = [m({ ts })];
+      ws.state.saved = [saved(ts, "to_do")];
+      const todo = yield* fetchSlack(ORIGIN, "acme.slack.com", "To-do・Saved", null, new Map()).pipe(Effect.provideService(SlackClient, ws.client));
+      const inboxWith = (others: ReadonlyMap<string, unknown>) => fetchSlack(ORIGIN, "acme.slack.com", INBOX, null, others).pipe(Effect.provideService(SlackClient, ws.client), Effect.map((result) => result.changes.length));
+      assert.deepStrictEqual([yield* inboxWith(new Map([["To-do・Saved", todo.nextCursor]])), yield* inboxWith(new Map())], [0, 1]);
     }));
 });

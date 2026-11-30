@@ -6,43 +6,53 @@ import type { Reply } from "../../shared/api.js";
 import { GitHubScope, GmailScope, SlackScope, type SlackSession, SourceGateway } from "./gateway.js";
 import { SecretVault } from "../secrets/secret-vault.js";
 import { end, notifyFailure, restart, resume, type Sync, SyncError } from "../../../domain/sync/sync.js";
-import { lockSync, syncs } from "./syncs.js";
+import { lockSync, syncs, syncsOf } from "./syncs.js";
 
 export const accounts = documentsOf("account", Account);
 
-/** secret: トークン・セッションを預かっているか（値は返さない）。Gmail のようにアプリが預からないものは null */
-export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secret: "預かっている" | "まだ" | null; syncStatus?: string; syncFailure?: { reason: string; failures: number } };
+/** 種類ごとの取り込みの段階（id: 取り込みの記録。一度に大量に消えたのを確かめるときに指す）と、知らせる失敗 */
+export type SyncView = { id: string; stream: string; status: string; failure?: { reason: string; failures: number } };
+/** secret: トークン・セッションを預かっているか（値は返さない）。Gmail のようにアプリが預からないものは null。syncs: 始めた種類の取り込み（取り込む順） */
+export type AccountView = { id: string; label: string; origin: string; status: Account["status"]; problem: Account["problem"]; secret: "預かっている" | "まだ" | null; syncs?: ReadonlyArray<SyncView> };
 
 const isSyncError = Schema.is(SyncError);
 
 // トークンが通らないときは、アカウントをつなぎ直しが要るにして、その理由で知らせているので、ここでは重ねて出さない
-const syncFailureOf = (record: Sync): Pick<AccountView, "syncFailure"> =>
+const syncFailureOf = (record: Sync): Pick<SyncView, "failure"> =>
   record.lastError !== null && isSyncError(record.lastError) && notifyFailure(record.failures, record.lastError) === "知らせる"
-    ? { syncFailure: { reason: record.lastError, failures: record.failures } }
+    ? { failure: { reason: record.lastError, failures: record.failures } }
     : {};
 
 const user = { kind: "user" } as const;
 const app = { kind: "app" } as const;
 
-const resumeSync = (accountId: string) =>
-  lockSync(accountId)(
-    Effect.gen(function* () {
-      const record = Option.getOrUndefined(yield* syncs.find(accountId));
-      if (record === undefined) return;
-      const now = DateTime.formatIso(yield* DateTime.now);
-      if (record.status === "外した") yield* syncs.save(yield* Effect.orDie(restart(record, app, now)));
-      else if (record.status === "止めている") yield* syncs.save(yield* Effect.orDie(resume(record, app, now)));
-    }),
-  );
+const resumeSync = (account: Account) =>
+  Effect.gen(function* () {
+    for (const { id } of yield* syncsOf(account)) {
+      yield* lockSync(id)(
+        Effect.gen(function* () {
+          const record = Option.getOrUndefined(yield* syncs.find(id));
+          if (record === undefined) return;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          if (record.status === "外した") yield* syncs.save(yield* Effect.orDie(restart(record, app, now)));
+          else if (record.status === "止めている") yield* syncs.save(yield* Effect.orDie(resume(record, app, now)));
+        }),
+      );
+    }
+  });
 
 // 次の回を待って止めると、その間に足し直したときに前の段階（止めている など）が残る
-const endSync = (accountId: string) =>
-  lockSync(accountId)(
-    Effect.gen(function* () {
-      const record = Option.getOrUndefined(yield* syncs.find(accountId));
-      if (record !== undefined && record.status !== "外した") yield* syncs.save(yield* Effect.orDie(end(record, app)));
-    }),
-  );
+const endSync = (account: Account) =>
+  Effect.gen(function* () {
+    for (const { id } of yield* syncsOf(account)) {
+      yield* lockSync(id)(
+        Effect.gen(function* () {
+          const record = Option.getOrUndefined(yield* syncs.find(id));
+          if (record !== undefined && record.status !== "外した") yield* syncs.save(yield* Effect.orDie(end(record, app)));
+        }),
+      );
+    }
+  });
 const nameTaken = { ok: false, reason: "その名前は、ほかのアカウントが使っています" } as const;
 const KEY = /^[a-z0-9-]+$/;
 
@@ -128,7 +138,7 @@ export class AccountService extends Context.Service<
           const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "いま入れた", "通った"));
           if (!(yield* putAll([[scope.secret, token]]))) return KEYCHAIN_UNAVAILABLE;
           yield* accounts.save(account);
-          yield* resumeSync(account.id);
+          yield* resumeSync(account);
           return { ok: true, value: yield* viewOf(account) } as const;
         });
 
@@ -145,7 +155,7 @@ export class AccountService extends Context.Service<
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id: `gmail-${input.key}`, origin, label: input.label, scope }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
           const account = yield* Effect.orDie(connect({ ...base, scope, label: input.label }, user, "要らない", "通った"));
           yield* accounts.save(account);
-          yield* resumeSync(account.id);
+          yield* resumeSync(account);
           return { ok: true, value: yield* viewOf(account) } as const;
         });
 
@@ -174,7 +184,7 @@ export class AccountService extends Context.Service<
           const account = yield* Effect.orDie(connect({ ...base, scope: owned, label: input.label }, user, "いま入れた", "通った"));
           if (!(yield* putAll([[secrets.token, token], [secrets.cookie, cookie]]))) return KEYCHAIN_UNAVAILABLE;
           yield* accounts.save(account);
-          yield* resumeSync(account.id);
+          yield* resumeSync(account);
           return { ok: true, value: yield* viewOf(account) } as const;
         });
 
@@ -241,14 +251,13 @@ export class AccountService extends Context.Service<
           // 確かめているあいだに外された・つなぎ直されたかもしれないので、確かめる前の写しではなく読み直したものをつなぐ
           const current = yield* accounts.find(id);
           if (Option.isNone(current)) return { ok: false, reason: "アカウントが見つかりません" } as const;
-          const record = Option.getOrUndefined(yield* syncs.find(id));
-          // 止めている取り込みのうち想定外の応答で止めたのは、大量に消えたのを間違いとしたもの（sync.spec の rejectRemoval）だけ
-          const stopped = record?.status === "止めている" && record.lastError === "想定外の応答" ? "間違いとして止めている" : "止めていない";
+          // 止めている取り込みのうち想定外の応答で止めたのは、大量に消えたのを間違いとしたもの（sync.spec の rejectRemoval）だけ。種類ごとに止めるので、どれか 1 つでも止めていればつなぎ直せる
+          const stopped = (yield* syncsOf(current.value)).some(({ record }) => record?.status === "止めている" && record.lastError === "想定外の応答") ? "間違いとして止めている" : "止めていない";
           const connected = yield* connect(current.value, user, checked.secret, "通った", stopped).pipe(Effect.result);
           if (connected._tag === "Failure") return { ok: false, reason: connected.failure.reason } as const;
           if (!(yield* putAll(checked.replace))) return KEYCHAIN_UNAVAILABLE;
           yield* accounts.save(connected.success);
-          yield* resumeSync(id);
+          yield* resumeSync(connected.success);
           return { ok: true, value: yield* viewOf(connected.success) } as const;
         });
 
@@ -259,7 +268,7 @@ export class AccountService extends Context.Service<
           const removed = yield* removeAccount(found.value, user).pipe(Effect.map((a) => ({ ok: true, value: a }) as const), Effect.catch((e) => Effect.succeed({ ok: false, reason: e.reason } as const)));
           if (!removed.ok) return removed;
           yield* accounts.save(removed.value);
-          yield* endSync(removed.value.id);
+          yield* endSync(removed.value);
           // 外したアカウントのトークン・セッションは消す（account.spec の remove）。足し直すときは入れ直してもらう
           yield* Effect.forEach(secretsOf(removed.value.scope), vault.remove, { discard: true });
           return { ok: true, value: yield* viewOf(removed.value) } as const;
@@ -269,11 +278,10 @@ export class AccountService extends Context.Service<
         list: () =>
           withDocs(
             Effect.gen(function* () {
-              const records = new Map((yield* syncs.all()).map((record) => [record.id, record]));
               return yield* Effect.forEach(yield* accounts.all(), (account) =>
                 Effect.gen(function* () {
-                  const record = records.get(account.id);
-                  return { ...(yield* viewOf(account)), ...(record === undefined ? {} : { syncStatus: record.status, ...syncFailureOf(record) }) } as AccountView;
+                  const started = (yield* syncsOf(account)).flatMap(({ id, stream, record }) => (record === undefined ? [] : [{ id, stream, status: record.status ?? "待っている", ...syncFailureOf(record) } satisfies SyncView]));
+                  return { ...(yield* viewOf(account)), ...(started.length === 0 ? {} : { syncs: started }) } as AccountView;
                 }),
               );
             }),
