@@ -495,6 +495,12 @@ describe("アカウント", () => {
     assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
   });
 
+  it("左のレールの取り込めていない印には、どのアカウントが、なぜ取り込めていないかを出す（設定を開かなくても、どこを直せばよいか分かるように）", async () => {
+    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] }] };
+    render(<App api={fakeApi(cards, undefined, {}, failing).api} />);
+    assert.match((await screen.findByRole("alert")).textContent ?? "", /会社の GitHub.*ネットワーク/);
+  });
+
   it("つなぎ直しが要るアカウントがあるときも、左のレールに取り込めていない印を出す", async () => {
     const expired: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る", problem: "トークンが切れた", secret: "預かっている" }] };
     render(<App api={fakeApi(cards, undefined, {}, expired).api} />);
