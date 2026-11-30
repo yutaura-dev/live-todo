@@ -156,47 +156,66 @@ describe("AI の使い道のカード", () => {
 });
 
 describe("自動でやってよい範囲", () => {
-  const rows: AutonomyView[] = [
-    { operation: "claude-code.investigate", label: "調べる（コード・ログを読む）", level: "調べる", limit: null },
-    { operation: "github.merge", label: "PR を merge する", level: "外への書き込み（本番）", limit: null },
-    { operation: "github.issue_comment", label: "issue・PR にコメントする", level: "外への書き込み（本番）", limit: "外への書き込み（本番）" },
+  const work = { id: "github-work", label: "会社の GitHub", origin: "github://work@github.com", status: "つないでいる" as const };
+  const mine = { id: "github-me", label: "私用の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る" as const };
+  const mail = { id: "gmail-me", label: "私用の Gmail", origin: "gmail://me@gmail.com", status: "つないでいる" as const };
+  const merge = { operation: "github.merge", label: "PR を merge する", level: "外への書き込み（本番）" as const, limit: null };
+  const groups: AutonomyView[] = [
+    { account: work, rows: [merge, { operation: "github.push", label: "直した内容を push する", level: "外への書き込み（本番）", limit: "外への書き込み（本番）" }] },
+    { account: mine, rows: [merge] },
+    { account: mail, rows: [] },
+    { account: null, rows: [{ operation: "claude-code.read", label: "Claude Code に調べさせる", level: "調べる", limit: null }] },
   ];
+  const choiceOf = (name: string) => screen.getByRole("radiogroup", { name: `${name}を承認なしでやるか` });
 
-  it("操作ごとに、承認なしでやるかを 2 つから選ぶ。決めていなければ既定（外へは承認してから）を選んだ形で出す", () => {
-    setup({ autonomy: rows });
-    const merge = screen.getByRole("radiogroup", { name: "PR を merge するを承認なしでやるか" });
-    assert.isTrue((within(merge).getByLabelText("承認してから") as HTMLInputElement).checked);
-    assert.isNotNull(within(merge.closest("tr")!).getByText("既定"));
+  it("つないでいるアカウントごとに、アカウントの名前を見出しにして、その Source の操作を並べる（アカウントに属さない操作は Claude Code にまとめる）", () => {
+    setup({ autonomy: groups });
+    const table = within(screen.getByRole("table"));
+    const headings = table.getAllByRole("rowheader").filter((th) => th.getAttribute("scope") === "rowgroup");
+    assert.deepStrictEqual(
+      headings.map((th) => th.textContent),
+      ["会社の GitHub", "私用の GitHubつなぎ直すまで自動ではしません", "私用の Gmail", "Claude Code"],
+    );
+    assert.isNotNull(choiceOf("会社の GitHub：PR を merge する"));
+    assert.isNotNull(choiceOf("私用の GitHub：PR を merge する"));
     assert.isNotNull(screen.getByText("いつも自動（読むだけなので）"));
   });
 
-  it("「自動でやる」を選ぶと、その操作の段までを上限にし、「承認してから」を選ぶと、ひとつ下の段までにする", async () => {
-    const { inboxSent } = setup({ autonomy: rows });
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "PR を merge するを承認なしでやるか" })).getByLabelText("自動でやる"));
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "issue・PR にコメントするを承認なしでやるか" })).getByLabelText("承認してから"));
+  it("書き込みを持たない Source のアカウントは、並ぶ操作がないと分かるように出す", () => {
+    setup({ autonomy: groups });
+    assert.isNotNull(screen.getByText("このアカウントで自動にできる操作は、まだありません"));
+  });
+
+  it("つなぎ直しが要るアカウントは、つなぎ直すまで自動ではしないことを見出しに出す", () => {
+    setup({ autonomy: groups });
+    const heading = screen.getByRole("rowheader", { name: /私用の GitHub/ });
+    assert.isNotNull(within(heading).getByText("つなぎ直すまで自動ではしません"));
+  });
+
+  it("決めていなければ既定（外へは承認してから）を選んだ形で出す", () => {
+    setup({ autonomy: groups });
+    const choice = choiceOf("会社の GitHub：PR を merge する");
+    assert.isTrue((within(choice).getByLabelText("承認してから") as HTMLInputElement).checked);
+    assert.isNotNull(within(choice.closest("tr")!).getByText("既定"));
+  });
+
+  it("選ぶと、そのアカウントのその操作の上限を決める（自動でやる＝その段まで、承認してから＝ひとつ下の段まで）", async () => {
+    const { inboxSent } = setup({ autonomy: groups });
+    fireEvent.click(within(choiceOf("会社の GitHub：PR を merge する")).getByLabelText("自動でやる"));
+    fireEvent.click(within(choiceOf("会社の GitHub：直した内容を push する")).getByLabelText("承認してから"));
     await waitFor(() =>
       assert.deepStrictEqual(inboxSent, [
-        { _tag: "SetOperationLimit", operation: "github.merge", limit: "外への書き込み（本番）" },
-        { _tag: "SetOperationLimit", operation: "github.issue_comment", limit: "外への書き込み（下書き）" },
+        { _tag: "SetOperationLimit", account: "github-work", operation: "github.merge", limit: "外への書き込み（本番）" },
+        { _tag: "SetOperationLimit", account: "github-work", operation: "github.push", limit: "外への書き込み（下書き）" },
       ]),
     );
   });
 
-  it("一度選んだ操作は「既定に戻す」で決めていないに戻せる（決めていない操作には出さない）", async () => {
-    const { inboxSent } = setup({ autonomy: rows });
-    const comment = screen.getByRole("radiogroup", { name: "issue・PR にコメントするを承認なしでやるか" }).closest("tr")!;
-    const merge = screen.getByRole("radiogroup", { name: "PR を merge するを承認なしでやるか" }).closest("tr")!;
-    assert.isNull(within(merge).queryByRole("button", { name: "既定に戻す" }));
-    fireEvent.click(within(comment).getByRole("button", { name: "既定に戻す" }));
-    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "SetOperationLimit", operation: "github.issue_comment", limit: null }]));
-  });
-
-  it("操作は Source ごとにまとめて出す（Claude Code の操作は Claude Code の見出しにまとめる）", () => {
-    setup({ autonomy: rows });
-    const table = within(screen.getByRole("table"));
-    assert.isNotNull(table.getByText("GitHub"));
-    assert.isNotNull(table.getByText("Claude Code"));
-    assert.isNull(table.queryByText("claude-code"));
+  it("一度選んだ操作は「既定に戻す」で、そのアカウントのその操作だけ決めていないに戻せる（決めていない操作には出さない）", async () => {
+    const { inboxSent } = setup({ autonomy: groups });
+    assert.isNull(within(choiceOf("会社の GitHub：PR を merge する").closest("tr")!).queryByRole("button", { name: "既定に戻す" }));
+    fireEvent.click(within(choiceOf("会社の GitHub：直した内容を push する").closest("tr")!).getByRole("button", { name: "既定に戻す" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "SetOperationLimit", account: "github-work", operation: "github.push", limit: null }]));
   });
 });
 
