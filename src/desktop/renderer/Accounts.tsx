@@ -519,10 +519,11 @@ function ConnectGmail(props: ConnectProps) {
   );
 }
 
+// 初めの取り込みは、開いているものだけ（sync.spec）。Source ごとに何が「開いている」かを書く
 const FIRST_SYNC: Record<Source, string> = {
-  github: "初めは、この 7 日の通知に出てきた PR・issue から取り込みます。それより前のものはまとめて取り込みません",
-  slack: "To-do と Saved に入れたメッセージを取り込みます",
-  gmail: "受信トレイのメールを取り込みます",
+  github: "初めは、今開いているもの（開いている PR・レビュー依頼）だけを取り込みます。過去のものはまとめて取り込みません",
+  slack: "初めは、To-do と Saved に今あるものだけを取り込みます。過去のものはまとめて取り込みません",
+  gmail: "初めは、受信トレイの未読のものだけを取り込みます。過去のものはまとめて取り込みません",
 };
 
 function RepositoryScope(props: { mode: "all" | "selected"; text: string; onMode: (mode: "all" | "selected") => void; onText: (text: string) => void; preview: React.ReactNode }) {

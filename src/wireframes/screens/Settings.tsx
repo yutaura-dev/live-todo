@@ -4,7 +4,7 @@ import { AppFrame, ScreenHead, type View } from "./AppFrame.js";
 
 /**
  * AI の使い道（specs/ai-settings.spec.ts）。3 つの違いは役割で、確かさの段ではない。
- * API キーはプロバイダごとに 1 つ持つ（同じプロバイダを 2 つの使い道で選んでも、入れるのは 1 回）。
+ * 使い道ごとに、プラットフォーム → モデル → 認証情報 の順に選ぶ。API キーはつなぎ先（OpenAI・Anthropic・Azure）ごとに 1 つ持つ（同じつなぎ先を 2 つの使い道で選んでも、入れるのは 1 回）。
  */
 export type AiKey = { kind: "key"; provider: string; saved: boolean; sharedWith?: string } | { kind: "login"; text: string };
 
@@ -445,8 +445,8 @@ export const SETUP_NOTES = [
   { n: 3, text: "AI がないと動かない設定（自動でやってよい範囲・アカウント・定期の Task）は、そろうまで出さない。目次には名前だけ残し、あとで何を決めるかは見せておく" },
   { n: 4, text: "確かめている間は、そのカードのボタンだけを止める。ほかの使い道は同時に設定してよい" },
   { n: 5, text: "通らなかったら、理由と直し方をカードの中に出す。キーは通ったときだけ保存するので、通らなかったキーは残らない。選んだ AI は残す" },
-  { n: 6, text: "キーはプロバイダごとに 1 つ。ほかの使い道で同じプロバイダのキーをもう保存していれば聞き直さず、どのキーを使うかだけ見せる" },
-  { n: 7, text: "選んだ AI のプロバイダのキーがまだなければ、カードの中で貼り付けてもらう。「確かめて保存する」で、通ったときだけキーチェーンに保存する" },
+  { n: 6, text: "キーはつなぎ先（OpenAI・Anthropic・Azure）ごとに 1 つ。ほかの使い道で同じつなぎ先のキーをもう保存していれば聞き直さず、どのキーを使うかだけ見せる（Azure OpenAI と Microsoft-Decision は同じ Azure のキー）" },
+  { n: 7, text: "選んだプラットフォームのつなぎ先のキーがまだなければ、カードの中で貼り付けてもらう。「確かめて保存する」で、通ったときだけキーチェーンに保存する" },
 ];
 
 export const SETTINGS_QUESTIONS = [
