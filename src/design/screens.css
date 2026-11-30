@@ -830,6 +830,23 @@ details.ui-section > summary.ui-section-title {
   gap: 2px;
 }
 
+.ui-due-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  align-self: flex-start;
+  color: var(--c-ink-sub);
+  font-size: 0.8em;
+}
+
+.ui-input--compact {
+  padding-block: 0;
+  padding-inline: var(--sp-1);
+  min-height: 0;
+  font-size: inherit;
+  width: auto;
+}
+
 .ui-task-number {
   color: var(--c-ink-sub);
   font-size: 0.85em;

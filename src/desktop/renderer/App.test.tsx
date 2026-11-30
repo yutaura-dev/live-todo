@@ -60,7 +60,7 @@ const settingsWith = (status: AiSettingsView["status"], problem: AiSettingsView[
 });
 
 const planRows: NonNullable<TaskView["plan"]> = [
-  { kind: "item", id: "a1", title: "PR を読む", depth: 0, turn: "番が来ている", completes: false, how: "human", options: [], chosen: null, added: false, decision: null, condition: null, due: null },
+  { kind: "item", id: "a1", title: "PR を読む", depth: 0, turn: "番が来ている", completes: false, how: "human", agentTools: null, options: [], chosen: null, added: false, decision: null, condition: null, due: null },
   {
     kind: "decision",
     id: "a2",
@@ -69,6 +69,7 @@ const planRows: NonNullable<TaskView["plan"]> = [
     turn: "番待ち",
     completes: false,
     how: "decision",
+    agentTools: null,
     options: ["merge する", "調べる"],
     chosen: null,
     added: true,
@@ -85,8 +86,8 @@ const planRows: NonNullable<TaskView["plan"]> = [
       ],
     },
   },
-  { kind: "item", id: "a3", title: "PR を merge する", depth: 0, turn: "番が来ている", completes: true, how: "write", options: [], chosen: null, added: false, decision: null, condition: null, due: null },
-  { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", options: [], chosen: null, added: false, decision: null, condition: null, due: null },
+  { kind: "item", id: "a3", title: "PR を merge する", depth: 0, turn: "番が来ている", completes: true, how: "write", agentTools: null, options: [], chosen: null, added: false, decision: null, condition: null, due: null },
+  { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", agentTools: "読むだけ", options: [], chosen: null, added: false, decision: null, condition: null, due: null },
 ];
 
 const emptyInbox: InboxView = { proposals: [], undecided: [], accounts: [], writes: [], autonomy: [] };
@@ -577,6 +578,26 @@ describe("計画", () => {
     await waitFor(() => assert.deepStrictEqual(fake.sent.at(-1), { _tag: "PlanAction", id: "t1", action: { _tag: "SetItemDue", itemId: "a1", due: null } }));
   });
 
+  it("番が来ている Claude Code の Action Item は、「Claude Code に任せる」「自分で確認した」「やらない」の順に出し、期日の入力はそのあとに置く", async () => {
+    const claudeRows = planRows.map((row) => (row.id === "a1" ? { ...row, how: "claude" as const, agentTools: "読むだけ" as const } : row));
+    const fake = fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: claudeRows } } : undefined));
+    const plan = await openFirst(fake.api);
+    const row = within(plan).getByText("PR を読む").closest("li")! as HTMLElement;
+    const names = within(row).getAllByRole("button").map((button) => button.textContent?.trim());
+    assert.deepStrictEqual(names, ["Claude Code に任せる", "自分で確認した", "やらない"]);
+    const due = within(row).getByLabelText("「PR を読む」の期日");
+    assert.isTrue(Boolean(within(row).getByRole("button", { name: "やらない" }).compareDocumentPosition(due) & Node.DOCUMENT_POSITION_FOLLOWING));
+    fireEvent.click(within(row).getByRole("button", { name: "自分で確認した" }));
+    await waitFor(() => assert.deepStrictEqual(fake.sent.at(-1), { _tag: "PlanAction", id: "t1", action: { _tag: "CompleteItem", itemId: "a1" } }));
+  });
+
+  it("直す Claude Code の Action Item は、自分でやったときのボタンを「自分で直した」にする", async () => {
+    const fixRows = planRows.map((row) => (row.id === "a1" ? { ...row, how: "claude" as const, agentTools: "直す" as const } : row));
+    const fake = fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: fixRows } } : undefined));
+    const plan = await openFirst(fake.api);
+    assert.isNotNull(within(plan).getByRole("button", { name: "自分で直した" }));
+  });
+
   it("済んだ Action Item には、期日を直す入力を出さない", async () => {
     const doneRows = planRows.map((row) => (row.id === "a1" ? { ...row, turn: "済んだ" as const } : row));
     const fake = fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: doneRows } } : undefined));
@@ -640,8 +661,8 @@ describe("計画", () => {
 
   it("待つ条件の Action Item は、何を待っているかと、確かめた結果を見せる（押して済ませるボタンは出さない）", async () => {
     const waitRows: NonNullable<TaskView["plan"]> = [
-      { kind: "item", id: "w1", title: "merge を待つ", depth: 0, turn: "番が来ている", completes: true, how: "condition", options: [], chosen: null, added: false, decision: null, condition: { label: "PR #42 が merge される", observed: "まだ" }, due: null },
-      { kind: "item", id: "w2", title: "deploy を待つ", depth: 0, turn: "番待ち", completes: false, how: "condition", options: [], chosen: null, added: false, decision: null, condition: { label: "PR #7 が merge される", observed: "達成できない" }, due: null },
+      { kind: "item", id: "w1", title: "merge を待つ", depth: 0, turn: "番が来ている", completes: true, how: "condition", agentTools: null, options: [], chosen: null, added: false, decision: null, condition: { label: "PR #42 が merge される", observed: "まだ" }, due: null },
+      { kind: "item", id: "w2", title: "deploy を待つ", depth: 0, turn: "番待ち", completes: false, how: "condition", agentTools: null, options: [], chosen: null, added: false, decision: null, condition: { label: "PR #7 が merge される", observed: "達成できない" }, due: null },
     ];
     const plan = await openFirst(fakeApi(cards, (command) => (command._tag === "ViewTask" ? { ok: true, value: { ...view(cards[0]!), plan: waitRows } } : undefined)).api);
     assert.isNotNull(within(plan).getByText("「PR #42 が merge される」のを見張っています"));
@@ -823,7 +844,7 @@ describe("Claude Code に頼む", () => {
   it("計画の Claude Code の Action Item は、番が来る前でも頼める", async () => {
     const { inboxSent } = await openTask();
     const plan = await screen.findByRole("region", { name: "計画" });
-    fireEvent.click(within(plan).getByRole("button", { name: "Claude Code に頼む" }));
+    fireEvent.click(within(plan).getByRole("button", { name: "Claude Code に任せる" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "RequestAgent", taskId: "t1", itemId: "a4" }]));
   });
 });

@@ -41,6 +41,8 @@ export const PlanRow = Schema.Struct({
   turn: Schema.NullOr(Schema.Literals(["番が来ている", "番待ち", "済んだ", "やらない"])),
   completes: Schema.Boolean,
   how: Schema.NullOr(Schema.Literals(["human", "claude", "condition", "write", "decision"])),
+  /** Claude Code に任せる Action Item が、読むだけか直すか（自分でやったときのボタンの言葉を変える）。ほかの Action Item は null */
+  agentTools: Schema.NullOr(Schema.Literals(["読むだけ", "直す"])),
   options: Schema.Array(Schema.String),
   chosen: Schema.NullOr(Schema.Number),
   added: Schema.Boolean,
