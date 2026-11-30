@@ -557,6 +557,14 @@ describe("アカウント", () => {
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AddSlackAccount", key: "acme", label: "acme", workspace: "acme.slack.com", userAgent: "Mozilla/5.0", token: "xoxc-1", cookie: "xoxd-1" }]));
   });
 
+  it("Slack を足すときは、To-do・Saved に加えて、メンション・DM・自分が書いたスレッドへの返信も読むことを伝える", async () => {
+    const { api } = fakeApi(cards, undefined, {}, emptyInbox);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "設定" }));
+    fireEvent.change(await screen.findByLabelText("種類"), { target: { value: "slack" } });
+    assert.isNotNull(screen.getByText(/To-do・Saved.*メンション・DM・自分が書いたスレッドへの返信/));
+  });
+
   it("Slack のセッションが切れたら、新しいセッションのトークンと Cookie を入れてつなぎ直すよう案内する", async () => {
     const expired = { id: "slack-acme", label: "会社の Slack", origin: "slack://acme.slack.com", status: "つなぎ直しが要る", problem: "セッションが切れた", secret: "預かっている" } as const;
     const { api, inboxSent } = fakeApi(cards, undefined, {}, { ...emptyInbox, accounts: [expired] });

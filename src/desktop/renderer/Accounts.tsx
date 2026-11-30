@@ -95,7 +95,9 @@ export function Accounts(props: { accounts: ReadonlyArray<AccountView>; onComman
           <>
             <div className="ui-notice ui-notice--stack">
               <p className="ui-list-title">会社のワークスペースなら、管理者に確かめてから使ってください</p>
-              <p className="ui-sub">ブラウザのセッションで、公開されていない API（To-do・あとで）を読みます。私用のワークスペースなら、そのまま使えます</p>
+              <p className="ui-sub">
+                ブラウザのセッションで、公開されていない API（To-do・Saved）と、検索で直近 14 日のメンション・DM・自分が書いたスレッドへの返信を読みます。私用のワークスペースなら、そのまま使えます
+              </p>
             </div>
             <label className="ui-field">
               ワークスペースのドメイン
