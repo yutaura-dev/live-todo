@@ -2,13 +2,15 @@ import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { isAllowedExternalUrl } from "./external-links.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { Duration, Schedule } from "effect";
 import { StoreDatabase } from "../../store/database.js";
 import { CHANNELS } from "../shared/api.js";
 import { liveConnector } from "./ai/connector-live.js";
-import { handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, recurringOnce, syncOnce } from "./ipc.js";
+import { slackLoginLive } from "./sources/slack-login-live.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, recurringOnce, syncOnce } from "./ipc.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { SyncRunner } from "./sources/sync-runner.js";
 import { WriteProvider } from "./writes/write-provider.js";
@@ -66,6 +68,7 @@ const runtime = ManagedRuntime.make(
     vault: (stores) => SecretVault.layer(process.env).pipe(Layer.provide(stores), Layer.provide(safeStorageCipher)),
     connector: liveConnector({ commandSucceeds }),
     gateway: SourceGateway.live,
+    slackLogin: slackLoginLive,
     writer: (stores) => WriteProvider.live().pipe(Layer.provide(stores), Layer.provide(fixWorkspace)),
     checker: (stores) => ConditionChecker.live.pipe(Layer.provide(stores)),
     involved: (stores) => InvolvedProvider.live.pipe(Layer.provide(stores)),
@@ -115,7 +118,10 @@ function createWindow() {
   }
   // renderer の中からほかのページへ移らせない（外のページに preload の API を渡さないため）
   window.webContents.on("will-navigate", (event) => event.preventDefault());
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL);
   else void window.loadFile(join(import.meta.dirname, "../renderer/index.html"));
   return window;
@@ -130,6 +136,7 @@ app.whenReady().then(async () => {
   ipcMain.handle(CHANNELS.query, (_event, raw: unknown) => runtime.runPromise(handleQuery(raw)));
   ipcMain.handle(CHANNELS.ai, (_event, raw: unknown) => runtime.runPromise(handleAiCommand(raw)));
   ipcMain.handle(CHANNELS.inbox, (_event, raw: unknown) => runtime.runPromise(handleInbox(raw)));
+  ipcMain.handle(CHANNELS.account, (_event, raw: unknown) => runtime.runPromise(handleAccount(raw)));
   ipcMain.handle(CHANNELS.recurring, (_event, raw: unknown) => runtime.runPromise(handleRecurring(raw)));
   await runtime.runPromise(
     Effect.gen(function* () {

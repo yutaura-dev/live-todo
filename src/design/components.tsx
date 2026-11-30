@@ -212,7 +212,7 @@ export function StopWorkButton(props: { label: string; tone?: Tone; size?: "sm" 
 }
 
 /** 「…」のメニュー。めったに使わない操作をしまう */
-export function Menu({ label, items, note }: { label: string; items: Array<{ label: string; disabled?: boolean; tone?: "danger" }>; note?: string }) {
+export function Menu({ label, items, note }: { label: string; items: Array<{ label: string; disabled?: boolean; tone?: "danger"; onSelect?: () => void }>; note?: string }) {
   return (
     <details className="ui-menu">
       <summary aria-label={label} className="ui-button ui-button--quiet ui-button--md ui-button--icon">
@@ -221,7 +221,16 @@ export function Menu({ label, items, note }: { label: string; items: Array<{ lab
       <ul className="ui-menu-list">
         {items.map((item) => (
           <li key={item.label}>
-            <button type="button" className={item.tone === "danger" ? "ui-menu-item ui-menu-item--danger" : "ui-menu-item"} disabled={item.disabled === true}>
+            <button
+              type="button"
+              className={item.tone === "danger" ? "ui-menu-item ui-menu-item--danger" : "ui-menu-item"}
+              disabled={item.disabled === true}
+              onClick={(event) => {
+                // 選んだらメニューを閉じる（開いたままだと、出てきたダイアログの下に残る）
+                event.currentTarget.closest("details")?.removeAttribute("open");
+                item.onSelect?.();
+              }}
+            >
               {item.label}
             </button>
           </li>

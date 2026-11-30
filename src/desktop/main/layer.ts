@@ -19,6 +19,7 @@ import { Planner } from "./plan/planner.js";
 import { AccountService } from "./sources/account-service.js";
 import type { SourceGateway } from "./sources/gateway.js";
 import { SyncRunner } from "./sources/sync-runner.js";
+import { SlackLogin } from "./sources/slack-login.js";
 import type { WriteProvider } from "./writes/write-provider.js";
 import { WriteService } from "./writes/write-service.js";
 import { TargetVersions } from "./writes/target-versions.js";
@@ -47,6 +48,8 @@ export const desktopLayer = (options: {
   checker?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<ConditionChecker, never, SecretVault>;
   /** 自分が関わっている対象の一覧と確かめ方。渡さなければ、一覧は取れず、確かめても分からないにする（外に問い合わせない） */
   involved?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<InvolvedProvider, never, SecretVault>;
+  /** Slack のログイン画面。渡さなければ開けない（Slack は手で入れたセッションでつなぐ） */
+  slackLogin?: Layer.Layer<SlackLogin>;
   /** 直す作業の作業場所。渡さなければ用意できない（直す作業は始まらずに止まる） */
   workspace?: Layer.Layer<FixWorkspace>;
 }) => {
@@ -77,7 +80,7 @@ export const desktopLayer = (options: {
     TaskService.layer.pipe(Layer.provide(base)),
     settings,
     ProposalService.layer.pipe(Layer.provide(base)),
-    AccountService.layer.pipe(Layer.provide(base)),
+    AccountService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.slackLogin ?? SlackLogin.unavailable))),
     sync,
     WriteService.layer.pipe(Layer.provide(Layer.mergeAll(base, writer))),
     AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent, options.workspace ?? FixWorkspace.none, involved))),

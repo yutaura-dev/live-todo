@@ -79,9 +79,19 @@ export const observedChangeOf = (change: SourceChange<GitHubItem>, origin: strin
   change.kind === "upserted" ? { kind: "upserted", item: githubObserved(change.item, origin, viewer) } : { kind: "removed", externalId: change.externalId, reason: "削除された" };
 
 /** GitHub の通知を、カーソルから先の変化として取る（Adapter はそのまま使う） */
-export const fetchGitHub = (input: { token: string; origin: string; viewer: GitHubViewer; cursor: unknown }) =>
+const RepositoryList = Schema.Array(Schema.Struct({ full_name: Schema.String }));
+
+/** トークンで見えるリポジトリの名前（取り込む範囲を決めるときに、当てはまる数を見せるため）。取れなければ none */
+export const githubRepositories = (token: string) =>
   Effect.gen(function* () {
-    const adapter = yield* makeGitHubAdapter({ initialLookbackDays: 7 });
+    const listed = yield* (yield* GitHubClient).listMyRepositories;
+    return Option.map(Schema.decodeUnknownOption(RepositoryList)(listed.repositories), (list) => list.map((repository) => repository.full_name));
+  }).pipe(Effect.provide(clientLayer(token)), Effect.orElseSucceed(() => Option.none<ReadonlyArray<string>>()));
+
+/** repositories: 取り込むリポジトリの形（owner/repo・owner/*）。なければ、自分が関わるものすべて */
+export const fetchGitHub = (input: { token: string; origin: string; viewer: GitHubViewer; cursor: unknown; repositories?: ReadonlyArray<string> | undefined }) =>
+  Effect.gen(function* () {
+    const adapter = yield* makeGitHubAdapter({ initialLookbackDays: 7, ...(input.repositories === undefined ? {} : { repositoryFilter: { include: input.repositories } }) });
     const result = yield* adapter.fetchChanges((input.cursor ?? null) as never);
     const changes = result.changes.map((change) => observedChangeOf(change, input.origin, input.viewer));
     return { changes, nextCursor: result.nextCursor as unknown };

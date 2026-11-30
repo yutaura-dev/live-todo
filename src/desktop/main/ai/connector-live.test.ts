@@ -1,7 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
 import { SecretVault } from "../secrets/secret-vault.js";
-import { liveConnector } from "./connector-live.js";
+import { AiUnreachableError } from "../../../llm/shared/errors.js";
+import { liveConnector, unreachableMessage } from "./connector-live.js";
 import { AiConnector } from "./connector.js";
 import { AiEndpoints } from "./endpoints.js";
 
@@ -89,4 +90,32 @@ describe("AI につなぐ口（実 API は呼ばない範囲）", () => {
       const result = yield* connect("decisions", { platform: "microsoft-decision", model: "Decision-1.1" }, { verify: false });
       assert.isTrue(result.ok && result.connected.decisions !== undefined);
     }).pipe(Effect.provide(live(commandsOk, AZURE_KEY, { azure: AZURE_ENDPOINT }))));
+});
+
+describe("確かめが通らなかったときに見せる言葉", () => {
+  const error = (reason: AiUnreachableError["reason"], detail?: string) => new AiUnreachableError({ role: "Generation", purpose: "ai-settings.check", reason, ...(detail === undefined ? {} : { detail }) });
+
+  it("AI がリクエストを断ったら、待っても直らないので、provider の理由と見直すところを見せる", () => {
+    const message = unreachableMessage(error("Request", "Unsupported parameter: 'text.format'"));
+    assert.include(message, "Unsupported parameter: 'text.format'");
+    assert.include(message, "対応しているか確かめてください");
+    assert.notInclude(message, "少し待って");
+  });
+
+  it("理由の分からない断り（見つからない など）も、provider の理由を見せて設定を見直してもらう", () => {
+    const message = unreachableMessage(error("Unknown", "DeploymentNotFound"));
+    assert.include(message, "DeploymentNotFound");
+    assert.include(message, "モデル（デプロイメント名）");
+    assert.notInclude(message, "少し待って");
+  });
+
+  it("通信できない・混んでいるだけなら、待ってから確かめ直してもらう", () => {
+    assert.include(unreachableMessage(error("Network")), "少し待ってから");
+    assert.include(unreachableMessage(error("RateLimit")), "少し待ってから");
+  });
+
+  it("認証が通らない・権限がないときは、今までどおりキーを確かめてもらう", () => {
+    assert.strictEqual(unreachableMessage(error("Authentication")), "認証が通りません。API キーを確かめてください");
+    assert.strictEqual(unreachableMessage(error("Permission")), "このモデルを使う権限がありません。API キーの権限を確かめてください");
+  });
 });

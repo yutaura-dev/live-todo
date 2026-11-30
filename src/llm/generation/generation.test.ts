@@ -147,4 +147,16 @@ describe("Generation（Structured Output で、決まった形の文章を書く
         ).layer,
       ),
     ));
+
+  it.effect("AI がリクエストを断ったら、provider が返した理由を AiUnreachableError に残す（設定画面で何を直せばよいかを見せるため）", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(run);
+      assert.deepStrictEqual({ reason: error.reason, detail: error.detail }, { reason: "Request", detail: "Unsupported parameter: 'text.format'" });
+    }).pipe(
+      Effect.provide(
+        modelReplying(() =>
+          Effect.fail(new AiError.AiError({ module: "test", method: "generate", reason: new AiError.InvalidRequestError({ description: "Unsupported parameter: 'text.format'" }) })),
+        ).layer,
+      ),
+    ));
 });
