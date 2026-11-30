@@ -19,6 +19,10 @@ import { checklistOf, WriteService, writes } from "./write-service.js";
 import { effectsOf } from "../../../domain/plan/plan.js";
 import { specOf } from "@yutaura/live-spec/testing";
 import * as AccountSpec from "../../../../specs/account.spec.ts";
+import * as AutonomySpec from "../../../../specs/autonomy-policy.spec.ts";
+import { accounts } from "../sources/account-service.js";
+import { policies } from "./autonomy.js";
+import type { Account } from "../../../domain/account/account.js";
 
 function layerWith(opts: { inspect?: () => Inspection; inspectWith?: () => Effect.Effect<Inspection>; outcome?: WriteOutcome; outcomeOf?: () => WriteOutcome; executeWith?: () => Effect.Effect<WriteOutcome> } = {}) {
   const executed: string[] = [];
@@ -50,6 +54,12 @@ const seedWith = (paramsJson: string) =>
     yield* (yield* TaskStore).save(task);
   });
 const seed = seedWith('{"method":"squash"}');
+const accountOf = (id: string, origin: string, status: Account["status"] = "つないでいる"): Account => ({ id, origin, label: id, scope: {}, status, problem: status === "つなぎ直しが要る" ? "トークンが切れた" : null });
+/** テストの PR（github://me@github.com/...）を持つアカウントをつなぎ、merge を本番まで自動にする */
+const allowMerge = Effect.gen(function* () {
+  yield* accounts.save(accountOf("github-me", "github://me@github.com"));
+  yield* (yield* WriteService).setLimit("github-me", "github.merge", "外への書き込み（本番）");
+});
 const CHECK_AT_TARGET_BRIEF = "書けたか確かめられなかった。もう一度頼む前に、書き込み先で書けたかを確かめる";
 const CHECK_AT_TARGET_STEP = "もう一度頼む前に、書き込み先（GitHub の画面など）で書けたかを確かめてください";
 const shownNow = Effect.gen(function* () {
@@ -451,7 +461,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
       return Effect.gen(function* () {
         yield* seedAuto("github://me@github.com/acme/app/pull/42");
         const service = yield* WriteService;
-        yield* service.setLimit("github.merge", "外への書き込み（本番）");
+        yield* allowMerge;
         assert.deepStrictEqual(yield* service.autoRun(), []);
         assert.deepStrictEqual(executed, []);
       }).pipe(Effect.provide(layer));
@@ -462,7 +472,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
       return Effect.gen(function* () {
         yield* seedAuto("github://me@github.com/acme/app/pull/42");
         const service = yield* WriteService;
-        yield* service.setLimit("github.merge", "外への書き込み（本番）");
+        yield* allowMerge;
         assert.deepStrictEqual(yield* service.autoRun(), []);
         assert.deepStrictEqual(executed, []);
       }).pipe(Effect.provide(layer));
@@ -473,7 +483,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
       return Effect.gen(function* () {
         yield* seedAuto("github://me@github.com/acme/app/pull/42", true);
         const service = yield* WriteService;
-        yield* service.setLimit("github.merge", "外への書き込み（本番）");
+        yield* allowMerge;
         assert.deepStrictEqual(yield* service.autoRun(), ["t1"]);
         assert.deepStrictEqual(yield* service.autoRun(), []);
         assert.deepStrictEqual(executed, ["github://me@github.com/acme/app/pull/42"]);
@@ -488,7 +498,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
       return Effect.gen(function* () {
         yield* seedAuto("github://me@github.com/acme/app/pull/42", true);
         const service = yield* WriteService;
-        yield* service.setLimit("github.merge", "外への書き込み（本番）");
+        yield* allowMerge;
         assert.deepStrictEqual(yield* service.autoRun(), ["t1"]);
         assert.strictEqual((yield* taskOf).status, "やること");
         assert.deepStrictEqual(yield* service.autoRun(), []);
@@ -502,7 +512,7 @@ describe("WriteService（承認がなければ書き込まない）", () => {
       return Effect.gen(function* () {
         yield* seedAuto("github://me@github.com/acme/app/pull/42", true);
         const service = yield* WriteService;
-        yield* service.setLimit("github.merge", "外への書き込み（本番）");
+        yield* allowMerge;
         const running = yield* Effect.forkChild(Effect.all([service.autoRun(), service.autoRun()], { concurrency: "unbounded" }));
         yield* held.bothWaiting(2);
         yield* Fiber.join(running);
@@ -514,23 +524,122 @@ describe("WriteService（承認がなければ書き込まない）", () => {
     it.effect("ない操作の上限は決められない", () => {
       const { layer } = layerWith();
       return Effect.gen(function* () {
-        assert.deepStrictEqual(yield* (yield* WriteService).setLimit("rm.rf", "調べる"), { ok: false, reason: "その操作はありません" });
+        assert.deepStrictEqual(yield* (yield* WriteService).setLimit(null, "rm.rf", "調べる"), { ok: false, reason: "その操作はありません" });
       }).pipe(Effect.provide(layer));
     });
 
-    it.effect("決めた上限を、操作ごとに見せる", () => {
+    it.effect("範囲には、つないでいる（つなぎ直しが要るを含む）アカウントごとにその Source の操作を並べ、アカウントに属さない操作は最後にまとめる", () => {
       const { layer } = layerWith();
       return Effect.gen(function* () {
+        yield* accounts.save(accountOf("github-work", "github://work@github.com"));
+        yield* accounts.save(accountOf("github-old", "github://old@github.com", "外した"));
+        yield* accounts.save(accountOf("github-new", "github://new@github.com", "つないでいない"));
+        yield* accounts.save(accountOf("gmail-me", "gmail://me@gmail.com", "つなぎ直しが要る"));
         const service = yield* WriteService;
-        yield* service.setLimit("github.merge", "外への書き込み（下書き）");
-        assert.deepStrictEqual((yield* service.autonomy()).map((row) => [row.operation, row.limit]), [
-          ["github.merge", "外への書き込み（下書き）"],
-          ["github.push", null],
-          ["claude-code.read", null],
-          ["claude-code.fix", null],
-        ]);
+        yield* service.setLimit("github-work", "github.merge", "外への書き込み（下書き）");
+        assert.deepStrictEqual(
+          (yield* service.autonomy()).map((group) => [group.account?.id ?? null, group.rows.map((row) => [row.operation, row.limit])]),
+          [
+            ["github-work", [["github.merge", "外への書き込み（下書き）"], ["github.push", null]]],
+            ["gmail-me", []],
+            [null, [["claude-code.read", null], ["claude-code.fix", null]]],
+          ],
+        );
       }).pipe(Effect.provide(layer));
     });
+  });
+});
+
+describe("アカウントごとの自動でやってよい範囲（autonomy-policy.spec）", () => {
+  const WORK_PR = "github://work@github.com/acme/app/pull/42";
+  const PRIVATE_PR = "github://me@github.com/me/dotfiles/pull/7";
+  const seedAutoMerge = (taskId: string, subjectUri: string) =>
+    Effect.gen(function* () {
+      const item = yield* capture({ id: `s-${taskId}`, uri: subjectUri, url: null, stream: "通知", snapshot: { title: "PR", author: "alice", fact: { trusted: [], body: "" }, sourceUpdatedAt: null } }, { kind: "sync" });
+      yield* (yield* SourceItemStore).save(item, { accountId: "a", externalId: taskId });
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const { plan } = fromDrafts(
+        { type: "serial", items: [{ title: "merge する", effort: "easy", due: null, completes: true, how: { type: "write", subjectUri, operation: "github.merge", paramsJson: '{"method":"squash"}', trigger: "auto" } }] },
+        () => `${taskId}-a1`,
+      );
+      const task = yield* revisePlan(yield* create({ id: taskId, title: "merge する", actor: { kind: "user" }, origin: "手で足した" }), { kind: "agent" }, plan);
+      yield* (yield* TaskStore).save({ ...task, sourceItemIds: [`s-${taskId}`] });
+    });
+  const versionless = () => ({ ready: "書き込める" as const, version: null, summary: "merge", reason: null });
+
+  it.effect("会社の GitHub だけ merge を自動にすると、会社の PR は自動で merge し、私用の PR は承認を待つ", () => {
+    const { executed, layer } = layerWith({ inspect: versionless });
+    return Effect.gen(function* () {
+      yield* accounts.save(accountOf("github-work", "github://work@github.com"));
+      yield* accounts.save(accountOf("github-me", "github://me@github.com"));
+      yield* seedAutoMerge("work", WORK_PR);
+      yield* seedAutoMerge("mine", PRIVATE_PR);
+      const service = yield* WriteService;
+      yield* service.setLimit("github-work", "github.merge", "外への書き込み（本番）");
+      assert.deepStrictEqual(yield* service.autoRun(), ["work"]);
+      assert.deepStrictEqual(executed, [WORK_PR]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("書き込む先を持つ、つないでいるアカウントが分からなければ、ほかのアカウントで自動にしていても自動では書き込まない", () => {
+    const { executed, layer } = layerWith({ inspect: versionless });
+    return Effect.gen(function* () {
+      yield* accounts.save(accountOf("github-work", "github://work@github.com"));
+      yield* accounts.save(accountOf("github-me", "github://me@github.com", "つなぎ直しが要る"));
+      yield* seedAutoMerge("mine", PRIVATE_PR);
+      yield* seedAutoMerge("other", "github://someone@github.com/x/y/pull/1");
+      const service = yield* WriteService;
+      yield* service.setLimit("github-work", "github.merge", "外への書き込み（本番）");
+      yield* service.setLimit("github-me", "github.merge", "外への書き込み（本番）");
+      assert.deepStrictEqual(yield* service.autoRun(), []);
+      assert.deepStrictEqual(executed, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("アカウントごとに持つ前に操作ごとに保存した merge の上限は、どのアカウントにも当てない（fail closed）", () => {
+    const { executed, layer } = layerWith({ inspect: versionless });
+    return Effect.gen(function* () {
+      yield* accounts.save(accountOf("github-work", "github://work@github.com"));
+      yield* seedAutoMerge("work", WORK_PR);
+      yield* policies.save({ id: "current", policy: { limits: [{ operation: "github.merge", limit: "外への書き込み（本番）" }] } });
+      const service = yield* WriteService;
+      assert.deepStrictEqual(yield* service.autoRun(), []);
+      assert.deepStrictEqual(executed, []);
+      assert.deepStrictEqual((yield* service.autonomy())[0]?.rows.map((row) => row.limit), [null, null]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("保存してある範囲に読めない行があれば、黙って捨てずに壊れているとする", () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* (yield* DocumentStore).put("autonomy-policy", "current", JSON.stringify({ id: "current", policy: { limits: [{ account: 1, operation: "github.merge", limit: "外への書き込み（本番）" }] } }));
+      const error = yield* Effect.flip((yield* WriteService).autonomy());
+      assert.strictEqual(error._tag, "StoreCorrupted");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(AutonomySpec.setOperationLimit, "アカウントへの書き込みの上限は、そのアカウントをつないでいる（つなぎ直しが要るを含む）ときだけ"), () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* accounts.save(accountOf("github-old", "github://old@github.com", "外した"));
+      const service = yield* WriteService;
+      assert.deepStrictEqual(yield* service.setLimit("github-old", "github.merge", "外への書き込み（本番）"), {
+        ok: false,
+        reason: "アカウントへの書き込みの上限は、そのアカウントをつないでいる（つなぎ直しが要るを含む）ときだけ",
+      });
+      assert.deepStrictEqual(yield* service.setLimit("github-none", "github.merge", "外への書き込み（本番）"), { ok: false, reason: "アカウントが見つかりません" });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(AutonomySpec.setOperationLimit, "そのアカウントの Source が持つ操作だけ"), () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* accounts.save(accountOf("gmail-me", "gmail://me@gmail.com"));
+      yield* accounts.save(accountOf("github-work", "github://work@github.com"));
+      const service = yield* WriteService;
+      assert.deepStrictEqual(yield* service.setLimit("gmail-me", "github.merge", "外への書き込み（本番）"), { ok: false, reason: "そのアカウントの Source が持つ操作だけ" });
+      assert.deepStrictEqual(yield* service.setLimit("github-work", "claude-code.fix", "調べる"), { ok: false, reason: "そのアカウントの Source が持つ操作だけ" });
+    }).pipe(Effect.provide(layer));
   });
 });
 
@@ -576,7 +685,7 @@ describe("切り出した・まとめた書き込みの Action Item（PR #46 の
       yield* store.save({ ...(yield* revisePlan(yield* create({ id: "x1", title: "merge する", actor: { kind: "user" }, origin: "手で足した" }), { kind: "agent" }, plan)), sourceItemIds: ["s1"] });
       yield* store.save(yield* create({ id: "x2", title: "リリースする", actor: { kind: "user" }, origin: "手で足した" }));
       const service = yield* WriteService;
-      yield* service.setLimit("github.merge", "外への書き込み（本番）");
+      yield* allowMerge;
       yield* service.autoRun();
       const merged = yield* (yield* TaskService).command({ _tag: "MergeInto", id: "x1", into: "x2" });
       assert.isTrue(merged.ok);
@@ -734,7 +843,7 @@ describe("計画を立てたときの版のまま、自動で書き込む（acti
     );
     const task = yield* revisePlan(yield* create({ id: "t1", title: "PR を merge する", actor: { kind: "user" }, origin: "手で足した", sourceItemIds: ["s1"] }), { kind: "agent" }, plan);
     yield* (yield* TaskStore).save(task);
-    yield* (yield* WriteService).setLimit("github.merge", "外への書き込み（本番）");
+    yield* allowMerge;
   });
 
   it.effect("計画を立てたときの版が今も同じなら、範囲に入る merge を自動で書き込む", () => {

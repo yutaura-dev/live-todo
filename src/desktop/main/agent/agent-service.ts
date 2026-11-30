@@ -200,7 +200,7 @@ export class AgentService extends Context.Service<
 
       const rangeIn = (policy: Effect.Success<typeof currentPolicy>) => (tools: "読むだけ" | "直す") => {
         const op = AGENT_OPERATIONS.find((entry) => entry.tools === tools)!;
-        return allowed(op.level, limitOf(policy, op.name), "外に書き込まない") === "自動でやる" ? ("範囲に入る" as const) : ("範囲に入らない" as const);
+        return allowed(op.level, "アカウントに属さない操作", limitOf(policy, null, op.name), "外に書き込まない") === "自動でやる" ? ("範囲に入る" as const) : ("範囲に入らない" as const);
       };
 
       const autoStart = () =>

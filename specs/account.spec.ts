@@ -169,6 +169,7 @@ export const links = [
   { from: connect, to: "watch-target", action: "resume", label: "つないだら、止めていたこのアカウントの見張りを続きから始める" },
   { from: reject, to: "watch-target", action: "pause", label: "つなぎ直すまで、このアカウントの見張りを止める" },
   { from: changeScope, to: "source-item", action: "remove", label: "範囲から外れた Source Item は、範囲の外になったとして消す" },
+  { from: remove, to: "autonomy-policy", action: "forgetAccount", label: "自動でやってよい範囲から、このアカウントの上限を消す" },
   { from: remove, to: "write", action: "withdraw", label: "このアカウントへの、承認待ちの書き込みを取りやめる" },
   { from: remove, to: "write", action: "abandon", label: "このアカウントへの、書き込み中・書けたか分からない書き込みは、外を確かめられないので失敗にする（理由: アカウントを外した）" },
   { from: reject, to: "write", label: "このアカウントへの、承認待ちの書き込みは残す。つなぎ直すまで承認だけできない（書き込める状態でないので）。つなぎ直したら、見せた版のままなら承認できる" },

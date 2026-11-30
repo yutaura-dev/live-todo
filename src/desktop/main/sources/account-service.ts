@@ -3,6 +3,7 @@ import { Account, type AccountSecret, addAccount, changeScope as changeAccountSc
 import { isRepositoryPattern, makeRepositoryFilter } from "../../../sources/github/repository-filter.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { toAccount, writes } from "../writes/writes.js";
+import { forgetAccountLimits } from "../writes/autonomy.js";
 import { SlackLogin } from "./slack-login.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
@@ -373,6 +374,7 @@ export class AccountService extends Context.Service<
           if (!removed.ok) return removed;
           yield* accounts.save(removed.value);
           yield* endSync(removed.value);
+          yield* forgetAccountLimits(removed.value.id);
           // 外したアカウントのトークン・セッションは消す（account.spec の remove）。足し直すときは入れ直してもらう
           yield* Effect.forEach(secretsOf(removed.value.scope), vault.remove, { discard: true });
           return { ok: true, value: yield* viewOf(removed.value) } as const;

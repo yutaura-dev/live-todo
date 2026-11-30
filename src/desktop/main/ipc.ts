@@ -163,7 +163,7 @@ export const handleInbox = (raw: unknown) =>
                       : command._tag === "CancelWrite"
                         ? yield* writes.cancel(command.id)
                         : command._tag === "SetOperationLimit"
-                          ? yield* writes.setLimit(command.operation, command.limit).pipe(Effect.tap((reply) => (reply.ok ? agents.redecideQueued() : Effect.void)))
+                          ? yield* writes.setLimit(command.account, command.operation, command.limit).pipe(Effect.tap((reply) => (reply.ok ? agents.redecideQueued() : Effect.void)))
                         : command._tag === "ConfirmCompletion"
                           ? yield* writes.confirmCompletion(command.taskId, command.shown).pipe(Effect.map((reply) => (reply.ok ? { ok: true as const, value: { taskId: command.taskId } } : reply)))
                           : command._tag === "EffectAction"
