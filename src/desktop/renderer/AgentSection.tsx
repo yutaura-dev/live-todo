@@ -14,11 +14,6 @@ export function AgentSection(props: {
   onStop: (runId: string) => void;
   onCancel: (runId: string) => void;
 }) {
-  const [question, setQuestion] = useState("");
-  const ask = () => {
-    props.onAsk(question.trim());
-    setQuestion("");
-  };
   return (
     <section className="ui-section" aria-labelledby="agent-title">
       <h3 id="agent-title" className="ui-section-title">
@@ -31,38 +26,47 @@ export function AgentSection(props: {
           ))}
         </ol>
       )}
-      {props.open && (
-        <div className="ui-stack-4">
-          <label className="ui-field">
-            Claude Code に聞くこと
-            <textarea className="ui-input" rows={2} value={question} onChange={(event) => setQuestion(event.target.value)} />
-          </label>
-          <p className="ui-sub">調べて答えるだけで、ファイルを直したり外へ書き込んだりはしません</p>
-          <Button size="sm" tone="primary" className="ui-self-start" disabled={question.trim() === ""} onClick={ask}>
-            聞く
-          </Button>
-        </div>
-      )}
-      {props.open && props.pulls.map((pull) => <FixForm key={pull.id} pull={pull} onFix={props.onFix} />)}
+      {props.open && <Composer pulls={props.pulls} onAsk={props.onAsk} onFix={props.onFix} />}
     </section>
   );
 }
 
-function FixForm(props: { pull: FactView; onFix: (factId: string, request: string) => void }) {
+const ANSWER_ONLY = "answer";
+
+/**
+ * 頼む入力は 1 つにし、やってよいこと（調べて答えるだけ・どの PR を直すか）をえらばせる。
+ * PR ごとに入力を並べると、事実に PR が多い Task で何の欄か分からなくなるため。
+ * 渡す道具は作業を始める前に決まる（agent-run.spec）ので、AI に頼んだ言葉から決めさせず、ユーザーがえらぶ。
+ */
+function Composer(props: { pulls: ReadonlyArray<FactView>; onAsk: (request: string) => void; onFix: (factId: string, request: string) => void }) {
   const [request, setRequest] = useState("");
-  const fix = () => {
-    props.onFix(props.pull.id, request.trim());
+  const [scope, setScope] = useState(ANSWER_ONLY);
+  const target = props.pulls.find((pull) => pull.id === scope);
+  const send = () => {
+    if (target === undefined) props.onAsk(request.trim());
+    else props.onFix(target.id, request.trim());
     setRequest("");
   };
   return (
     <div className="ui-stack-4">
       <label className="ui-field">
-        「{props.pull.title}」で直してほしいこと
+        Claude Code に頼むこと
         <textarea className="ui-input" rows={2} value={request} onChange={(event) => setRequest(event.target.value)} />
       </label>
-      <p className="ui-sub">PR のブランチを手元に取り出して直し、手元で commit します。push はしません</p>
-      <Button size="sm" tone="primary" className="ui-self-start" disabled={request.trim() === ""} onClick={fix}>
-        直してもらう
+      {props.pulls.length > 0 && (
+        <fieldset className="ui-agent-scope">
+          <legend className="ui-sub">やってよいこと</legend>
+          {[{ id: ANSWER_ONLY, label: "調べて答えるだけ" }, ...props.pulls.map((pull) => ({ id: pull.id, label: `「${pull.title}」を直す` }))].map((option) => (
+            <label key={option.id} className="ui-agent-scope-option">
+              <input type="radio" name="agent-scope" value={option.id} checked={scope === option.id} onChange={() => setScope(option.id)} />
+              {option.label}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <p className="ui-sub">{target === undefined ? "調べて答えるだけで、ファイルを直したり外へ書き込んだりはしません" : "PR のブランチを手元に取り出して直し、手元で commit します。push はしません"}</p>
+      <Button size="sm" tone="primary" className="ui-self-start" disabled={request.trim() === ""} onClick={send}>
+        頼む
       </Button>
     </div>
   );

@@ -890,6 +890,21 @@ details.ui-section > summary.ui-section-title {
   color: var(--c-ink-sub);
 }
 
+.ui-agent-scope {
+  display: grid;
+  gap: var(--sp-1);
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: var(--fs-13);
+}
+
+.ui-agent-scope-option {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+
 .ui-thread {
   display: grid;
   gap: var(--sp-4);
