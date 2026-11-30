@@ -44,7 +44,7 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { AiServices } from "../ai/ai-services.js";
-import { factMaterialOf, taskMaterialOf } from "../materials.js";
+import { factMaterialOf, isSelfSaved, nearbyFactsOf, taskMaterialOf } from "../materials.js";
 import { Prioritizer } from "../prioritizer.js";
 import { effectsFact, TaskIds } from "../task-service.js";
 import { CONDITIONS } from "../watch/condition-checker.js";
@@ -277,12 +277,15 @@ export class Planner extends Context.Service<
           const decisions = yield* ai.decisions;
           if (Option.isNone(generation) || Option.isNone(decisions)) return null;
           const facts = yield* items.findMany(task.sourceItemIds);
+          // 自分で残した To-do は、前後 1 時間の事実を何のための To-do かの手がかりにする（task.spec の revisePlan）。持っている事実は除く
+          const nearby = (yield* Effect.forEach(facts, (fact) => nearbyFactsOf(items, fact))).flat().filter((other, i, all) => !task.sourceItemIds.includes(other.id) && all.findIndex((x) => x.id === other.id) === i);
           const written = yield* generation.value.write(planWriting, {
             task: taskMaterialOf(task, facts),
             facts: facts.map(factMaterialOf),
             // 書き込めるのは、つないでいる Source の操作だけ（ないものは、人がやる Action Item にさせる）
             catalog: catalogOf(facts.map((fact) => fact.uri)),
             direction,
+            ...(facts.some(isSelfSaved) ? { nearby } : {}),
           });
           if (written.answer._tag === "Unanswered") return null;
           return yield* treeFromDraft(task, facts, written.answer.value.plan, decisions.value, generation.value);

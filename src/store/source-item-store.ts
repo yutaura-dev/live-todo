@@ -22,6 +22,8 @@ export class SourceItemStore extends Context.Service<
     findMany(ids: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<SourceItem>, StoreCorrupted>;
     /** そのアカウントで Source にある事実の数（一度に大量に消えたかを決めるため） */
     countPresent(accountId: string): Effect.Effect<number, StoreCorrupted>;
+    /** Source で作られた・変わった時刻（履歴の sourceAt）が、from から to の間にある事実（To-do の前後に起きた事実を、参考の材料にするため） */
+    changedAtSourceBetween(from: string, to: string): Effect.Effect<ReadonlyArray<SourceItem>, StoreCorrupted>;
     /** そのアカウントで Source にある事実と、その外の ID（カーソルを捨てたあとに、届かなかったものと突き合わせるため） */
     presentOf(accountId: string): Effect.Effect<ReadonlyArray<{ externalId: string; item: SourceItem }>, StoreCorrupted>;
   }
@@ -61,6 +63,15 @@ export class SourceItemStore extends Context.Service<
             Effect.flatMap((rows) => Effect.forEach(rows, (row) => Effect.map(decode(row.id, row.body), (item) => ({ externalId: row.externalId, item })))),
             Effect.map((entries) => entries.filter((entry) => entry.item.presence === "あり")),
           ),
+        changedAtSourceBetween: (from, to) =>
+          db
+            .select()
+            .from(sourceItems)
+            // 時刻の書き方（Z・+09:00）が Source ごとに違っても比べられるよう、文字列ではなく julianday で比べる
+            .where(
+              sql`exists (select 1 from json_each(${sourceItems.body}, '$.history') as h where julianday(json_extract(h.value, '$.sourceAt')) between julianday(${from}) and julianday(${to}))`,
+            )
+            .pipe(Effect.orDie, Effect.flatMap((rows) => Effect.forEach(rows, (row) => decode(row.id, row.body)))),
         findMany: (ids) =>
           ids.length === 0
             ? Effect.succeed([])

@@ -45,7 +45,7 @@ const layerWith = (scripts: Scripts) => {
   const fakeG = generationTest(scripts.generation ?? {});
   const ai = scripts.ai === false ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(fakeD.layer, fakeG.layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
-  return { decisions: fakeD, layer: Router.layer.pipe(Layer.provideMerge(Layer.mergeAll(prioritizer, sequentialIds("x")).pipe(Layer.provideMerge(stores)))) };
+  return { decisions: fakeD, generation: fakeG, layer: Router.layer.pipe(Layer.provideMerge(Layer.mergeAll(prioritizer, sequentialIds("x")).pipe(Layer.provideMerge(stores)))) };
 };
 
 const work = { title: "PR #42 をレビューする", detail: "レビューを頼まれた", due: null };
@@ -794,4 +794,80 @@ describe(specOf(RoutingSpec.route) + "（別の事実から出た提案と同じ
       yield* (yield* Router).route(yield* arrive);
       assert.deepStrictEqual(yield* shape, [["p0", ["s0", "s1"]]]);
     }).pipe(Effect.provide(addLayer(() => ({ sameCase: probability(0.85) })).layer)));
+});
+
+const savedTodo = (body: string) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T06:00:00Z").epochMilliseconds);
+    const item = yield* capture(
+      {
+        id: "s1",
+        uri: "slack://acme.slack.com/archives/C1/p1764298800000100",
+        url: "https://acme.slack.com/archives/C1/p1764298800000100",
+        stream: "To-do・Saved",
+        snapshot: {
+          title: "#経理: 請求書の件",
+          author: null,
+          fact: { trusted: [{ key: "種類", value: "Slack のメッセージ" }, { key: "状態", value: "To-do" }, { key: "あなたが残した", value: "あり" }], body },
+          sourceUpdatedAt: "2026-11-28T03:00:00.000Z",
+        },
+      },
+      { kind: "sync" },
+    );
+    yield* (yield* SourceItemStore).save(item, { accountId: "slack-work", externalId: "C1:1764298800.000100" });
+    return item;
+  });
+const factAt = (id: string, title: string, sourceUpdatedAt: string | null) =>
+  Effect.gen(function* () {
+    const item = yield* capture(
+      { id, uri: `gmail://me@gmail.com/thread/${id}`, url: null, stream: "受信箱", snapshot: { title, author: "carol", fact: { trusted: [{ key: "種類", value: "メール" }], body: "" }, sourceUpdatedAt } },
+      { kind: "sync" },
+    );
+    yield* (yield* SourceItemStore).save(item, { accountId: "gmail", externalId: id });
+  });
+
+describe(specOf(RoutingSpec.route) + "（自分で To-do・Saved にした事実は、どの Task の計画にも入らなければ Task にする）", () => {
+  const todoWork = { title: "請求書を送る", detail: "To-do を付けたメッセージで頼まれた", due: null };
+  const draft = { title: "請求書を送る", brief: "経理から頼まれた", due: null };
+
+  it.effect("作業を求めているか・行動が要るかを問わずに、切り出した作業から Task を作る", () => {
+    const { decisions, layer } = layerWith({
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [todoWork] }), [taskDraftWriting.purpose]: () => answered(draft) },
+    });
+    return Effect.gen(function* () {
+      yield* (yield* Router).route(yield* savedTodo("【To-do を付けたメッセージ】U2: 請求書を送ってください"));
+      assert.deepStrictEqual((yield* allTasks).map((task) => task.title), ["請求書を送る"]);
+      const asked = decisions.calls.map((call) => call.purpose);
+      assert.isFalse(asked.includes(factRequestsWorkQuestion.purpose));
+      assert.isFalse(asked.includes(workNeedsNewActionQuestion.purpose));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("作業が 1 つも切り出せず、どの Task にも紐づかなくても、その To-do を 1 つの Task にする（備忘録の To-do も Task にする）", () => {
+    const { generation, layer } = layerWith({
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [] }), [taskDraftWriting.purpose]: () => answered({ title: "請求の件を思い出す", brief: "あとで見返すために残した", due: null }) },
+    });
+    return Effect.gen(function* () {
+      yield* (yield* Router).route(yield* savedTodo(""));
+      assert.deepStrictEqual((yield* allTasks).map((task) => task.title), ["請求の件を思い出す"]);
+      const drafted = generation.calls.find((call) => call.purpose === taskDraftWriting.purpose)?.input as { work: { title: string } };
+      assert.strictEqual(drafted.work.title, "#経理: 請求書の件");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("To-do を付けたメッセージの前後 1 時間に Source で作られた・変わったほかの事実を、参考として渡す（Task には紐づけない）", () => {
+    const { generation, layer } = layerWith({
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [todoWork] }), [taskDraftWriting.purpose]: () => answered(draft) },
+    });
+    return Effect.gen(function* () {
+      yield* factAt("m1", "請求書の送り先について", "2026-11-28T03:40:00.000Z");
+      yield* factAt("m2", "2 時間あとのメール", "2026-11-28T05:10:00.000Z");
+      yield* factAt("m3", "時刻の分からないメール", null);
+      yield* (yield* Router).route(yield* savedTodo(""));
+      const nearbyOf = (purpose: string) => ((generation.calls.find((call) => call.purpose === purpose)?.input as { nearby?: ReadonlyArray<{ title: string }> }).nearby ?? []).map((fact) => fact.title);
+      assert.deepStrictEqual(nearbyOf(extractWorkWriting.purpose), ["請求書の送り先について"]);
+      assert.deepStrictEqual(nearbyOf(taskDraftWriting.purpose), ["請求書の送り先について"]);
+      assert.deepStrictEqual((yield* allTasks).map((task) => task.sourceItemIds), [["s1"]]);
+    }).pipe(Effect.provide(layer));
+  });
 });

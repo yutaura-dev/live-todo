@@ -1,4 +1,6 @@
+import { Effect } from "effect";
 import type { PlanGroup } from "../../domain/plan/plan.js";
+import type { SourceItemStore } from "../../store/source-item-store.js";
 import type { SourceItem } from "../../domain/source-item/source-item.js";
 import type { Task } from "../../domain/task/task.js";
 import type { FactContent, FactMaterial, PlanLine, TaskMaterial } from "../../llm/shared/materials.js";
@@ -20,6 +22,31 @@ export function factContentOf(item: SourceItem): FactContent {
 }
 
 export const factMaterialOf = (item: SourceItem): FactMaterial => ({ ...factContentOf(item), id: item.id, url: item.url });
+
+/** 自分で To-do・Saved にした事実か（アプリが書いた行で見分ける。どの Source でも、自分で残したものは同じに扱う） */
+export const isSelfSaved = (item: SourceItem) => item.latest.fact.trusted.some((line) => line.key === "あなたが残した" && line.value === "あり");
+
+const NEARBY_HOURS = 1;
+const NEARBY_LIMIT = 10;
+
+/**
+ * 自分で残した事実の前後 1 時間に、Source で作られた・変わったほかの事実（近い順に上限まで）。何のための To-do かの手がかりにする参考で、Task には紐づけない（routing.spec）。
+ * 残した時刻が分からなければ、探さない
+ */
+export const nearbyFactsOf = (store: SourceItemStore["Service"], item: SourceItem) =>
+  Effect.gen(function* () {
+    const at = item.latest.sourceUpdatedAt;
+    if (at === null || !isSelfSaved(item)) return [] as FactMaterial[];
+    const center = Date.parse(at);
+    const hour = NEARBY_HOURS * 3600 * 1000;
+    const found = yield* store.changedAtSourceBetween(new Date(center - hour).toISOString(), new Date(center + hour).toISOString());
+    const distance = (other: SourceItem) => Math.min(...other.history.flatMap((entry) => (entry.sourceAt === null ? [] : [Math.abs(Date.parse(entry.sourceAt) - center)])));
+    return found
+      .filter((other) => other.id !== item.id)
+      .toSorted((a, b) => distance(a) - distance(b))
+      .slice(0, NEARBY_LIMIT)
+      .map(factMaterialOf);
+  });
 
 /**
  * 計画のうち、まだ済んでいない Action Item と完了条件だけを渡す（routing.spec 判定 2 の入力）。済んだ完了条件も渡すのは、完了条件をもう満たしたかを問いの側が読むため。
