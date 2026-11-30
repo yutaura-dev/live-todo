@@ -117,7 +117,11 @@ describe(specOf(RoutingSpec.route) + "（判定に渡す Task の材料）", () 
         plan: [{ title: "直す", status: "まだ", completes: true, effort: "easy", due: null, depth: 0 }],
         facts: [{ id: "s0", source: "github", kind: "Issue", title: "ログインできない" }],
       };
-      assert.deepStrictEqual({ plan: material(factBelongsToTaskQuestion.purpose).plan, facts: material(factBelongsToTaskQuestion.purpose).facts }, expected);
+      // 判定 1 には、Task が持つ事実の識別子（開く先）も渡す（同じ件かを、別の PR・別のスレッドと見分けるため。routing.spec）
+      assert.deepStrictEqual(
+        { plan: material(factBelongsToTaskQuestion.purpose).plan, facts: material(factBelongsToTaskQuestion.purpose).facts },
+        { ...expected, facts: [{ ...expected.facts[0], url: "https://github.com/acme/app/issues/7" }] },
+      );
       assert.deepStrictEqual({ plan: material(workOutlivesTaskQuestion.purpose).plan, facts: material(workOutlivesTaskQuestion.purpose).facts }, expected);
     }).pipe(Effect.provide(layer));
   });
