@@ -31,7 +31,8 @@ import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { proposals, Router, routings } from "./router.js";
-import { decisionInputs, keepNewestDecisionInputs, materialsOf } from "./decision-inputs.js";
+import { clearKeptInputsInStore, materialsOf } from "./decision-inputs.js";
+import { improvementLogMemory } from "../improvement/improvement-log.js";
 import { decline, propose } from "../../../domain/proposal/task-proposal.js";
 
 type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0]; ai?: boolean };
@@ -44,9 +45,10 @@ const layerWith = (scripts: Scripts) => {
     ...scripts.decisions,
   });
   const fakeG = generationTest(scripts.generation ?? {});
+  const improvement = improvementLogMemory();
   const ai = scripts.ai === false ? AiServices.fromContext : AiServices.fromContext.pipe(Layer.provide(Layer.merge(fakeD.layer, fakeG.layer)));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provideMerge(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
-  return { decisions: fakeD, generation: fakeG, layer: Router.layer.pipe(Layer.provideMerge(Layer.mergeAll(prioritizer, sequentialIds("x")).pipe(Layer.provideMerge(stores)))) };
+  return { decisions: fakeD, generation: fakeG, improvement, layer: Router.layer.pipe(Layer.provideMerge(Layer.mergeAll(prioritizer, sequentialIds("x"), improvement.layer).pipe(Layer.provideMerge(stores)))) };
 };
 
 const work = { title: "PR #42 をレビューする", detail: "レビューを頼まれた", due: null };
@@ -877,9 +879,9 @@ describe(specOf(RoutingSpec.route) + "（自分で To-do・Saved にした事実
   });
 });
 
-describe(specOf(RoutingSpec.route) + "（判定をやり直せるよう、AI に渡した材料と答えの写しを手元に残す）", () => {
-  it.effect("振り分けで AI に渡した材料と答えを、問いの版と一緒に残す（同じ材料は 1 つだけ持つ）", () => {
-    const { layer } = layerWith({
+describe("改善の記録（ADR-0026）: 判定をやり直せるよう、AI に渡した材料と答えの写しを手元に残す", () => {
+  it.effect("振り分けで AI に渡した材料と答えを、問いの版と一緒に改善の記録に書く（同じ材料は 1 つだけ持つ）", () => {
+    const { layer, improvement } = layerWith({
       decisions: {
         [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.42) }),
         [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }),
@@ -889,7 +891,10 @@ describe(specOf(RoutingSpec.route) + "（判定をやり直せるよう、AI に
       yield* existingTask;
       yield* create({ id: "t2", title: "別の Task", actor: { kind: "user" }, origin: "手で足した" }).pipe(Effect.flatMap((task) => Effect.flatMap(TaskStore, (store) => store.save(task))));
       yield* (yield* Router).route(yield* arrive);
-      const kept = Option.getOrThrow(yield* decisionInputs.find("s1"));
+      const kept = improvement.entries.find((entry) => entry.type === "decision-input");
+      assert.isDefined(kept);
+      if (kept?.type !== "decision-input") return;
+      assert.strictEqual(kept.sourceItemId, "s1");
       const calls = materialsOf(kept);
       assert.deepStrictEqual(calls.map((call) => [call.purpose, call.version]), [
         [factBelongsToTaskQuestion.purpose, factBelongsToTaskQuestion.version],
@@ -904,12 +909,15 @@ describe(specOf(RoutingSpec.route) + "（判定をやり直せるよう、AI に
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("新しいものから決まった数だけ残し、古いものは消す", () =>
-    Effect.gen(function* () {
-      for (const [id, at] of [["a", "2026-11-28T00:00:01.000Z"], ["b", "2026-11-28T00:00:02.000Z"], ["c", "2026-11-28T00:00:03.000Z"]] as const) {
-        yield* decisionInputs.save({ id, sourceItemId: id, at, pool: {}, calls: [] });
-      }
-      yield* keepNewestDecisionInputs(2);
-      assert.deepStrictEqual((yield* decisionInputs.all()).map((kept) => kept.id).toSorted(), ["b", "c"]);
-    }).pipe(Effect.provide(layerWith({}).layer)));
+  it.effect("前の版が DB に残した写しは、振り分けを始めるときに消す", () => {
+    const stores = Layer.mergeAll(DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+    return Effect.gen(function* () {
+      const docs = yield* DocumentStore;
+      yield* docs.put("decision-input", "s1", "{}");
+      yield* docs.put("routing", "s1", "{}");
+      yield* clearKeptInputsInStore;
+      assert.deepStrictEqual(yield* docs.list("decision-input"), []);
+      assert.strictEqual((yield* docs.list("routing")).length, 1);
+    }).pipe(Effect.provide(stores));
+  });
 });

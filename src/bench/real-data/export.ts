@@ -1,7 +1,7 @@
 import type { RealCase } from "../benchmarks/routing.js";
 import type { Anonymizer } from "./anonymize.js";
 
-/** アプリが手元に残した、振り分けで AI に渡した材料と答えの写し（src/desktop/main/ingest/decision-inputs.ts と同じ形） */
+/** アプリが改善の記録に書いた、振り分けで AI に渡した材料と答えの写し（src/desktop/main/ingest/decision-inputs.ts と同じ形。ADR-0026） */
 export type KeptDecisionInput = {
   readonly pool: Readonly<Record<string, string>>;
   readonly calls: ReadonlyArray<{ readonly purpose: string; readonly version: number; readonly fields: Readonly<Record<string, string>>; readonly answers: unknown }>;

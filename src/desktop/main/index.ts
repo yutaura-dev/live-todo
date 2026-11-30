@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { improvementLogLive } from "./improvement/improvement-log.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -72,6 +73,7 @@ const runtime = ManagedRuntime.make(
     checker: (stores) => ConditionChecker.live.pipe(Layer.provide(stores)),
     involved: (stores) => InvolvedProvider.live.pipe(Layer.provide(stores)),
     workspace: fixWorkspace,
+    improvement: improvementLogLive(join(app.getPath("userData"), "improvement")),
     agent: ClaudeCodeRunner.live({
       env: process.env,
       // Claude Code の会話は作業場所に結び付くので、Task ごとに決まった場所で動かす
