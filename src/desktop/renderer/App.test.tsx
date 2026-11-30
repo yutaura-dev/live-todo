@@ -791,21 +791,26 @@ describe("Claude Code に頼む", () => {
     return { ...fake, section: await screen.findByRole("region", { name: "Claude Code" }) };
   };
 
-  it("Task について質問を頼める（空のままでは頼めない）", async () => {
+  it("頼む入力は 1 つだけで、事実の PR の数だけ増えない", async () => {
+    const { section } = await openTask();
+    assert.strictEqual(within(section).getAllByRole("textbox").length, 1);
+  });
+
+  it("何もえらばなければ、調べて答えるだけの質問として頼む（空のままでは頼めない）", async () => {
     const { inboxSent, section } = await openTask();
-    const ask = within(section).getByRole("button", { name: "聞く" }) as HTMLButtonElement;
-    assert.isTrue(ask.disabled);
-    fireEvent.change(within(section).getByRole("textbox", { name: "Claude Code に聞くこと" }), { target: { value: "なぜ CI が落ちている？" } });
-    fireEvent.click(ask);
+    const send = within(section).getByRole("button", { name: "頼む" }) as HTMLButtonElement;
+    assert.isTrue(send.disabled);
+    assert.isTrue((within(section).getByRole("radio", { name: "調べて答えるだけ" }) as HTMLInputElement).checked);
+    fireEvent.change(within(section).getByRole("textbox", { name: "Claude Code に頼むこと" }), { target: { value: "なぜ CI が落ちている？" } });
+    fireEvent.click(send);
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "AskAgent", taskId: "t1", request: "なぜ CI が落ちている？" }]));
   });
 
-  it("Task の事実の PR を直すよう頼める（直してほしいことが空のままでは頼めない）", async () => {
+  it("直してよい PR をえらぶと、その PR を直すよう頼む", async () => {
     const { inboxSent, section } = await openTask();
-    const fix = within(section).getByRole("button", { name: "直してもらう" }) as HTMLButtonElement;
-    assert.isTrue(fix.disabled);
-    fireEvent.change(within(section).getByRole("textbox", { name: "「Fix login」で直してほしいこと" }), { target: { value: "型エラーを直す" } });
-    fireEvent.click(fix);
+    fireEvent.click(within(section).getByRole("radio", { name: "「Fix login」を直す" }));
+    fireEvent.change(within(section).getByRole("textbox", { name: "Claude Code に頼むこと" }), { target: { value: "型エラーを直す" } });
+    fireEvent.click(within(section).getByRole("button", { name: "頼む" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "FixPullRequest", taskId: "t1", factId: "s1", request: "型エラーを直す" }]));
   });
 
