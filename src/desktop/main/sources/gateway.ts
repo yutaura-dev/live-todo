@@ -7,7 +7,7 @@ import { Redacted } from "effect";
 import { SecretVault } from "../secrets/secret-vault.js";
 import { SlackClient, type SlackClientError } from "../../../sources/slack/slack-client.js";
 import { SLACK_SESSION_ERRORS, SlackClientLive } from "../../../sources/slack/slack-client-live.js";
-import { fetchSlackSaved } from "./slack.js";
+import { fetchSlack, type SlackCursorUnreadableError } from "./slack.js";
 import type { Account } from "../../../domain/account/account.js";
 import type { GitHubRateLimitedError, GitHubRequestError, GitHubResponseError } from "../../../sources/github/github-adapter.js";
 import type { ObservedChange } from "../ingest/ingestor.js";
@@ -52,7 +52,8 @@ export const storedSlackSession = (vault: SecretVault["Service"], scope: SlackSc
     return Option.isSome(token) && Option.isSome(cookie) ? Option.some<SlackSession>({ token: token.value, cookie: cookie.value }) : Option.none<SlackSession>();
   });
 
-export const toSlackFetchError = (error: SlackClientError) => {
+export const toSlackFetchError = (error: SlackClientError | SlackCursorUnreadableError) => {
+  if (error._tag === "SlackCursorUnreadableError") return new SourceFetchError({ reason: "カーソルが使えない" });
   if (error._tag === "SlackRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
   if (error.error !== undefined && SLACK_SESSION_ERRORS.has(error.error)) return new SourceFetchError({ reason: "トークンが通らない" });
   if (error.kind === "接続") return new SourceFetchError({ reason: "ネットワーク" });
@@ -106,7 +107,7 @@ export class SourceGateway extends Context.Service<
               const session = yield* storedSlackSession(vault, slack.value);
               const layer = Option.isNone(session) ? null : slackLayer(session.value, slack.value);
               if (layer === null) return yield* new SourceFetchError({ reason: "トークンが通らない" });
-              return yield* fetchSlackSaved(account.origin, slack.value.workspace, cursor).pipe(
+              return yield* fetchSlack(account.origin, slack.value.workspace, cursor).pipe(
                 Effect.provide(layer),
                 Effect.mapError(toSlackFetchError),
               );

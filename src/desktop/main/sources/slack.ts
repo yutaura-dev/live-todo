@@ -1,5 +1,8 @@
 import { DateTime, Effect, Option, Schema } from "effect";
-import { makeSlackSavedBinding, type SlackSavedItem, SlackSavedCursorSchema } from "../../../sources/slack/slack-saved.js";
+import { SlackClient, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
+import { type InboxKind, inboxItemsFrom, type SlackInboxItem } from "../../../sources/slack/slack-inbox.js";
+import { makeSlackSavedBinding, type SlackSavedCursor, type SlackSavedItem, SlackSavedCursorSchema } from "../../../sources/slack/slack-saved.js";
+import { mentionedIds, readableSlackText, slackTitleLine } from "../../../sources/slack/slack-text.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 
 const STATES: Record<SlackSavedItem["todoState"], string> = { to_do: "To-do", saved: "Saved", completed: "完了にした" };
@@ -29,12 +32,197 @@ export function slackSavedObserved(origin: string, item: SlackSavedItem): Observ
 }
 
 /** Slack の To-do・Saved を全件取り、前の回と比べて変化にする（古いアプリの取り込みを使う） */
-export const fetchSlackSaved = (origin: string, workspace: string, cursor: unknown) =>
+export const fetchSlackSaved = (origin: string, workspace: string, cursor: SlackSavedCursor | null) =>
   Effect.gen(function* () {
     const binding = yield* makeSlackSavedBinding({ accountId: origin, workspace });
-    // 読めないカーソル（古い形など）は、なかったものとして取り直す
-    const previous = Option.getOrNull(Schema.decodeUnknownOption(SlackSavedCursorSchema)(cursor));
-    const result = yield* binding.adapter.fetchChanges(previous);
+    const result = yield* binding.adapter.fetchChanges(cursor);
     const changes: ObservedChange[] = result.changes.map((change) => (change.kind === "upserted" ? { kind: "upserted", item: slackSavedObserved(origin, change.item) } : change));
-    return { changes, nextCursor: result.nextCursor as unknown };
+    return { changes, nextCursor: result.nextCursor };
+  });
+
+export const SLACK_INBOX_STREAM = "メンション・DM・返信";
+// 探す窓。これより前に動いた会話は検索に出ないので、カーソルからも外す（事実は消えたにせず残す。source-item.spec の questions）
+const LOOKBACK_DAYS = 14;
+// 最初の取り込みで届ける期間。それより前は見たことだけ覚える（ADR-0010）
+const FIRST_RUN_DAYS = 3;
+const MAX_PAGES = 3;
+// 本文は判定と Task の材料に足りるだけ持つ（Gmail と同じ）
+const BODY_CHARS = 2000;
+const KIND_ORDER: ReadonlyArray<InboxKind> = ["mention", "group_mention", "dm", "thread_reply"];
+const KIND_LABELS: Record<InboxKind, string> = {
+  mention: "あなたへのメンション",
+  group_mention: "あなたが入っているグループへのメンション",
+  dm: "あなた宛ての DM",
+  thread_reply: "あなたが書いたスレッドへの返信",
+};
+
+/** 会話の状態。アプリが検索の結果から決める（本文からは決めない） */
+export type SlackConversationState = "返事を待っている" | "あなたが返した" | "To-do・Saved にした";
+
+/** 会話 1 つ（スレッド、スレッドの外の DM はその DM）。届いたメッセージと、そこに自分が書いたメッセージ */
+export type SlackConversation = {
+  key: string;
+  channel: string;
+  channelName: string;
+  isDirect: boolean;
+  /** スレッドの親の時刻。スレッドの外の DM なら undefined */
+  rootTs: string | undefined;
+  kinds: ReadonlyArray<InboxKind>;
+  messages: ReadonlyArray<{ ts: string; user: string | undefined; text: string; mine: boolean }>;
+  state: SlackConversationState;
+};
+
+const InboxCursor = Schema.Struct({ conversations: Schema.Record(Schema.String, Schema.Struct({ fingerprint: Schema.String, lastTs: Schema.String })) });
+type InboxCursor = typeof InboxCursor.Type;
+/** To-do・Saved と、メンション・DM・返信を 1 つの取り込みで取るので、カーソルも 1 つにまとめる（sync.spec の questions） */
+const SlackCursor = Schema.Struct({ saved: Schema.NullOr(SlackSavedCursorSchema), inbox: Schema.NullOr(InboxCursor) });
+
+/** 保存したカーソルが今の形で読めない。なかったものとして取り直すと、前の回にあったものが外れたことを取りこぼすので、取り込みにカーソルを捨てさせる */
+export class SlackCursorUnreadableError extends Schema.TaggedError<SlackCursorUnreadableError>()("SlackCursorUnreadableError", {}) {}
+
+const conversationKeyOf = (message: { channel: string; isDirect: boolean; ts: string; threadTs: string | undefined }) =>
+  message.isDirect && message.threadTs === undefined ? message.channel : `${message.channel}:${message.threadTs ?? message.ts}`;
+const byTs = (a: { ts: string }, b: { ts: string }) => Number(a.ts) - Number(b.ts);
+
+export function conversationsFrom(me: string, sources: { mentions: ReadonlyArray<SlackSearchMatch>; groupMentions: ReadonlyArray<SlackSearchMatch>; dms: ReadonlyArray<SlackSearchMatch>; threads: ReadonlyArray<SlackSearchMatch>; mine: ReadonlyArray<SlackSearchMatch> }, savedKeys: ReadonlySet<string>): ReadonlyArray<SlackConversation> {
+  const incoming = inboxItemsFrom(me, { ...sources, savedKeys: new Set() });
+  const grouped = new Map<string, { first: Omit<SlackInboxItem, "title" | "url">; kinds: Set<InboxKind>; messages: Map<string, SlackConversation["messages"][number]> }>();
+  for (const message of incoming.values()) {
+    const key = conversationKeyOf(message);
+    const entry = grouped.get(key) ?? { first: message, kinds: new Set<InboxKind>(), messages: new Map() };
+    entry.kinds.add(message.kind);
+    entry.messages.set(message.ts, { ts: message.ts, user: message.author, text: message.text, mine: false });
+    grouped.set(key, entry);
+  }
+  for (const mine of sources.mine) grouped.get(conversationKeyOf(mine))?.messages.set(mine.ts, { ts: mine.ts, user: mine.user, text: mine.text, mine: true });
+
+  return [...grouped].map(([key, entry]) => {
+    const messages = [...entry.messages.values()].toSorted(byTs);
+    const rootTs = entry.first.isDirect && entry.first.threadTs === undefined ? undefined : (entry.first.threadTs ?? entry.first.ts);
+    const saved = messages.some((message) => !message.mine && savedKeys.has(`${entry.first.channel}:${message.ts}`)) || (rootTs !== undefined && savedKeys.has(`${entry.first.channel}:${rootTs}`));
+    return {
+      key,
+      channel: entry.first.channel,
+      channelName: entry.first.channelName,
+      isDirect: entry.first.isDirect,
+      rootTs,
+      kinds: KIND_ORDER.filter((kind) => entry.kinds.has(kind)),
+      messages,
+      state: saved ? "To-do・Saved にした" : messages.at(-1)?.mine === true ? "あなたが返した" : "返事を待っている",
+    } satisfies SlackConversation;
+  });
+}
+
+const lastTsOf = (conversation: SlackConversation) => conversation.messages.at(-1)?.ts ?? "0";
+const fingerprintOf = (conversation: SlackConversation) => JSON.stringify([conversation.state, conversation.kinds, conversation.messages.map((message) => [message.ts, message.mine])]);
+
+/**
+ * 会話 1 つを、Source を知らない事実の形にする。
+ * アプリが書く行には、検索の結果からアプリが決めた値だけを置く。本文・送り主の名前・チャンネルの名前は外の人が書けるので、題名と本文の側にだけ置く
+ */
+export function slackConversationObserved(origin: string, workspace: string, conversation: SlackConversation, names: ReadonlyMap<string, string>): Observed {
+  const incoming = conversation.messages.filter((message) => !message.mine);
+  const first = incoming[0];
+  const last = conversation.messages.at(-1);
+  const nameOf = (message: SlackConversation["messages"][number]) => (message.mine ? "あなた" : (message.user === undefined ? undefined : names.get(message.user)) ?? message.user ?? "不明");
+  const line = first === undefined ? "" : slackTitleLine(first.text, { users: names });
+  const openAt = conversation.rootTs ?? incoming.at(-1)?.ts ?? lastTsOf(conversation);
+  return {
+    externalId: `inbox:${conversation.key}`,
+    // To-do・Saved の事実（/archives/…）と同じ uri にしない。同じ uri だと 1 つの事実にまとまってしまう
+    uri: `${origin}/conversations/${conversation.channel}${conversation.rootTs === undefined ? "" : `/${conversation.rootTs}`}`,
+    url: `https://${workspace}/archives/${conversation.channel}/p${openAt.replace(".", "")}`,
+    stream: SLACK_INBOX_STREAM,
+    snapshot: {
+      title: `${conversation.isDirect ? "DM" : `#${conversation.channelName}`}: ${line === "" ? "Slack のメッセージ" : line}`,
+      author: first === undefined ? null : nameOf(first),
+      fact: {
+        trusted: [
+          { key: "種類", value: "Slack の会話" },
+          { key: "取り込んだわけ", value: conversation.kinds.map((kind) => KIND_LABELS[kind]).join("・") },
+          { key: "場所", value: conversation.isDirect ? "DM" : "チャンネル" },
+          { key: "状態", value: conversation.state },
+          { key: "最後に書いたのは", value: last?.mine === true ? "あなた" : "ほかの人" },
+          { key: "やりとり", value: `${conversation.messages.length} 件` },
+        ],
+        // 新しいメッセージほど今の状況を表すので、後ろから詰めて上限で切る
+        body: conversation.messages
+          .toReversed()
+          .map((message) => `${nameOf(message)}: ${readableSlackText(message.text, { users: names })}`)
+          .join("\n---\n")
+          .slice(0, BODY_CHARS),
+      },
+      sourceUpdatedAt: last === undefined ? null : DateTime.formatIso(DateTime.makeUnsafe(Number(last.ts) * 1000)),
+    },
+  };
+}
+
+/** Slack のメンション・DM・自分が書いたスレッドへの返信を検索 API で探し、会話ごとに前の回と比べて変化にする（ADR-0010） */
+export const fetchSlackInbox = (origin: string, workspace: string, cursor: InboxCursor | null, savedKeys: ReadonlySet<string>) =>
+  Effect.gen(function* () {
+    const client = yield* SlackClient;
+    const now = yield* DateTime.now;
+    const seconds = (days: number) => DateTime.toEpochMillis(DateTime.subtract(now, { days })) / 1000;
+    const searchAll = Effect.fnUntraced(function* (query: string) {
+      const matches: SlackSearchMatch[] = [];
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const result = yield* client.searchMessages(query, page);
+        matches.push(...result.matches);
+        if (page >= result.pages) break;
+      }
+      return matches;
+    });
+    const me = yield* client.authTest;
+    // ユーザーグループは増えたり減ったりするので、取り込みのたびに取り直す（ADR-0010）
+    const groups = yield* client.myUserGroups(me.userId);
+    const since = DateTime.formatIso(DateTime.subtract(now, { days: LOOKBACK_DAYS })).slice(0, 10);
+    const within = (query: string) => searchAll(`${query} after:${since}`);
+    const sources = {
+      mentions: yield* within(`<@${me.userId}>`),
+      groupMentions: (yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`))).flat(),
+      dms: yield* within("to:me"),
+      mine: yield* within("from:me"),
+      threads: yield* within("is:thread"),
+    };
+
+    const previous = cursor?.conversations ?? {};
+    const firstRunFrom = cursor === null ? seconds(FIRST_RUN_DAYS) : Number.NEGATIVE_INFINITY;
+    const windowFrom = seconds(LOOKBACK_DAYS);
+    const next: Record<string, { fingerprint: string; lastTs: string }> = {};
+    // 検索のページの上限で今回出なかっただけの会話を、次の回に新しく届いたと取り違えないよう、窓の中のものは覚えたままにする
+    for (const [id, entry] of Object.entries(previous)) if (Number(entry.lastTs) >= windowFrom) next[id] = entry;
+
+    const names = new Map<string, string>();
+    const lookUp = Effect.fnUntraced(function* (userId: string) {
+      if (names.has(userId)) return;
+      // 名前は見せ方だけに使うので、見られない人は ID のままにする（回数の上限は、取り込みの失敗として返す）
+      const name = yield* client.userName(userId).pipe(Effect.catchTag("SlackRequestError", () => Effect.succeed(Option.none<string>())));
+      if (Option.isSome(name)) names.set(userId, name.value);
+    });
+
+    const changes: ObservedChange[] = [];
+    for (const conversation of conversationsFrom(me.userId, sources, savedKeys)) {
+      const id = `inbox:${conversation.key}`;
+      if (conversation.state === "To-do・Saved にした" && previous[id] === undefined) continue;
+      const fingerprint = fingerprintOf(conversation);
+      next[id] = { fingerprint, lastTs: lastTsOf(conversation) };
+      if (previous[id]?.fingerprint === fingerprint || Number(lastTsOf(conversation)) < firstRunFrom) continue;
+      for (const message of conversation.messages) {
+        if (message.user !== undefined && !message.mine) yield* lookUp(message.user);
+        for (const mentioned of mentionedIds(message.text)) yield* lookUp(mentioned);
+      }
+      changes.push({ kind: "upserted", item: slackConversationObserved(origin, workspace, conversation, names) });
+    }
+    return { changes, nextCursor: { conversations: next } satisfies InboxCursor };
+  });
+
+/** Slack の To-do・Saved と、メンション・DM・返信を取る。To-do・Saved にしたメッセージの会話は、メンション・DM・返信の事実と重ねない */
+export const fetchSlack = (origin: string, workspace: string, cursor: unknown) =>
+  Effect.gen(function* () {
+    const decoded = Schema.decodeUnknownOption(SlackCursor)(cursor);
+    if (cursor !== null && Option.isNone(decoded)) return yield* new SlackCursorUnreadableError();
+    const previous = Option.getOrNull(decoded);
+    const saved = yield* fetchSlackSaved(origin, workspace, previous?.saved ?? null);
+    const inbox = yield* fetchSlackInbox(origin, workspace, previous?.inbox ?? null, new Set(Object.keys(saved.nextCursor.fingerprints)));
+    return { changes: [...saved.changes, ...inbox.changes], nextCursor: { saved: saved.nextCursor, inbox: inbox.nextCursor } as unknown };
   });

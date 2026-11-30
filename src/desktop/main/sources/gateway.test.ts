@@ -4,6 +4,7 @@ import { SecretVault } from "../secrets/secret-vault.js";
 import { SlackRateLimitedError, SlackRequestError } from "../../../sources/slack/slack-client.js";
 import { GitHubRateLimitedError } from "../../../sources/github/github-adapter.js";
 import { SourceGateway, slackLayer, storedSlackSession, toSlackFetchError, toSourceFetchError } from "./gateway.js";
+import { SlackCursorUnreadableError } from "./slack.js";
 
 const session = { token: Redacted.make("xoxc-test"), cookie: Redacted.make("xoxd-test") };
 const scope = (userAgent: string) =>
@@ -72,6 +73,10 @@ describe("Slack の失敗を、取り込みの失敗の理由に振り分ける"
       [toSlackFetchError(new SlackRequestError({ message: "x", kind: "接続" })).reason, toSlackFetchError(new SlackRequestError({ message: "x", kind: "応答の形" })).reason],
       ["ネットワーク", "想定外の応答"],
     );
+  });
+
+  it("保存したカーソルが読めなければ、カーソルが使えないにする（取り込みがカーソルを捨て、突き合わせからやり直す）", () => {
+    assert.strictEqual(toSlackFetchError(new SlackCursorUnreadableError()).reason, "カーソルが使えない");
   });
 
   it("Slack が返したそのほかの理由は Source のエラー、レート制限は回数の上限にする", () => {
