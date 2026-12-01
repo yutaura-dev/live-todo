@@ -14,7 +14,7 @@ import { currentPolicy, policies } from "../writes/autonomy.js";
 type Seen = { github: Array<string>; slack: Array<[string, string]> };
 
 /** 渡されたトークン・セッションを残す Source。owner に書いたトークンだけを通す */
-const gatewayFor = (seen: Seen, owners: { github?: Record<string, string>; slack?: Record<string, { userId: string; team: string }> } = {}) =>
+const gatewayFor = (seen: Seen, owners: { github?: Record<string, string>; slack?: Record<string, { userId: string; team: string; name?: string }> } = {}) =>
   Layer.succeed(
     SourceGateway,
     SourceGateway.of({
@@ -101,6 +101,28 @@ describe(specOf(AccountSpec.connect) + "（足すときに入れたトークン�
       assert.deepStrictEqual(seen.slack, [["xoxc-1", "xoxd-1"]]);
       assert.deepStrictEqual([yield* stored(SLACK_TOKEN), yield* stored(SLACK_COOKIE)], [Option.some("xoxc-1"), Option.some("xoxd-1")]);
     }).pipe(Effect.provide(layerWith(gatewayFor(seen, { slack: { "xoxc-1|xoxd-1": { userId: "U0", team: "acme" } } }))));
+  });
+
+  it.effect("Slack は、つないだときに自分の表示名を覚える（AI に、事実の中の誰が自分かを渡すため。routing.spec）", () => {
+    const seen: Seen = { github: [], slack: [] };
+    return Effect.gen(function* () {
+      yield* (yield* AccountService).addSlack(slack({ token: "xoxc-1", cookie: "xoxd-1" }));
+      const scope = Option.getOrThrow(yield* accounts.find("slack-acme")).scope as { name?: string };
+      assert.strictEqual(scope.name, "kenji");
+    }).pipe(Effect.provide(layerWith(gatewayFor(seen, { slack: { "xoxc-1|xoxd-1": { userId: "U0", team: "acme", name: "kenji" } } }))));
+  });
+
+  it.effect("表示名を持つ前に足した Slack は、預かっているセッションで表示名を取り直して覚える", () => {
+    const seen: Seen = { github: [], slack: [] };
+    return Effect.gen(function* () {
+      const service = yield* AccountService;
+      yield* service.addSlack(slack({ token: "xoxc-1", cookie: "xoxd-1" }));
+      const account = Option.getOrThrow(yield* accounts.find("slack-acme"));
+      const { name: _name, ...withoutName } = account.scope as { name?: string };
+      yield* accounts.save({ ...account, scope: withoutName });
+      yield* service.fillSlackNames();
+      assert.strictEqual((Option.getOrThrow(yield* accounts.find("slack-acme")).scope as { name?: string }).name, "kenji");
+    }).pipe(Effect.provide(layerWith(gatewayFor(seen, { slack: { "xoxc-1|xoxd-1": { userId: "U0", team: "acme", name: "kenji" } } }))));
   });
 
   it.effect("Slack のセッションが通らなければ、どちらも預からない", () => {

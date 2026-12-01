@@ -33,6 +33,7 @@ import { sequentialIds } from "../task-service.js";
 import { proposals, Router, routings } from "./router.js";
 import { clearKeptInputsInStore, materialsOf } from "./decision-inputs.js";
 import { improvementLogMemory } from "../improvement/improvement-log.js";
+import { youMemory } from "../you.js";
 import { decline, propose } from "../../../domain/proposal/task-proposal.js";
 
 type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0]; ai?: boolean };
@@ -876,6 +877,49 @@ describe(specOf(RoutingSpec.route) + "（自分で To-do・Saved にした事実
       assert.deepStrictEqual(nearbyOf(taskDraftWriting.purpose), ["請求書の送り先について"]);
       assert.deepStrictEqual((yield* allTasks).map((task) => task.sourceItemIds), [["s1"]]);
     }).pipe(Effect.provide(layer));
+  });
+});
+
+describe(specOf(RoutingSpec.route) + "（もう完了にした To-do・Saved と、判定に添える自分の名前）", () => {
+  const completedTodo = Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T06:00:00Z").epochMilliseconds);
+    const item = yield* capture(
+      {
+        id: "s1",
+        uri: "slack://acme.slack.com/archives/C1/p1764298800000100",
+        url: "https://acme.slack.com/archives/C1/p1764298800000100",
+        stream: "To-do・Saved",
+        snapshot: {
+          title: "#pj: @alice as GM cc @kenji",
+          author: null,
+          fact: { trusted: [{ key: "種類", value: "Slack のメッセージ" }, { key: "状態", value: "完了にした" }, { key: "あなたが残した", value: "あり" }], body: "" },
+          sourceUpdatedAt: "2026-11-28T03:00:00.000Z",
+        },
+      },
+      { kind: "sync" },
+    );
+    yield* (yield* SourceItemStore).save(item, { accountId: "slack-work", externalId: "C1:1764298800.000100" });
+    return item;
+  });
+
+  it.effect("もう完了にした To-do・Saved からは、新しい Task を作らない（作業も切り出さない）", () => {
+    const { generation, layer } = layerWith({ generation: { [extractWorkWriting.purpose]: () => answered({ works: [{ title: "GM として対応する", detail: "", due: null }] }) } });
+    return Effect.gen(function* () {
+      yield* (yield* Router).route(yield* completedTodo);
+      assert.deepStrictEqual(yield* allTasks, []);
+      assert.isFalse(generation.calls.some((call) => call.purpose === extractWorkWriting.purpose));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("判定に渡す事実には、その事実のアカウントでの自分の名前を、アプリが書く行として添える", () => {
+    const { decisions, layer } = layerWith({
+      decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }) },
+    });
+    return Effect.gen(function* () {
+      yield* (yield* Router).route(yield* arrive);
+      const asked = decisions.calls.find((call) => call.purpose === factRequestsWorkQuestion.purpose)?.input as { fact: { appLines: ReadonlyArray<string> } };
+      assert.include(asked.fact.appLines, "あなたの GitHub での名前: @me");
+    }).pipe(Effect.provide(Layer.merge(layer, youMemory({ "github://me@github.com": ["あなたの GitHub での名前: @me"] }))));
   });
 });
 

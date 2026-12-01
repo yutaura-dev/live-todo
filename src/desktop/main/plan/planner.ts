@@ -45,6 +45,7 @@ import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { AiServices } from "../ai/ai-services.js";
 import { factMaterialOf, isSelfSaved, nearbyFactsOf, taskMaterialOf } from "../materials.js";
+import { withYou, You } from "../you.js";
 import { Prioritizer } from "../prioritizer.js";
 import { effectsFact, TaskIds } from "../task-service.js";
 import { CONDITIONS } from "../watch/condition-checker.js";
@@ -279,9 +280,11 @@ export class Planner extends Context.Service<
           const facts = yield* items.findMany(task.sourceItemIds);
           // 自分で残した To-do は、前後 1 時間の事実を何のための To-do かの手がかりにする（task.spec の revisePlan）。持っている事実は除く
           const nearby = (yield* Effect.forEach(facts, (fact) => nearbyFactsOf(items, fact))).flat().filter((other, i, all) => !task.sourceItemIds.includes(other.id) && all.findIndex((x) => x.id === other.id) === i);
+          const you = yield* You;
+          const withYouAll = (list: ReadonlyArray<SourceItem>) => Effect.forEach(list, (fact) => Effect.map(you.linesFor(fact.uri), (lines) => withYou(factMaterialOf(fact), lines)));
           const written = yield* generation.value.write(planWriting, {
             task: taskMaterialOf(task, facts),
-            facts: facts.map(factMaterialOf),
+            facts: yield* withYouAll(facts),
             // 書き込めるのは、つないでいる Source の操作だけ（ないものは、人がやる Action Item にさせる）
             catalog: catalogOf(facts.map((fact) => fact.uri)),
             direction,

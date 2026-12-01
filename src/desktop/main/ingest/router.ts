@@ -28,7 +28,8 @@ import { TaskStore } from "../../../store/task-store.js";
 import { ImprovementLog } from "../improvement/improvement-log.js";
 import { clearKeptInputsInStore, type Noted, packDecisionInput } from "./decision-inputs.js";
 import { AiServices } from "../ai/ai-services.js";
-import { factContentOf, factMaterialOf, isSelfSaved, nearbyFactsOf, sourceOf, taskMaterialOf } from "../materials.js";
+import { factContentOf, factMaterialOf, isCompletedSaved, isSelfSaved, nearbyFactsOf, sourceOf, taskMaterialOf } from "../materials.js";
+import { withYou, You } from "../you.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 
@@ -134,7 +135,10 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             plan.records.push(result.record);
             return result;
           };
-          const fact = factMaterialOf(item);
+          // 事実の中の誰が自分かを添える（cc で名前が挙がっただけの人を、担当と読み違えないため）
+          const youLines = yield* (yield* You).linesFor(item.uri);
+          const fact = withYou(factMaterialOf(item), youLines);
+          const content = withYou(factContentOf(item), youLines);
           // 自分で残した To-do・Saved は、それ自体が自分の todo（routing.spec）。何のための To-do かは、前後 1 時間の事実を手がかりにする
           const selfSaved = isSelfSaved(item);
           const nearby = selfSaved ? { nearby: yield* nearbyFactsOf(items, item) } : {};
@@ -153,9 +157,12 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             if (decided === "判断できなかった") return { ...plan, undecided: true };
           }
 
+          // もう完了にした To-do・Saved は、既存の Task の事実にするだけで、作業を切り出さず新しい Task も作らない（routing.spec の判定 3）
+          if (isCompletedSaved(item)) return plan;
+
           // 作業を求めない事実は、切り出しを呼ばずに持たせるだけ（迷ったときは切り出して確かめる）。自分で残した To-do は問わない（備忘録のつもりでも Task にする）
           if (!selfSaved) {
-            const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: factContentOf(item) });
+            const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: content });
             noted(asks as never);
             const requests = routingBand(factRequestsWorkQuestion, asks.answers.requestsWork);
             if (requests === "低い") return plan;
@@ -209,7 +216,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             const decision = selfSaved
               ? createTask({ 事実: "自分で残した To-do・Saved", 行動が要るかの確率: "問わない" })
               : yield* Effect.gen(function* () {
-                  const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work, fact: factContentOf(item) });
+                  const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work, fact: content });
                   noted(needs as never);
                   return createTask({ 行動が要るかの確率: routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) });
                 });

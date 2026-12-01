@@ -214,6 +214,27 @@ export function Settings(props: { roles?: AiRole[]; annotate?: boolean; onNaviga
                 />
               ))}
             </div>
+            {!setup && (
+            <div className="wf-stack" style={{ gap: 8 }}>
+              <span className="wf-task-top">
+                <strong>あなたについて</strong>
+                <M n={8} />
+              </span>
+              <p className="wf-sub">AI が、事実の中の誰があなたか・あなたが担当かを読み違えないよう、判定や Task を書くときに渡します</p>
+              <ul className="wf-stack" style={{ gap: 4 }}>
+                <li className="wf-task-reason">GitHub（会社）: @yutaura　Slack（会社）: @kenji　Gmail（私用）: me@gmail.com</li>
+                <li className="wf-task-reason">アカウントをつないだときに分かった名前を、自動で渡します</li>
+              </ul>
+              <label className="wf-field">
+                <span>役割・担当・所属など（500 字まで）</span>
+                <textarea rows={3} defaultValue={"サポート Web チームのエンジニア。移行チームのリードではない。経費の精算は自分の担当"} />
+                <span className="wf-task-reason">42 / 500 字</span>
+              </label>
+              <span className="wf-button-row">
+                <Button>保存する</Button>
+              </span>
+            </div>
+            )}
           </section>
 
           {!setup && (
@@ -444,6 +465,7 @@ export const SETTINGS_NOTES = [
   { n: 5, text: "取り込みの困りごと（3 回続けて取り込めない・一度に大量に消えた）は、アカウントの行に出し、その場で片付けられるようにする。見通しの「取り込めていない」からここへ来る" },
   { n: 6, text: "困っているアカウントの数を目次に出す。長い画面を下までスクロールしなくても、直すものがあると分かるように" },
   { n: 7, text: "決まりごとに、次にいつ何を作るかを出す（決まりの文だけでは、次の回がいつかを頭で数えないと分からない）。足す・直すは［定期の Task］のダイアログ" },
+  { n: 8, text: "AI に渡すあなたの情報（ai-settings.spec の describeYourself）。アカウントごとの名前は、つないだときに分かったものを自動で渡すので、見せるだけ。役割・担当は自分で書く（cc で名前が挙がっただけなのに担当と読み違える、などを防ぐ）。AI に毎回渡すので 500 字まで" },
 ];
 
 export const SETUP_NOTES = [

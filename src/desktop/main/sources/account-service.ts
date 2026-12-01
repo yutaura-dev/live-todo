@@ -8,7 +8,7 @@ import { SlackLogin } from "./slack-login.js";
 import { DocumentStore, documentsOf } from "../../../store/document-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
-import { GitHubScope, GmailScope, SlackScope, type SlackSession, SourceGateway } from "./gateway.js";
+import { GitHubScope, GmailScope, SlackScope, type SlackSession, SourceGateway, storedSlackSession } from "./gateway.js";
 import { SecretVault } from "../secrets/secret-vault.js";
 import { end, notifyFailure, recoversByWaiting, restart, resume, type Sync, SyncError } from "../../../domain/sync/sync.js";
 import { lockSync, syncs, syncsOf } from "./syncs.js";
@@ -183,6 +183,8 @@ export class AccountService extends Context.Service<
     cancelAdd(pendingId: string): Effect.Effect<void>;
     /** GitHub の取り込む範囲を変える。範囲の外になった事実（externalId）と、広げたか（初めの取り込みからやり直すか）を返す */
     /** canvas は Slack のときだけ（canvas を取り込むか）。streams は、取り込みを止める・始め直す種類 */
+    /** 表示名を持つ前に足した Slack に、預かっているセッションで表示名を取って覚えさせる（起動したときに呼ぶ） */
+    fillSlackNames(): Effect.Effect<void, StoreCorrupted>;
     changeScope(
       id: string,
       repositories: ReadonlyArray<string> | null,
@@ -294,7 +296,7 @@ export class AccountService extends Context.Service<
           const scope = { kind: "slack" as const, workspace, userAgent, secret: secrets.token, cookieSecret: secrets.cookie, ...(input.canvas === false ? { canvas: false } : {}) };
           const me = yield* gateway.slackUser(scope, { token, cookie }).pipe(Effect.orElseSucceed(() => Option.none()));
           if (Option.isNone(me)) return { ok: false, reason: "Slack のセッションが通りません。トークンと Cookie、ワークスペースのドメイン、User-Agent を確かめて、入れ直してください（入れたセッションは預かっていません）" } as const;
-          const owned = { ...scope, userId: me.value.userId, team: me.value.team };
+          const owned = { ...scope, userId: me.value.userId, team: me.value.team, ...(me.value.name === undefined ? {} : { name: me.value.name }) };
           if (same !== undefined && same.status !== "外した") return { ok: false, reason: "同じ Slack のワークスペースを、もう足しています" } as const;
           if (same === undefined && Option.isSome(yield* accounts.find(id))) return nameTaken;
           const base = same === undefined ? yield* Effect.orDie(addAccount({ id, origin, label: input.label, scope: owned }, user, "同じ origin のアカウントはない")) : yield* Effect.orDie(restoreAccount(same, user));
@@ -610,6 +612,21 @@ export class AccountService extends Context.Service<
           } as const;
         });
 
+      const fillSlackNames = () =>
+        Effect.gen(function* () {
+          for (const account of yield* accounts.all()) {
+            if (account.status !== "つないでいる") continue;
+            const scope = Schema.decodeUnknownOption(SlackScope)(account.scope);
+            if (Option.isNone(scope) || scope.value.name !== undefined) continue;
+            const session = yield* storedSlackSession(vault, scope.value);
+            if (Option.isNone(session)) continue;
+            const me = yield* gateway.slackUser(scope.value, session.value).pipe(Effect.orElseSucceed(() => Option.none()));
+            // 別の人のセッションになっていたら覚えない（つなぎ直しで確かめる）
+            if (Option.isNone(me) || me.value.name === undefined || me.value.userId !== scope.value.userId) continue;
+            yield* accounts.save({ ...account, scope: { ...scope.value, name: me.value.name } });
+          }
+        });
+
       const removalPreview = (id: string) =>
         Effect.gen(function* () {
           const found = yield* accounts.find(id);
@@ -628,6 +645,7 @@ export class AccountService extends Context.Service<
         changeScope: (id, repositories, canvas) => withDocs(changeScope(id, repositories, canvas)),
         scopePreview: (id, repositories, canvas) => withDocs(scopePreview(id, repositories, canvas)),
         removalPreview: (id) => withDocs(removalPreview(id)),
+        fillSlackNames: () => withDocs(fillSlackNames()),
         reconnectWithSlackLogin: (id) => withDocs(reconnectWithSlackLogin(id)),
         list: () =>
           withDocs(

@@ -111,6 +111,7 @@ export function Settings(props: {
                 />
               ))}
             </ul>
+            {!setup && <Profile profile={settings.profile} onConfigure={props.onConfigure} />}
           </section>
           {!setup && (
             <>
@@ -121,6 +122,46 @@ export function Settings(props: {
         </div>
       </div>
     </>
+  );
+}
+
+const PROFILE_MAX_CHARS = 500;
+
+/** あなたについて（ai-settings.spec の describeYourself）。AI が、事実の中の誰が自分か・自分が担当かを読み違えないよう、判定や Task を書くときに渡す */
+function Profile(props: { profile: string; onConfigure: (command: AiCommand) => Promise<string | null> }) {
+  const [text, setText] = useState(props.profile);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const tooLong = text.trim().length > PROFILE_MAX_CHARS;
+  const save = async () => {
+    setSaving(true);
+    setProblem(await props.onConfigure({ _tag: "DescribeYourself", text }));
+    setSaving(false);
+  };
+  return (
+    <div className="ui-stack-8">
+      <div className="ui-stack-4">
+        <h3 className="ui-list-title">あなたについて</h3>
+        <p className="ui-sub">AI が、事実の中の誰があなたか・あなたが担当かを読み違えないよう、判定や Task を書くときに渡します。アカウントをつないだときに分かった名前（GitHub のログイン・Slack の表示名・メールアドレス）も、自動で渡します</p>
+      </div>
+      <div className="ui-field">
+        <label htmlFor="settings-profile">役割・担当・所属など（500 字まで）</label>
+        <textarea id="settings-profile" className="ui-textarea" rows={3} value={text} onChange={(event) => setText(event.target.value)} placeholder="例: サポート Web チームのエンジニア。移行チームのリードではない" />
+        <p className={tooLong ? "ui-sub ui-num ui-problem-text" : "ui-sub ui-num"}>
+          {text.trim().length} / {PROFILE_MAX_CHARS} 字
+        </p>
+      </div>
+      <div className="ui-row">
+        <Button disabled={saving || tooLong || text === props.profile} onClick={() => void save()} aria-label="あなたについてを保存する">
+          {saving ? "保存しています…" : "保存する"}
+        </Button>
+      </div>
+      {problem !== null && (
+        <p className="ui-sub ui-problem-text" role="alert">
+          {problem}
+        </p>
+      )}
+    </div>
   );
 }
 

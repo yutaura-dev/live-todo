@@ -54,6 +54,43 @@ export function caseFromDecisionInput(kept: KeptDecisionInput, pick: CasePick, a
   };
 }
 
+/**
+ * 呼び出しに残った事実の材料から、事実だけを聞く問い（as）のケースを作る。書き物の呼び出し（作業の切り出しなど）で読み違えた事実を、
+ * Decisions の問いで測るため。識別子（id・url）は落とし、youLines（あなたの名前の行）を足してから、ほかと同じく固有名を置き換える
+ */
+export function factCaseFrom(
+  kept: KeptDecisionInput,
+  pick: CasePick & { readonly as: string; readonly youLines: ReadonlyArray<string> },
+  anonymize: Anonymizer,
+): { ok: true; value: RealCase & { appAnswers: unknown } } | { ok: false; leaks: ReadonlyArray<string> } {
+  const key = kept.calls[pick.call]?.fields["fact"];
+  if (key === undefined) return { ok: false, leaks: [] };
+  const { id: _id, url: _url, ...content } = JSON.parse(kept.pool[key] ?? "null") as { id?: unknown; url?: unknown; appLines: ReadonlyArray<string> };
+  const input = anonymize({ fact: { ...content, appLines: [...content.appLines, ...pick.youLines] } });
+  const leaks = anonymize.leaksIn(JSON.stringify(input));
+  if (leaks.length > 0) return { ok: false, leaks };
+  return {
+    ok: true,
+    value: {
+      benchmark: pick.as,
+      case: {
+        id: pick.id,
+        difficulty: pick.difficulty ?? "medium",
+        kind: pick.kind ?? "target",
+        split: pick.split,
+        origin: "実データ",
+        variation: pick.variation ?? [],
+        distinctive: pick.distinctive ?? [],
+        input,
+        expected: pick.expected,
+        acceptable: [pick.expected],
+        rationale: pick.rationale,
+      },
+      appAnswers: null,
+    },
+  };
+}
+
 /** 問いと Task の ID で、その Task について聞いた呼び出しの番号を探す（見つからなければ null） */
 export function callIndexOf(kept: KeptDecisionInput, target: { readonly purpose: string; readonly taskId: string }): number | null {
   const index = kept.calls.findIndex((call) => {

@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { makeAnonymizer, type AnonymizeRules } from "./real-data/anonymize.js";
-import { callIndexOf, caseFromDecisionInput } from "./real-data/export.js";
+import { callIndexOf, caseFromDecisionInput, factCaseFrom } from "./real-data/export.js";
 import { correctionsIn, latestDecisionInput, readImprovementLines } from "./real-data/improvement-records.js";
 
 /**
@@ -49,10 +49,14 @@ const rulesPath = flags["rules"] ?? "bench-data/anonymize.json";
 if (!existsSync(rulesPath)) fail(`匿名化の表がない: ${rulesPath}`);
 const rules = JSON.parse(readFileSync(rulesPath, "utf8")) as AnonymizeRules;
 const call = flags["call"] !== undefined ? Number(flags["call"]) : callIndexOf(kept, { purpose: flags["purpose"] ?? "", taskId: flags["task"] ?? "" });
+// --as: 呼び出しに残った事実の材料から、事実だけを聞く問いのケースを作る（--you で、あなたの名前の行を足す）
 if (call === null || Number.isNaN(call)) fail("どの呼び出しか決まらない（--call か、--purpose と --task を渡す）");
 for (const name of ["id", "expected", "rationale"]) if (flags[name] === undefined) fail(`--${name} を渡してください`);
 
-const made = caseFromDecisionInput(kept, { call: call!, id: flags["id"]!, expected: flags["expected"]!, split: flags["split"] === "heldout" ? "heldout" : "dev", rationale: flags["rationale"]!, ...(flags["kind"] === undefined ? {} : { kind: flags["kind"] as "target" }) }, makeAnonymizer(rules));
+const pickBase = { id: flags["id"]!, expected: flags["expected"]!, split: (flags["split"] === "heldout" ? "heldout" : "dev") as "dev" | "heldout", rationale: flags["rationale"]! };
+const made = flags["as"] !== undefined
+  ? factCaseFrom(kept, { ...pickBase, call: call!, as: flags["as"], youLines: flags["you"] === undefined ? [] : [flags["you"]] }, makeAnonymizer(rules))
+  : caseFromDecisionInput(kept, { call: call!, id: flags["id"]!, expected: flags["expected"]!, split: flags["split"] === "heldout" ? "heldout" : "dev", rationale: flags["rationale"]!, ...(flags["kind"] === undefined ? {} : { kind: flags["kind"] as "target" }) }, makeAnonymizer(rules));
 if (!made.ok) fail(`匿名化の表にない固有名が残っているので書き出さない: ${made.leaks.join(", ")}`);
 const path = "bench-data/routing-real.json";
 const existing = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Array<{ case: { id: string } }>) : [];

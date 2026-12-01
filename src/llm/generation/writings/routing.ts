@@ -17,7 +17,7 @@ const withNearby = (input: { readonly nearby?: ReadonlyArray<unknown> }, lines: 
  */
 export const extractWorkWriting = defineWriting({
   purpose: "routing.extract-work",
-  version: 4,
+  version: 5,
   objectName: "works",
   input: Schema.Struct({
     fact: FactMaterial,
@@ -33,11 +33,15 @@ export const extractWorkWriting = defineWriting({
       "- 1 つの作業は「済めば、その用件が片づく」まとまりにする。同じ用件のために続けてやる手順（下ごしらえ・本体・知らせる・提出する など）は分けずに 1 つにまとめ、別々に済む用件だけを別の作業にする",
       "- すでに紐づいた Task（linkedTasks）の計画にあるものも切り出す（足すかどうかは別に判定する）",
       "- 求められていなければ空にする",
+      `- ${WHO_IS_YOU}（ほかの人に求められている作業は切り出さない）`,
       `- ${TRUST}`,
     ]).join("\n"),
 });
 
 /** 新しい Task の題・今の状況・期日（自動で作る Task と、新しい Task の提案の両方）。他の人を止めているかは Decisions が判定する */
+/** 事実の中の誰が自分か（routing.spec: 事実のアカウントでの自分の名前と、あなたについてを、アプリが書く行として添える） */
+const WHO_IS_YOU = "アプリが書いた行（appLines）に「あなたの〜での名前」「あなたのメールアドレス」「あなたについて」があれば、それがユーザー本人です。名指し・宛先・担当がほかの人なら、本人がその役割を務める・その作業をするようには書かないでください";
+
 export const taskDraftWriting = defineWriting({
   purpose: "task.draft",
   version: 3,

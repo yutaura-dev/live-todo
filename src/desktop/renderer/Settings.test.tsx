@@ -18,6 +18,7 @@ const platforms: { [use in keyof AiSettingsView["uses"]]: AiSettingsView["uses"]
 const ai = (status: AiSettingsView["status"], overrides: Partial<{ [use in keyof AiSettingsView["uses"]]: AiSettingsView["uses"][use]["selected"] }> = {}, problem: AiSettingsView["problem"] = null): AiSettingsView => ({
   status,
   problem,
+  profile: "",
   uses: {
     decisions: { selected: "decisions" in overrides ? overrides.decisions! : status === "初期設定中" ? null : { platform: "openai-decisions", model: "gpt-6-luna" }, platforms: platforms.decisions },
     generation: { selected: "generation" in overrides ? overrides.generation! : status === "初期設定中" ? null : { platform: "anthropic", model: "claude-sonnet-5-5" }, platforms: platforms.generation },
@@ -225,6 +226,16 @@ describe("アカウントの一覧", () => {
     setup({ accounts: [account()] });
     assert.isNotNull(screen.getByText("yutaura@github.com"));
     assert.isNotNull(screen.getByText("acme/* だけ"));
+  });
+
+  it("あなたについてを書いて保存できる（500 字まで。今の字数を見せる）", async () => {
+    const { aiSent } = setup({ settings: { ...ai("使える"), profile: "前に書いたこと" } });
+    const field = screen.getByLabelText("役割・担当・所属など（500 字まで）") as HTMLTextAreaElement;
+    assert.strictEqual(field.value, "前に書いたこと");
+    fireEvent.change(field, { target: { value: "移行チームのリードではない" } });
+    assert.isNotNull(screen.getByText(`${"移行チームのリードではない".length} / 500 字`));
+    fireEvent.click(screen.getByRole("button", { name: "あなたについてを保存する" }));
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "DescribeYourself", text: "移行チームのリードではない" }]));
   });
 
   it("続けて取り込めていないアカウントは、取り込めていないことと理由を出し、今すぐ取り込める", async () => {

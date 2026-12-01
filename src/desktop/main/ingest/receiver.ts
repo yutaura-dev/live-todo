@@ -18,6 +18,7 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { factContentOf, factMaterialOf, taskMaterialOf } from "../materials.js";
+import { withYou, You } from "../you.js";
 import { inFlightOf, TaskIds, withdrawEffects } from "../task-service.js";
 import { Planner } from "../plan/planner.js";
 import { Prioritizer } from "../prioritizer.js";
@@ -97,7 +98,7 @@ export class Receiver extends Context.Service<
           }
           const decisions = yield* decisionsOrNull;
           if (decisions === null) return false;
-          const content = factContentOf(item);
+          const content = withYou(factContentOf(item), yield* (yield* You).linesFor(item.uri));
           const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: content });
           const requests = routingBand(factRequestsWorkQuestion, asks.answers.requestsWork);
           if (requests === "低い") {
@@ -145,7 +146,7 @@ export class Receiver extends Context.Service<
           const presenceLine =
             last?.kind === "removed" ? [{ before: "Source に: ある", after: "Source に: 見えなくなった" }] : last?.kind === "restored" ? [{ before: "Source に: 見えなくなった", after: "Source に: ある" }] : [];
           const lines = [...changedLines, ...presenceLine];
-          const fact = factMaterialOf(item);
+          const fact = withYou(factMaterialOf(item), yield* (yield* You).linesFor(item.uri));
           const held = yield* items.findMany(task.sourceItemIds);
           const material = taskMaterialOf(task, held);
           // 効くかの判定には、Task が持つ事実の開く先も渡す（届いた事実が、Task が扱う PR そのものか、同じ作者の別の PR かを見分けるため。見分けられずに別の PR のマージで Task を終えていた）

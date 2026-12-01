@@ -10,6 +10,8 @@ import { checkGenBenchmark, defineGenBenchmark, type GenBenchmark, type GenCase,
 import type { Price } from "../pricing.js";
 import { selectCases, type TrialResult } from "../runner.js";
 import { routingExtractWorkCases } from "../datasets/writings/routing-extract-work.js";
+import { routingExtractWorkYouCases } from "../datasets/writings/routing-extract-work.you.js";
+import { taskDraftYouCases } from "../datasets/writings/task-draft.you.js";
 import { taskDraftCases } from "../datasets/writings/task-draft.js";
 import { proposalReasonCases } from "../datasets/writings/proposal-reason.js";
 import { planDraftCases } from "../datasets/writings/plan-draft.js";
@@ -48,8 +50,8 @@ const erase = <I extends WritingInput, O extends WritingOutput>(benchmark: GenBe
 
 export function writingBenchmarks(): ReadonlyArray<AnyGenBenchmark> {
   return [
-    erase(defineGenBenchmark({ name: extractWorkWriting.purpose, writing: extractWorkWriting, cases: routingExtractWorkCases })),
-    erase(defineGenBenchmark({ name: taskDraftWriting.purpose, writing: taskDraftWriting, cases: taskDraftCases })),
+    erase(defineGenBenchmark({ name: extractWorkWriting.purpose, writing: extractWorkWriting, cases: [...routingExtractWorkCases, ...routingExtractWorkYouCases] })),
+    erase(defineGenBenchmark({ name: taskDraftWriting.purpose, writing: taskDraftWriting, cases: [...taskDraftCases, ...taskDraftYouCases] })),
     erase(defineGenBenchmark({ name: proposalReasonWriting.purpose, writing: proposalReasonWriting, cases: proposalReasonCases })),
     erase(defineGenBenchmark({ name: planWriting.purpose, writing: planWriting, cases: planDraftCases })),
     // 計画を 2 段（手順の一覧 → 木）で書く案。同じケース・同じ採点で plan.draft と比べる

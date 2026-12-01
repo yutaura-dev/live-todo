@@ -32,6 +32,7 @@ import { ConditionChecker } from "./watch/condition-checker.js";
 import { InvolvedProvider } from "./watch/involved.js";
 import { WatchService } from "./watch/watch-service.js";
 import { SecretVault } from "./secrets/secret-vault.js";
+import { You } from "./you.js";
 
 /** main プロセスの層の組み立て（起動とテストで同じ形にする）。AI につなぐ口（connector）は、起動とテストで差し替える */
 export const desktopLayer = (options: {
@@ -76,6 +77,8 @@ export const desktopLayer = (options: {
   const services = Layer.mergeAll(
     // テストが保存した中身を確かめられるように、保存の層も出す（同じ DB を指すものが 1 つだけになるように）
     stores,
+    // 判定に添える「あなた」。振り分け・受け取り・計画は呼ばれたときに読むので、出す層に入れる
+    You.live.pipe(Layer.provide(stores)),
     vault,
     // 取り込みの回が AI 設定が使えるかを見るので、つないだ AI も出す
     ai,
