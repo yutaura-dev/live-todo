@@ -79,6 +79,40 @@ const start = Effect.gen(function* () {
 
 const loggedInAs = { email: "a@example.com", login: "a" };
 
+describe("SyncRunner.runOnce（アカウントごとに別々に取り込む。sync.spec）", () => {
+  const seen = { github: 0, slack: 0 };
+  const world = layerWith((_cursor, context) =>
+    context.stream === "通知"
+      ? Effect.sync(() => {
+          seen.github++;
+          return { changes: [pr], nextCursor: { n: seen.github } };
+        })
+      : Effect.gen(function* () {
+          seen.slack++;
+          yield* Effect.sleep("10 minutes");
+          return { changes: [], nextCursor: null };
+        }),
+  );
+  const tick = Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild((yield* SyncRunner).runOnce());
+    for (let i = 0; i < 60; i++) yield* TestClock.adjust("1 second");
+    return yield* Fiber.join(fiber);
+  });
+
+  it.effect("Slack の取り込みに時間がかかっても、GitHub は待たずに取り込み、次の回も自分の間隔で取り込む", () =>
+    Effect.gen(function* () {
+      seen.github = 0;
+      seen.slack = 0;
+      yield* start;
+      yield* (yield* AccountService).addSlack(slackAccount);
+      const first = yield* tick;
+      assert.isTrue(Option.isSome(yield* (yield* SourceItemStore).findByExternal("github-work", "pr42")));
+      assert.isTrue(first.length >= 1);
+      yield* tick;
+      assert.deepStrictEqual([seen.github, seen.slack], [2, 1]);
+    }).pipe(Effect.provide(world)));
+});
+
 describe("アカウントを足してつなぐ", () => {
   it.effect("Slack のアカウントは、入れたセッションで持ち主を確かめ、ワークスペースで origin を決める", () =>
     Effect.gen(function* () {
