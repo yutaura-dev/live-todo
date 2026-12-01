@@ -54,6 +54,7 @@
     "storybook:build": "storybook build -o storybook-static",
     "desktop:dev": "ELECTRON_ENTRY=out-desktop/main/index.js electron-vite dev --config electron.vite.desktop.config.ts",
     "desktop:build": "electron-vite build --config electron.vite.desktop.config.ts",
+    "desktop:local": "bash scripts/build-local.sh",
     "db:generate:store": "drizzle-kit generate --config drizzle.store.config.ts"
   },
   "dependencies": {
