@@ -193,6 +193,8 @@ const readSettings = (where: Where) =>
       enabled: true,
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
+      // sandbox の中なら Bash を許可の一覧なしで通す既定を切る（gh のトークンがある環境なので、名指しで許したコマンドだけを通す）
+      autoAllowBashIfSandboxed: false,
       // gh は証明書の確認に macOS の仕組み（trustd）を使うため（ADR-0013）
       enableWeakerNetworkIsolation: true,
       filesystem: {

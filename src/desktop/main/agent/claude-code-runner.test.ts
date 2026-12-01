@@ -71,6 +71,8 @@ describe("Claude Code の起動のしかた（読むことは広く許し、書�
   it("コマンドは sandbox に閉じ込める: ホームとアプリのデータは読ませず、作業場所（と clone するコマンド）だけを読ませ、書けるのは clone の置き場だけ、通信は GitHub だけ", () => {
     const { sandbox } = readSettingsOf(claudeArgs(request, { sessionId: "new-1", resume: false }, where));
     assert.deepStrictEqual([sandbox.enabled, sandbox.failIfUnavailable, sandbox.allowUnsandboxedCommands], [true, true, false]);
+    // sandbox の中の Bash を許可の一覧なしで通さない（名指しで許したコマンドだけ）
+    assert.strictEqual(sandbox.autoAllowBashIfSandboxed, false);
     assert.includeMembers(sandbox.filesystem.denyRead!, ["/Users/me", "/data", "/src/live-todo"]);
     assert.deepStrictEqual([sandbox.filesystem.allowRead, sandbox.filesystem.allowWrite], [["/data/agent-work/t1", "/data/agent-bin"], ["/data/agent-work/t1/repos"]]);
     assert.deepStrictEqual(sandbox.network, { allowedDomains: ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"], strictAllowlist: true });
