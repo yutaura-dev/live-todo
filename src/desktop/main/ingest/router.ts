@@ -38,9 +38,15 @@ import { TaskIds } from "../task-service.js";
 export const routings = documentsOf("routing", Schema.Struct({ ...Routing.fields, id: Schema.String }));
 export const proposals = documentsOf("proposal", TaskProposal);
 
-/** 事実ごとに、AI の応答が続けて読めない形で返った回数（routing.spec: 3 回続いたらユーザー待ち） */
+/** 事実ごとに、AI の応答が続けて読めない形で返った・入力を受け付けなかった回数（routing.spec: 3 回続いたらユーザー待ち） */
 const brokenResponses = documentsOf("broken-response", Schema.Struct({ id: Schema.String, count: Schema.Number }));
 const BROKEN_RESPONSE_LIMIT = 3;
+// 届かなかった（AiUnreachableError）のうち、やり直しても同じ入力なら同じに失敗しうるもの。流量の制限・通信・provider の不調は時間がたてば通るので数えない
+const REPEATING_FAILURES: Record<string, string> = {
+  InvalidResponse: "AI の応答が読めない形だった",
+  Request: "AI が入力を受け付けなかった",
+  Unknown: "AI が理由の分からない形で断った",
+};
 
 const agent = { kind: "agent" } as const;
 const sync = { kind: "sync" } as const;
@@ -439,13 +445,14 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           const plan = yield* decide(item, open, yield* declinedSameCaseOf(item), mark).pipe(Effect.catchTag("AiUnreachableError", (error) => Effect.succeed(error)));
           const broken = Option.match(yield* brokenResponses.find(item.id), { onNone: () => 0, onSome: (record) => record.count });
           if (plan instanceof AiUnreachableError) {
-            if (plan.reason !== "InvalidResponse") return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+            const repeating = REPEATING_FAILURES[plan.reason];
+            if (repeating === undefined) return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
             if (broken + 1 < BROKEN_RESPONSE_LIMIT) {
               yield* brokenResponses.save({ id: item.id, count: broken + 1 });
               return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
             }
             yield* brokenResponses.save({ id: item.id, count: 0 });
-            const next = yield* Effect.orDie(route(routing, agent, "判断できなかった", `AI の応答が ${BROKEN_RESPONSE_LIMIT} 回続けて読めない形だった`));
+            const next = yield* Effect.orDie(route(routing, agent, "判断できなかった", `${repeating}（${BROKEN_RESPONSE_LIMIT} 回続いた）`));
             yield* routings.save({ ...next, id: item.id });
             return { status: next.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
           }
