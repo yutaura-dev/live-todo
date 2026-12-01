@@ -3,7 +3,8 @@ import { busyTrack, TaskBusy } from "../task-busy.js";
 import { addFact, TaskProposal, propose } from "../../../domain/proposal/task-proposal.js";
 import { createTask, linkTo, placeWork, Routing, route, startRouting } from "../../../domain/routing/routing.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
-import { attachFact, create, noteProgress, type Task } from "../../../domain/task/task.js";
+import { attachFact, create, isDeclinedByUser, keepDeclinedFact, noteProgress, type Task } from "../../../domain/task/task.js";
+import { pullRequestNumbersIn, pullRequestRefsOf, taskPullRequestsOf } from "../../../domain/source-item/pull-request-refs.js";
 import { appendItem } from "../../../domain/plan/plan.js";
 import type { DecisionResult } from "../../../llm/decision/decisions.js";
 import {
@@ -49,6 +50,8 @@ const BELONGS_CONCURRENCY = 4;
 /** 振り分けで決めたこと（AI を呼び終えてから、まとめて書く） */
 type Plan = {
   links: Task[];
+  /** 識別子が一致した、やらないことにした Task。refs は一致した PR（PR を指さない同じ事実で一致したなら空） */
+  declined: Array<{ task: Task; refs: ReadonlyArray<string> }>;
   /** 紐づけた Task の計画で受ける作業（判定 2 で「計画に足す」） */
   add: Array<{ taskId: string; work: Work; effort: Effort }>;
   create: Array<{ title: string; brief: string; due: Work["due"] }>;
@@ -111,12 +114,36 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       // 判定 1 だけには、Task が持つ事実の開く先も渡す（別の PR・別のスレッドを、同じ件と取り違えないため。routing.spec: 識別子は判定 1 の材料）
       const linkMaterialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts, { withUrls: true }));
 
-      const decide = (item: SourceItem, open: ReadonlyArray<Task>, mark: (taskIds: ReadonlyArray<string>) => Effect.Effect<void>) =>
+      // AI に聞かず識別子だけで決める（閉じた Task は増え続け、聞くと費用がその数だけ増えるため）
+      const declinedSameCaseOf = (item: SourceItem) =>
+        Effect.gen(function* () {
+          const refs = pullRequestRefsOf(item);
+          const candidates = refs.length === 0 ? (yield* tasks.listHolding(item.id)).filter(isDeclinedByUser) : yield* tasks.listDeclined();
+          const matched: Plan["declined"] = [];
+          for (const task of candidates) {
+            const taskPullRequests = refs.length === 0 ? [] : taskPullRequestsOf(task, yield* items.findMany(task.sourceItemIds));
+            const shared = refs.filter((ref) => taskPullRequests.includes(ref));
+            // やり直しで同じ事実として一致したときも refs を持たせる（空だと、並んだ別の PR の作業まで聞いてしまう）
+            const same = task.sourceItemIds.includes(item.id) || shared.length > 0;
+            if (linkTo({ 候補: "やらないことにした Task", 識別子: same ? "一致する" : "一致しない", 関係するかの確率: "聞かない" }) === "紐づける") matched.push({ task, refs: shared });
+          }
+          return matched;
+        });
+
+      // 並んだ別の PR の作業まで聞くと呼び出しが増えるので、一致した PR の番号が作業の文になければ聞かない（PR の番号がない作業は聞く）
+      const mayBeDeclinedWork = (work: Work, refs: ReadonlyArray<string>) => {
+        if (refs.length === 0) return true;
+        const numbers = pullRequestNumbersIn(`${work.title} ${work.detail}`);
+        if (numbers.length === 0) return true;
+        return refs.some((ref) => numbers.includes(ref.slice(ref.lastIndexOf("#") + 1)));
+      };
+
+      const decide = (item: SourceItem, open: ReadonlyArray<Task>, declined: Plan["declined"], mark: (taskIds: ReadonlyArray<string>) => Effect.Effect<void>) =>
         Effect.gen(function* () {
           const decisionsOption = yield* ai.decisions;
           const generationOption = yield* ai.generation;
           if (Option.isNone(decisionsOption) || Option.isNone(generationOption)) return null;
-          const plan: Plan = { links: [], add: [], create: [], propose: [], undecided: false, records: [], inputs: [] };
+          const plan: Plan = { links: [], declined: [...declined], add: [], create: [], propose: [], undecided: false, records: [], inputs: [] };
           // 渡した材料と答えの写しを取る（判定をあとからやり直せるように。ADR-0026）
           const decisions: typeof decisionsOption.value = {
             ...decisionsOption.value,
@@ -192,6 +219,26 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
                 [{ title: item.latest.title, detail: "ユーザーが自分で To-do・Saved にしたメッセージ。何をするかは、事実と nearby から読み取る", due: null }]
               : extracted.answer.value.works;
           for (const work of works) {
+            // 開いている Task より先に見る（やらないと決めた作業を、別の Task の計画に足して蘇らせないため）
+            let declinedWork = false;
+            for (const { task, refs } of plan.declined) {
+              if (!mayBeDeclinedWork(work, refs)) continue;
+              const outlives = yield* decisions.ask(workOutlivesTaskQuestion, { work, task: yield* materialOf(task) });
+              noted(outlives as never);
+              const placement = placeWork({
+                寄せ先: "やらないことにした Task",
+                事実が求める作業: "ある",
+                寄せ先の完了条件: task.completion === "未定" || task.plan === null ? "未定" : "決まっている",
+                完了したあとも残るかの確率: routingBand(workOutlivesTaskQuestion, outlives.answers.outlives),
+              });
+              if (placement === "判断できなかった") return { ...plan, undecided: true };
+              if (placement === "事実として持つだけ") {
+                declinedWork = true;
+                break;
+              }
+            }
+            if (declinedWork) continue;
+
             // 判定 2: 紐づけた Task ごとに、完了条件を満たしたあとも残るかで、その Task で受けるかを決める
             let placed = false;
             for (const task of plan.links) {
@@ -300,6 +347,11 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             const latest = yield* tasks.find(task.id);
             if (Option.isNone(latest) || latest.value.status === "終わった") return yield* waitForUser;
           }
+          // 戻されていたら、同じ作業として捨てた作業がどこにも入らなくなる（fail closed）
+          for (const { task } of plan.declined) {
+            const latest = yield* tasks.find(task.id);
+            if (Option.isNone(latest) || !isDeclinedByUser(latest.value)) return yield* waitForUser;
+          }
           // 確かめたあとに閉じた Task へは書けないので、そのときもユーザー待ちにする（fail closed）
           let blocked = false;
           for (const task of plan.links) {
@@ -327,6 +379,19 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               }).pipe(Effect.flatMap(prioritizer.refresh)),
             );
             if (Option.isSome(updated)) changed.push(task.id);
+          }
+          // 閉じた Task なので、開いている Task と違って優先度は決め直さない
+          for (const { task } of plan.declined) {
+            yield* tasks.update(task.id, (latest) =>
+              keepDeclinedFact(latest, agent, item.id).pipe(
+                Effect.catch(() =>
+                  Effect.sync(() => {
+                    blocked = true;
+                    return latest;
+                  }),
+                ),
+              ),
+            );
           }
           for (const draft of plan.create) {
             const task = yield* Effect.orDie(create({ id: yield* ids.next, title: draft.title, brief: draft.brief, due: draft.due, actor: agent, origin: "事実から自動で作った", sourceItemIds: [item.id] }));
@@ -356,7 +421,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               ? "新しい Task を作る"
               : plan.propose.length > 0
                 ? "提案にする"
-                : plan.links.length > 0
+                : plan.links.length > 0 || plan.declined.length > 0
                     ? "既存の Task の事実にする"
                     : "対象外";
           const next = yield* Effect.orDie(route(routing, agent, outcome, judgment));
@@ -371,7 +436,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           if (Option.isNone(found)) yield* routings.save({ ...routing, id: item.id });
           if (routing.status !== "未振り分け") return { status: routing.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
           const open = (yield* tasks.listForBoard()).filter((task) => task.status === "やること");
-          const plan = yield* decide(item, open, mark).pipe(Effect.catchTag("AiUnreachableError", (error) => Effect.succeed(error)));
+          const plan = yield* decide(item, open, yield* declinedSameCaseOf(item), mark).pipe(Effect.catchTag("AiUnreachableError", (error) => Effect.succeed(error)));
           const broken = Option.match(yield* brokenResponses.find(item.id), { onNone: () => 0, onSome: (record) => record.count });
           if (plan instanceof AiUnreachableError) {
             if (plan.reason !== "InvalidResponse") return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
