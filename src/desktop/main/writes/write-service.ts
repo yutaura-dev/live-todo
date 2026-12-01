@@ -13,6 +13,7 @@ import { autoRequestWrite, completeByWrite, effectsOf, itemsOf, type PlanGroup, 
 import { confirmCompletion, finishCompletion, noteEffects, receive, type Task } from "../../../domain/task/task.js";
 import { abandon, approve, cancel, fail, interrupt, requestWrite, settle, succeed, withdraw, type Write } from "../../../domain/write/write.js";
 import { DocumentStore } from "../../../store/document-store.js";
+import { withdrawProposalsOfEnded } from "../proposals/withdraw-for-ended.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { AutonomyView, Reply, WriteView } from "../../shared/api.js";
 import { Planner } from "../plan/planner.js";
@@ -328,6 +329,7 @@ export class WriteService extends Context.Service<
             }
             if (next.status === "完了待ち" && next.plan !== null && allSettled(effectsOf(next.plan))) next = yield* Effect.orDie(finishCompletion(next, app, "すべて済んだ"));
             if (next !== latest.value) yield* tasks.save(next);
+            if (next.status === "終わった" && latest.value.status !== "終わった") yield* withdrawProposalsOfEnded(tasks, taskId);
           }),
         );
 

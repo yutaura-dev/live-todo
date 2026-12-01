@@ -22,6 +22,7 @@ import type { DueDate } from "../../../domain/values.js";
 import { addFact, propose } from "../../../domain/proposal/task-proposal.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { proposals } from "../ingest/router.js";
+import { withdrawProposalsOfEnded } from "../proposals/withdraw-for-ended.js";
 import type { Denied } from "../../../domain/denied.js";
 import type { Decisions } from "../../../llm/decision/decisions.js";
 import {
@@ -328,11 +329,15 @@ export class Planner extends Context.Service<
         Effect.gen(function* () {
           yield* tasks.save(task);
           yield* tasks.update(task.id, prioritizer.refresh);
+          if (task.status === "終わった") yield* withdrawEnded(task.id);
         });
+
+      const withdrawEnded = (taskId: string) => withdrawProposalsOfEnded(tasks, taskId).pipe(Effect.provideService(DocumentStore, docs));
 
       /** AI を待ち終えてから、読み直した Task に change を当てて優先度を決め直す（待つあいだに入った変更を、読んだときの写しで消さないため） */
       const updateAndPrioritize = (taskId: string, change: (task: Task) => Effect.Effect<Task, Denied | TaskDenied | StoreCorrupted>) =>
         tasks.update(taskId, (latest) => Effect.flatMap(change(latest), prioritizer.refresh)).pipe(
+          Effect.tap((updated) => (Option.isSome(updated) && updated.value.status === "終わった" ? withdrawEnded(taskId) : Effect.void)),
           Effect.map((updated) => (Option.isSome(updated) ? ({ ok: true, value: null } as const) : ({ ok: false, reason: "計画が見つかりません" } as const))),
           Effect.catchTags({ Denied: (denied) => Effect.succeed({ ok: false, reason: denied.reason } as const), TaskDenied: (denied) => Effect.succeed({ ok: false, reason: denied.reason } as const) }),
         );

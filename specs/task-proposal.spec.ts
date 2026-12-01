@@ -39,7 +39,7 @@ export const ProposalStatus = {
   accepted: "受け入れた",
   /** ユーザーが見送った。もとの事実が開いている間は残し、事実が行動を求めるように変われば、もう一度提案する */
   declined: "見送った",
-  /** もとの事実が片付いて（PR が merge された など）、提案が要らなくなった */
+  /** もとの事実が片付いて（PR が merge された など）か、寄せ先の Task が終わって、提案が要らなくなった */
   withdrawn: "取り下げた",
 } as const;
 export type ProposalStatus = (typeof ProposalStatus)[keyof typeof ProposalStatus];
@@ -141,7 +141,12 @@ export function repropose(proposal: TaskProposal, actor: Actor): TaskProposal {
   return { ...proposal, status: "提案中" };
 }
 
-/** 取り下げる（もとの事実が片付いて、もう行動を求めない。PR が merge された・元の項目がなくなった など） */
+/**
+ * 取り下げる（もとの事実が片付いて、もう行動を求めない。PR が merge された・元の項目がなくなった など）
+ *
+ * 寄せ先の Task が終わった（やらないことにした・やり終えた・別の Task にまとめた）ときも、アプリが取り下げる（足す・切り出す提案は寄せ先の Task のための提案なので、受け入れても足す先がなく、見送った一覧に残しても判断の材料にならない）。
+ * Task を終えたときに取り下げる。その前から終わっている Task の提案は、アプリを起動したときに取り下げる。Task をやり直しても、取り下げた提案は戻さない（要る作業なら、事実が変わったときにまた提案する）
+ */
 export function withdraw(proposal: TaskProposal, actor: Actor): TaskProposal {
   ensure(actor.kind === "agent", "AI だけ");
   ensure(proposal.status === "提案中" || proposal.status === "見送った", "提案中か見送ったときだけ");
