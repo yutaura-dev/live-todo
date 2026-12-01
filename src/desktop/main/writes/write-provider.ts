@@ -20,7 +20,14 @@ export const WRITE_OPERATIONS = [{ name: "github.merge", label: "PR を merge �
 
 const MergeParams = Schema.Struct({ method: Schema.Literals(["squash", "merge", "rebase"]) });
 const decodeMergeParams = Schema.decodeUnknownOption(MergeParams);
-const PARAMS: Record<string, (params: unknown) => Option.Option<unknown>> = { "github.merge": decodeMergeParams };
+/** push・draft の PR の中身: どの作業（Claude Code）の、どのリポジトリの変更か。前の版の PR を直す作業（run.fix）を指すときは repository を持たない */
+const RunRef = Schema.Struct({ runId: Schema.String, repository: Schema.optional(Schema.String) });
+const decodeRunRef = Schema.decodeUnknownOption(RunRef);
+const PARAMS: Record<string, (params: unknown) => Option.Option<unknown>> = {
+  "github.merge": decodeMergeParams,
+  [PUSH_OPERATION.name]: decodeRunRef,
+  [OPEN_PULL_REQUEST_OPERATION.name]: decodeRunRef,
+};
 
 /** 操作ごとの中身を、その操作の形で読む（計画は LLM の出力なので、形に合わなければ書き込まない。知らない操作も読めない） */
 export const paramsOf = (operation: string, params: unknown): Option.Option<unknown> => PARAMS[operation]?.(params) ?? Option.none();
@@ -51,7 +58,6 @@ export class WriteProvider extends Context.Service<
         const vault = yield* SecretVault;
         const locate = locatePullRequest(vault, docs);
         const rejectToken = rejectTokenOf(docs);
-        const RunRef = Schema.Struct({ runId: Schema.String, repository: Schema.optional(Schema.String) });
         type Change = NonNullable<AgentRun["changes"]>[number];
         /** 終わった作業と、その作業で直したリポジトリの変更（書き込み先と合うものだけ） */
         const changeOf = (params: unknown, matches: (change: Change) => boolean) =>
