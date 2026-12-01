@@ -32,6 +32,7 @@ const account = (overrides: Partial<AccountView> = {}): AccountView => ({
   who: "yutaura@github.com",
   scopeText: "acme/* だけ",
   repositories: ["acme/*"],
+  canvas: null,
   status: "つないでいる",
   problem: null,
   secret: "預かっている",
@@ -368,6 +369,20 @@ describe("アカウントを足す（種類を選ぶ → つなぐ → 範囲と
     assert.isNull(scope.queryByText("取り込む範囲"));
   });
 
+  it("Slack を足すときに、canvas を取り込むかを選べる（初めは取り込む）", async () => {
+    let finish: (reply: Reply<AccountReply>) => void = () => {};
+    const { inboxSent } = setup({ account: () => new Promise((resolve) => (finish = resolve)) });
+    fireEvent.click(openAdd().getByRole("radio", { name: /^Slack/ }));
+    fireEvent.click(screen.getByRole("button", { name: "次へ" }));
+    finish(connection({ source: "slack", who: "acme.slack.com", suggestedLabel: "Slack（Acme）", repositories: null }));
+    const scope = within(await screen.findByRole("dialog", { name: "範囲と名前を決める" }));
+    const canvas = scope.getByRole("checkbox", { name: /canvas/ }) as HTMLInputElement;
+    assert.isTrue(canvas.checked);
+    fireEvent.click(canvas);
+    fireEvent.click(scope.getByRole("button", { name: "足して取り込み始める" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "FinishAddAccount", pendingId: "pending-1", label: "Slack（Acme）", repositories: null, canvas: false }]));
+  });
+
   it("Slack のログイン画面が使えないときは、セッションを手で入れてつなげる", async () => {
     const { accountSent } = setup({ account: async () => ({ ok: false, reason: "Slack のログインが終わりませんでした。ログイン画面をもう一度開いてください" }) });
     fireEvent.click(openAdd().getByRole("radio", { name: /^Slack/ }));
@@ -423,6 +438,42 @@ describe("アカウントをつなぎ直す・範囲を変える・外す", () =
     fireEvent.click(screen.getByRole("button", { name: "つなぎ直す" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "会社の Slack をつなぎ直す" })).getByRole("button", { name: "Slack にログインし直す" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ReconnectSlackWithLogin", id: "slack-acme" }]));
+  });
+
+  const slackAccount = (canvas: boolean) =>
+    account({ id: "slack-acme", label: "会社の Slack", origin: "slack://acme.slack.com", who: "acme.slack.com", scopeText: "To-do・Saved と、メンション・DM・返信", repositories: null, canvas });
+
+  it("Slack の取り込む範囲では canvas だけを選べ、外すと消える canvas の事実の数を先に見せて、壊す操作の色のボタンで狭める", async () => {
+    const { inboxSent, accountSent } = setup({
+      accounts: [slackAccount(true)],
+      account: async () => ({ ok: true, value: { _tag: "ScopePreview", before: null, after: null, sample: [], removedFacts: 12 } }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "取り込む範囲を変える" }));
+    const dialog = within(screen.getByRole("dialog", { name: "会社の Slack の取り込む範囲" }));
+    const always = dialog.getByRole("checkbox", { name: /To-do・Saved/ }) as HTMLInputElement;
+    assert.deepStrictEqual([always.checked, always.disabled], [true, true]);
+    const canvas = dialog.getByRole("checkbox", { name: /canvas/ }) as HTMLInputElement;
+    assert.isTrue(canvas.checked);
+    fireEvent.click(canvas);
+    assert.isNotNull(await dialog.findByText("canvas の事実 12 件を、範囲の外として消します"));
+    assert.deepStrictEqual(accountSent.at(-1), { _tag: "ScopePreview", id: "slack-acme", repositories: null, canvas: false });
+    const narrow = dialog.getByRole("button", { name: "範囲を狭める" });
+    assert.include(narrow.className, "danger");
+    fireEvent.click(narrow);
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ChangeAccountScope", id: "slack-acme", repositories: null, canvas: false }]));
+  });
+
+  it("canvas を外している Slack で canvas を戻すと、初めの取り込みからやり直すことを知らせて範囲を変える", async () => {
+    const { inboxSent } = setup({
+      accounts: [slackAccount(false)],
+      account: async () => ({ ok: true, value: { _tag: "ScopePreview", before: null, after: null, sample: [], removedFacts: 0 } }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "取り込む範囲を変える" }));
+    const dialog = within(screen.getByRole("dialog", { name: "会社の Slack の取り込む範囲" }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: /canvas/ }));
+    assert.isNotNull(dialog.getByText(/canvas の取り込みを始めます/));
+    fireEvent.click(dialog.getByRole("button", { name: "範囲を変える" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ChangeAccountScope", id: "slack-acme", repositories: null, canvas: true }]));
   });
 
   it("範囲を狭めると事実が消えるので、消える数を先に見せ、壊す操作の色のボタンで変える", async () => {

@@ -90,6 +90,8 @@ export class SyncRunner extends Context.Service<
     routePending(onRouted: (changedTaskIds: ReadonlyArray<string>) => Effect.Effect<void>): Effect.Effect<void, StoreCorrupted>;
     /** 取り込む範囲を変えた（account.spec の changeScope）。範囲の外になった事実は消し、広げたなら初めの取り込みからやり直す */
     rescope(accountId: string, outOfScope: ReadonlyArray<string>, widened: boolean): Effect.Effect<void, StoreCorrupted>;
+    /** 取り込む種類を範囲から外した・戻した（account.spec の changeScope → sync.spec の end / restart）。戻したら初めの取り込みからやり直す */
+    setStream(accountId: string, stream: string, included: boolean): Effect.Effect<void, StoreCorrupted>;
     /** Source の取り込む間隔を選ぶ。待っている取り込みの次の予定を置き直す（sync.spec） */
     setInterval(source: string, minutes: number): Effect.Effect<Reply<null>, StoreCorrupted>;
     /** 取り込みの様子（つないでいる・つなぎ直しが要るアカウントの、種類ごとの取り込みと、振り分け待ちの数） */
@@ -296,6 +298,29 @@ export class SyncRunner extends Context.Service<
           }),
         ).pipe(Effect.provideService(DocumentStore, docs));
 
+      const setStream = (accountId: string, stream: string, included: boolean) =>
+        Effect.gen(function* () {
+          const account = Option.getOrUndefined(yield* accounts.find(accountId));
+          if (account === undefined) return;
+          const id = syncIdOf(account, stream);
+          yield* lockSync(id)(
+            Effect.gen(function* () {
+              const record = Option.getOrUndefined(yield* syncs.find(id));
+              // まだ始めていない種類は、次の回に初めの取り込みから始まる
+              if (record === undefined) return;
+              const now = yield* nowIso;
+              if (!included) {
+                const ended = yield* end(record, app).pipe(Effect.option);
+                if (Option.isSome(ended)) yield* syncs.save(ended.value);
+                return;
+              }
+              const restarted = record.status === "外した" ? Option.getOrElse(yield* restart(record, app, now).pipe(Effect.option), () => record) : record;
+              const rescoped = yield* rescopeSync(restarted, app, now).pipe(Effect.option);
+              yield* syncs.save(Option.getOrElse(rescoped, () => restarted));
+            }),
+          );
+        }).pipe(Effect.provideService(DocumentStore, docs));
+
       const setInterval = (source: string, minutes: number) =>
         Effect.gen(function* () {
           if (!isIntervalChoice(minutes)) return { ok: false, reason: "間隔は 1・2・3・5・10・15 分から選んでください" } as const;
@@ -351,7 +376,7 @@ export class SyncRunner extends Context.Service<
           return (yield* syncRuns.all()).toSorted((a, b) => b.at.localeCompare(a.at));
         }).pipe(Effect.provideService(DocumentStore, docs));
 
-      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, rescope, setInterval, status, runs, routePending: (onRouted) => delivery.routePending(onRouted) });
+      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, rescope, setStream, setInterval, status, runs, routePending: (onRouted) => delivery.routePending(onRouted) });
     }),
   );
 }

@@ -12,6 +12,7 @@ import { GitHubScope, GmailScope, SlackScope, type SlackSession, SourceGateway }
 import { SecretVault } from "../secrets/secret-vault.js";
 import { end, notifyFailure, recoversByWaiting, restart, resume, type Sync, SyncError } from "../../../domain/sync/sync.js";
 import { lockSync, syncs, syncsOf } from "./syncs.js";
+import { SLACK_CANVAS_STREAM } from "./slack.js";
 
 export const accounts = documentsOf("account", Account);
 
@@ -28,6 +29,8 @@ export type AccountView = {
   who: string;
   scopeText: string;
   repositories: ReadonlyArray<string> | null;
+  /** Slack の canvas を取り込むか（Slack でなければ null） */
+  canvas: boolean | null;
   status: Account["status"];
   problem: Account["problem"];
   secret: "預かっている" | "まだ" | null;
@@ -54,16 +57,23 @@ type Pending =
 
 const whoOf = (origin: string) => origin.replace(/^[a-z]+:\/\//, "");
 
-const scopeTextOf = (scope: unknown): { scopeText: string; repositories: ReadonlyArray<string> | null } => {
+const scopeTextOf = (scope: unknown): { scopeText: string; repositories: ReadonlyArray<string> | null; canvas: boolean | null } => {
   const github = Schema.decodeUnknownOption(GitHubScope)(scope);
   if (Option.isSome(github)) {
     const repositories = github.value.repositories ?? null;
-    return { scopeText: repositories === null || repositories.length === 0 ? "自分が関わる PR・issue すべて" : `${repositories.join("・")} だけ`, repositories };
+    return { scopeText: repositories === null || repositories.length === 0 ? "自分が関わる PR・issue すべて" : `${repositories.join("・")} だけ`, repositories, canvas: null };
   }
-  if (Option.isSome(Schema.decodeUnknownOption(GmailScope)(scope))) return { scopeText: "受信トレイ", repositories: null };
-  if (Option.isSome(Schema.decodeUnknownOption(SlackScope)(scope))) return { scopeText: "To-do・Saved と、メンション・DM・返信", repositories: null };
-  return { scopeText: "", repositories: null };
+  if (Option.isSome(Schema.decodeUnknownOption(GmailScope)(scope))) return { scopeText: "受信トレイ", repositories: null, canvas: null };
+  const slack = Schema.decodeUnknownOption(SlackScope)(scope);
+  if (Option.isSome(slack)) {
+    const canvas = slack.value.canvas !== false;
+    return { scopeText: canvas ? "To-do・Saved、メンション・DM・返信と、canvas" : "To-do・Saved と、メンション・DM・返信", repositories: null, canvas };
+  }
+  return { scopeText: "", repositories: null, canvas: null };
 };
+
+/** 範囲を変えて、取り込みを止める・始め直す種類（Slack の canvas） */
+export type StreamChange = { stream: string; included: boolean };
 
 /** ID に使える形（英小文字・数字・ハイフン）。つないだ相手の名前から作り、ユーザーに聞かない */
 const slugOf = (name: string) =>
@@ -155,7 +165,7 @@ export class AccountService extends Context.Service<
     /** gws でログインしている Gmail をつなぐ（トークンは gws が持つ） */
     addGmail(input: { key: string; label: string }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     /** Slack のワークスペースを、画面で入れたブラウザのセッションでつなぐ（ADR-0010）。確かめて通ったときだけ預かる */
-    addSlack(input: { key: string; label: string; workspace: string; userAgent: string; token: Redacted.Redacted<string>; cookie: Redacted.Redacted<string> }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
+    addSlack(input: { key: string; label: string; workspace: string; userAgent: string; token: Redacted.Redacted<string>; cookie: Redacted.Redacted<string>; canvas?: boolean }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     remove(id: string): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     /** つなぎ直しが要るアカウントを、認証を確かめ直してつなぐ。entered: 入れ直したトークン・セッション（なければ預かっているもので確かめる）。止めていた取り込みは再開する */
     reconnect(id: string, entered?: { token?: Redacted.Redacted<string>; cookie?: Redacted.Redacted<string> }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
@@ -169,11 +179,16 @@ export class AccountService extends Context.Service<
     /** ログイン画面が使えないときに、手で入れたセッションで相手を確かめる */
     connectSlackManually(input: { workspace: string; userAgent: string; token: Redacted.Redacted<string>; cookie: Redacted.Redacted<string> }): Effect.Effect<Reply<AccountConnection>, StoreCorrupted>;
     /** つないだ相手を、名前と範囲を決めて足す（前に外したアカウントなら戻す）。名前が空なら、つないだ相手からの案を使う */
-    finishAdd(pendingId: string, input: { label: string; repositories: ReadonlyArray<string> | null }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
+    finishAdd(pendingId: string, input: { label: string; repositories: ReadonlyArray<string> | null; canvas?: boolean }): Effect.Effect<Reply<AccountView>, StoreCorrupted>;
     cancelAdd(pendingId: string): Effect.Effect<void>;
     /** GitHub の取り込む範囲を変える。範囲の外になった事実（externalId）と、広げたか（初めの取り込みからやり直すか）を返す */
-    changeScope(id: string, repositories: ReadonlyArray<string> | null): Effect.Effect<Reply<{ account: AccountView; outOfScope: ReadonlyArray<string>; widened: boolean }>, StoreCorrupted>;
-    scopePreview(id: string, repositories: ReadonlyArray<string> | null): Effect.Effect<Reply<ScopePreview>, StoreCorrupted>;
+    /** canvas は Slack のときだけ（canvas を取り込むか）。streams は、取り込みを止める・始め直す種類 */
+    changeScope(
+      id: string,
+      repositories: ReadonlyArray<string> | null,
+      canvas?: boolean,
+    ): Effect.Effect<Reply<{ account: AccountView; outOfScope: ReadonlyArray<string>; widened: boolean; streams: ReadonlyArray<StreamChange> }>, StoreCorrupted>;
+    scopePreview(id: string, repositories: ReadonlyArray<string> | null, canvas?: boolean): Effect.Effect<Reply<ScopePreview>, StoreCorrupted>;
     /** 外す前に見せる数（残る事実・取りやめる承認待ちの書き込み） */
     removalPreview(id: string): Effect.Effect<Reply<{ facts: number; pendingWrites: number }>, StoreCorrupted>;
     /** Slack を、アプリが開くログイン画面でログインし直してつなぎ直す（読み取った User-Agent に置き換える。ADR-0010） */
@@ -261,7 +276,7 @@ export class AccountService extends Context.Service<
           return { ok: true, value: yield* viewOf(account) } as const;
         });
 
-      const addSlack = (input: { key: string; label: string; workspace: string; userAgent: string; token: Redacted.Redacted<string>; cookie: Redacted.Redacted<string> }) =>
+      const addSlack = (input: { key: string; label: string; workspace: string; userAgent: string; token: Redacted.Redacted<string>; cookie: Redacted.Redacted<string>; canvas?: boolean }) =>
         Effect.gen(function* () {
           if (!KEY.test(input.key)) return { ok: false, reason: "名前は英小文字・数字・ハイフンで書いてください" } as const;
           const workspace = input.workspace.trim().toLowerCase();
@@ -276,7 +291,7 @@ export class AccountService extends Context.Service<
           const same = (yield* accounts.all()).find((account) => account.origin === origin);
           const id = same?.id ?? `slack-${input.key}`;
           const secrets = slackSecretsOf(id.slice("slack-".length));
-          const scope = { kind: "slack" as const, workspace, userAgent, secret: secrets.token, cookieSecret: secrets.cookie };
+          const scope = { kind: "slack" as const, workspace, userAgent, secret: secrets.token, cookieSecret: secrets.cookie, ...(input.canvas === false ? { canvas: false } : {}) };
           const me = yield* gateway.slackUser(scope, { token, cookie }).pipe(Effect.orElseSucceed(() => Option.none()));
           if (Option.isNone(me)) return { ok: false, reason: "Slack のセッションが通りません。トークンと Cookie、ワークスペースのドメイン、User-Agent を確かめて、入れ直してください（入れたセッションは預かっていません）" } as const;
           const owned = { ...scope, userId: me.value.userId, team: me.value.team };
@@ -476,7 +491,7 @@ export class AccountService extends Context.Service<
           return yield* connectSlackSession(captured.value);
         });
 
-      const finishAdd = (pendingId: string, input: { label: string; repositories: ReadonlyArray<string> | null }) =>
+      const finishAdd = (pendingId: string, input: { label: string; repositories: ReadonlyArray<string> | null; canvas?: boolean }) =>
         Effect.gen(function* () {
           const entry = (yield* Ref.get(pending)).get(pendingId);
           if (entry === undefined) return { ok: false, reason: "つないだときの情報が見つかりません。もう一度つないでください" } as const;
@@ -486,7 +501,7 @@ export class AccountService extends Context.Service<
               ? yield* addGitHub({ key: entry.key, label, token: entry.token, repositories: input.repositories })
               : entry.kind === "gmail"
                 ? yield* addGmail({ key: entry.key, label })
-                : yield* addSlack({ key: entry.key, label, workspace: entry.workspace, userAgent: entry.userAgent, token: entry.token, cookie: entry.cookie });
+                : yield* addSlack({ key: entry.key, label, workspace: entry.workspace, userAgent: entry.userAgent, token: entry.token, cookie: entry.cookie, ...(input.canvas === undefined ? {} : { canvas: input.canvas }) });
           if (reply.ok) yield* Ref.update(pending, (map) => {
             const next = new Map(map);
             next.delete(pendingId);
@@ -518,8 +533,38 @@ export class AccountService extends Context.Service<
           return { ok: true, account: found.value, scope: scope.value } as const;
         });
 
-      const changeScope = (id: string, input: ReadonlyArray<string> | null) =>
+      /** canvas だけを事実に持つ（ほかの種類に見えていない）、今ある canvas の事実 */
+      const canvasFactsOf = (account: Account) =>
+        Effect.map(items.presentOf(account.id), (present) => present.filter(({ item }) => item.streams.length > 0 && item.streams.every((stream) => stream === SLACK_CANVAS_STREAM)).map(({ externalId }) => externalId));
+
+      const slackOf = (id: string) =>
         Effect.gen(function* () {
+          const found = yield* accounts.find(id);
+          if (Option.isNone(found)) return null;
+          const scope = Schema.decodeUnknownOption(SlackScope)(found.value.scope);
+          return Option.isNone(scope) ? null : { account: found.value, scope: scope.value };
+        });
+
+      const changeSlackScope = (found: { account: Account; scope: SlackScope }, canvas: boolean) =>
+        Effect.gen(function* () {
+          const { canvas: _before, ...rest } = found.scope;
+          const scope = canvas ? rest : { ...rest, canvas: false };
+          const changed = yield* changeAccountScope(found.account, user, "変わらない", scope).pipe(Effect.result);
+          if (changed._tag === "Failure") return { ok: false, reason: changed.failure.reason } as const;
+          const before = found.scope.canvas !== false;
+          const outOfScope = before && !canvas ? yield* canvasFactsOf(found.account) : [];
+          yield* accounts.save(changed.success);
+          const streams: ReadonlyArray<StreamChange> = before === canvas ? [] : [{ stream: SLACK_CANVAS_STREAM, included: canvas }];
+          return { ok: true, value: { account: yield* viewOf(changed.success), outOfScope, widened: false, streams } } as const;
+        });
+
+      const changeScope = (id: string, input: ReadonlyArray<string> | null, canvas?: boolean) =>
+        Effect.gen(function* () {
+          const slack = yield* slackOf(id);
+          if (slack !== null) {
+            if (canvas === undefined) return { ok: false, reason: "Slack の取り込む範囲は、canvas を取り込むかで変えてください" } as const;
+            return yield* changeSlackScope(slack, canvas);
+          }
           const repositories = normalizeRepositories(input);
           const invalid = repositories?.find((pattern) => !isRepositoryPattern(pattern));
           if (invalid !== undefined) return INVALID_PATTERN(invalid);
@@ -534,11 +579,16 @@ export class AccountService extends Context.Service<
           const widened = before !== undefined && (repositories === undefined || repositories.some((pattern) => !before.includes(pattern)));
           const outOfScope = yield* outOfScopeOf(found.account, repositories);
           yield* accounts.save(changed.success);
-          return { ok: true, value: { account: yield* viewOf(changed.success), outOfScope, widened } } as const;
+          return { ok: true, value: { account: yield* viewOf(changed.success), outOfScope, widened, streams: [] as ReadonlyArray<StreamChange> } } as const;
         });
 
-      const scopePreview = (id: string, input: ReadonlyArray<string> | null) =>
+      const scopePreview = (id: string, input: ReadonlyArray<string> | null, canvas?: boolean) =>
         Effect.gen(function* () {
+          const slack = yield* slackOf(id);
+          if (slack !== null) {
+            const removedFacts = slack.scope.canvas !== false && canvas === false ? (yield* canvasFactsOf(slack.account)).length : 0;
+            return { ok: true, value: { before: null, after: null, sample: [], removedFacts } } as const;
+          }
           const repositories = normalizeRepositories(input);
           const invalid = repositories?.find((pattern) => !isRepositoryPattern(pattern));
           if (invalid !== undefined) return INVALID_PATTERN(invalid);
@@ -575,8 +625,8 @@ export class AccountService extends Context.Service<
         connectSlackManually: (input) => withDocs(connectSlackSession(input)),
         finishAdd: (pendingId, input) => withDocs(finishAdd(pendingId, input)),
         cancelAdd,
-        changeScope: (id, repositories) => withDocs(changeScope(id, repositories)),
-        scopePreview: (id, repositories) => withDocs(scopePreview(id, repositories)),
+        changeScope: (id, repositories, canvas) => withDocs(changeScope(id, repositories, canvas)),
+        scopePreview: (id, repositories, canvas) => withDocs(scopePreview(id, repositories, canvas)),
         removalPreview: (id) => withDocs(removalPreview(id)),
         reconnectWithSlackLogin: (id) => withDocs(reconnectWithSlackLogin(id)),
         list: () =>

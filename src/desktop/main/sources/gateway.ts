@@ -45,7 +45,17 @@ export type GitHubScope = typeof GitHubScope.Type;
 export const GmailScope = Schema.Struct({ kind: Schema.Literal("gmail"), email: Schema.String });
 
 /** Slack はブラウザのセッション（xoxc- のトークンと d の Cookie）で読む（ADR-0010）。秘密は SecretVault に預けた名前だけを持つ。User-Agent はセッションを取ったブラウザのもの */
-export const SlackScope = Schema.Struct({ kind: Schema.Literal("slack"), workspace: Schema.String, userAgent: Schema.String, secret: Schema.String, cookieSecret: Schema.String, userId: Schema.optional(Schema.String), team: Schema.optional(Schema.String) });
+export const SlackScope = Schema.Struct({
+  kind: Schema.Literal("slack"),
+  workspace: Schema.String,
+  userAgent: Schema.String,
+  secret: Schema.String,
+  cookieSecret: Schema.String,
+  userId: Schema.optional(Schema.String),
+  team: Schema.optional(Schema.String),
+  /** canvas を取り込むか（account.spec の changeScope）。持つ前に足したアカウントは取り込む */
+  canvas: Schema.optional(Schema.Boolean),
+});
 export type SlackScope = typeof SlackScope.Type;
 
 /** セッションを送る口。セッションか User-Agent が欠けていれば作らない（違う User-Agent で送ると全端末のログアウトを招くことがあるので、空のまま送らない。ADR-0010） */
@@ -72,7 +82,9 @@ export const toSlackFetchError = (error: SlackClientError | SlackCursorUnreadabl
   if (error.kind === "接続") return new SourceFetchError({ reason: "ネットワーク" });
   if (error.kind === "応答の形") return new SourceFetchError({ reason: "想定外の応答" });
   const code = codeOf(error.error);
-  return new SourceFetchError(code === undefined ? { reason: "Source のエラー" } : { reason: "Source のエラー", code });
+  const method = codeOf(error.method);
+  if (code === undefined) return new SourceFetchError({ reason: "Source のエラー" });
+  return new SourceFetchError({ reason: "Source のエラー", code: method === undefined ? code : `${method}:${code}` });
 };
 
 const gwsLayer = Gws.layer.pipe(Layer.provide(NodeServices.layer));

@@ -4,6 +4,8 @@ export class SlackRequestError extends Schema.TaggedError<SlackRequestError>()("
   message: Schema.String,
   /** Slack が返した理由（invalid_auth など） */
   error: Schema.optional(Schema.String),
+  /** 断ったメソッド（files.list など。取り込みは複数のメソッドを呼ぶので、どこで断られたかを追えるように） */
+  method: Schema.optional(Schema.String),
   kind: Schema.optional(Schema.Literals(["接続", "応答の形"])),
 }) {}
 

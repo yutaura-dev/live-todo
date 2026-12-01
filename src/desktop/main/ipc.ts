@@ -187,15 +187,18 @@ export const handleInbox = (raw: unknown) =>
             : command._tag === "RouteFact"
               ? yield* proposals.routeFact(command.id, command.to)
               : command._tag === "FinishAddAccount"
-                ? yield* accounts.finishAdd(command.pendingId, { label: command.label, repositories: command.repositories })
+                ? yield* accounts.finishAdd(command.pendingId, { label: command.label, repositories: command.repositories, ...(command.canvas === undefined ? {} : { canvas: command.canvas }) })
                 : command._tag === "CancelAddAccount"
                   ? yield* accounts.cancelAdd(command.pendingId).pipe(Effect.as({ ok: true as const, value: null }))
                 : command._tag === "ChangeAccountScope"
-                  ? yield* accounts.changeScope(command.id, command.repositories).pipe(
-                      // 範囲の外になった事実を消し、広げたなら初めの取り込みからやり直す（account.spec の links）
+                  ? yield* accounts.changeScope(command.id, command.repositories, command.canvas).pipe(
+                      // 範囲の外になった事実を消し、広げたなら初めの取り込みからやり直す。外した種類は止め、戻した種類は初めから取り込む（account.spec の links）
                       Effect.tap((reply) =>
                         Effect.gen(function* () {
-                          if (reply.ok) yield* (yield* SyncRunner).rescope(command.id, reply.value.outOfScope, reply.value.widened);
+                          if (!reply.ok) return;
+                          const runner = yield* SyncRunner;
+                          yield* runner.rescope(command.id, reply.value.outOfScope, reply.value.widened);
+                          for (const { stream, included } of reply.value.streams) yield* runner.setStream(command.id, stream, included);
                         }),
                       ),
                     )
@@ -264,7 +267,7 @@ export const handleAccount = (raw: unknown) =>
           yield* accounts.connectSlackManually({ workspace: command.workspace, userAgent: command.userAgent, token: Redacted.make(command.token), cookie: Redacted.make(command.cookie) }),
         );
       case "ScopePreview":
-        return tagged("ScopePreview")(yield* accounts.scopePreview(command.id, command.repositories));
+        return tagged("ScopePreview")(yield* accounts.scopePreview(command.id, command.repositories, command.canvas));
       case "RemovalPreview":
         return tagged("RemovalPreview")(yield* accounts.removalPreview(command.id));
     }

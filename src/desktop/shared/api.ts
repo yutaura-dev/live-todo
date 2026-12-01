@@ -201,6 +201,8 @@ export const AccountView = Schema.Struct({
   scopeText: Schema.String,
   /** GitHub の取り込むリポジトリの形（決めていなければ・GitHub でなければ null） */
   repositories: Schema.NullOr(Schema.Array(Schema.String)),
+  /** Slack の canvas を取り込むか（Slack でなければ null） */
+  canvas: Schema.NullOr(Schema.Boolean),
   status: Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]),
   problem: Schema.NullOr(Schema.String),
   /** トークン・セッションを預かっているか（値は渡さない）。Gmail のようにアプリが預からないものは null */
@@ -304,9 +306,11 @@ export const InboxCommand = Schema.Union([
     to: Schema.Union([Schema.TaggedStruct("NewTask", {}), Schema.TaggedStruct("Ignore", {}), Schema.TaggedStruct("AttachTo", { taskId: Id })]),
   }),
   /** つないだ相手（AccountCommand の Connect*）を、名前と範囲を決めて足す。名前が空なら、つないだ相手からの案を使う */
-  Schema.TaggedStruct("FinishAddAccount", { pendingId: Id, label: Schema.String.check(Schema.isMaxLength(200)), repositories: Repositories }),
+  /** canvas は Slack のときだけ（canvas を取り込むか） */
+  Schema.TaggedStruct("FinishAddAccount", { pendingId: Id, label: Schema.String.check(Schema.isMaxLength(200)), repositories: Repositories, canvas: Schema.optionalKey(Schema.Boolean) }),
   Schema.TaggedStruct("CancelAddAccount", { pendingId: Id }),
-  Schema.TaggedStruct("ChangeAccountScope", { id: Id, repositories: Repositories }),
+  /** Slack は repositories ではなく canvas（canvas を取り込むか）で範囲を変える */
+  Schema.TaggedStruct("ChangeAccountScope", { id: Id, repositories: Repositories, canvas: Schema.optionalKey(Schema.Boolean) }),
   /** Slack を、アプリが開くログイン画面でログインし直してつなぎ直す（ADR-0010） */
   Schema.TaggedStruct("ReconnectSlackWithLogin", { id: Id }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
@@ -421,7 +425,7 @@ export const AccountCommand = Schema.Union([
   /** アプリが開くログイン画面でログインしてもらう。workspace が空なら、最後に開いていたワークスペース */
   Schema.TaggedStruct("ConnectSlack", { workspace: Schema.String.check(Schema.isMaxLength(200)) }),
   Schema.TaggedStruct("ConnectSlackManually", { workspace: Schema.String.check(Schema.isMaxLength(200)), userAgent: Schema.String.check(Schema.isMaxLength(1000)), token: SecretText, cookie: SecretText }),
-  Schema.TaggedStruct("ScopePreview", { id: Id, repositories: Repositories }),
+  Schema.TaggedStruct("ScopePreview", { id: Id, repositories: Repositories, canvas: Schema.optionalKey(Schema.Boolean) }),
   Schema.TaggedStruct("RemovalPreview", { id: Id }),
 ]);
 export type AccountCommand = typeof AccountCommand.Type;
