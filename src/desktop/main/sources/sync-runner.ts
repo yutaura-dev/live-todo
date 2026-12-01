@@ -148,7 +148,7 @@ export class SyncRunner extends Context.Service<
               // 回数の上限で Source が時刻を言ったなら、それより前に取りに行っても断られるだけなので、その時刻まで待つ（sync.spec の fail）
               const told = reason === "回数の上限" ? fetched.failure.retryAt : undefined;
               const retryAt = told ?? (yield* after(backoffAfter(started.failures + 1)));
-              yield* updateRunning(started.id, (latest) => Effect.orDie(fail(latest, source, reason as SyncError, retryAt)));
+              yield* updateRunning(started.id, (latest) => Effect.orDie(fail(latest, source, reason as SyncError, retryAt, fetched.failure.code ?? null)));
             }
             return outcome("取り込めなかった");
           }

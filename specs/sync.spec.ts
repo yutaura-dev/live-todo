@@ -24,6 +24,8 @@ export type Sync = {
   nextRunAt: string;
   /** 最後に失敗した理由（うまくいったら消す） */
   lastError: SyncError | "トークンが通らない" | null;
+  /** 最後に失敗したときに Source が言った理由のコード（Slack の missing_argument など）。理由が同じ「Source のエラー」でも直し方はコードで違うので、画面に出して原因を追えるようにする。トークンや本文を含まない短いコードだけを持ち、言わなければ null。うまくいったら消す */
+  errorCode: string | null;
 };
 
 /** 取り込めなかった理由。想定外の応答（形に合わない・全件取得の途中でページが切れた）も、成功とは扱わない（fail closed） */
@@ -57,7 +59,7 @@ const NOW = "2026-11-28T00:00:00Z";
 /** アカウントをつないだので、取り込みを始める（すぐ初めの取り込みをする） */
 export function initial(actor: Actor): Sync {
   ensure(actor.kind === "app", "アプリだけ");
-  return { status: "待っている", accountId: "gmail-private", stream: "受信箱", cursor: null, nextRunAt: NOW, lastError: null };
+  return { status: "待っている", accountId: "gmail-private", stream: "受信箱", cursor: null, nextRunAt: NOW, lastError: null, errorCode: null };
 }
 
 /** 次に取りに行く時刻が来たので、取り込む */
@@ -80,18 +82,19 @@ export function succeed(sync: Sync, actor: Actor, removal: "ふつう" | "一度
   ensure(actor.kind === "source", "Source だけ");
   ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
   if (removal === "一度に大量に消えた") return { ...sync, status: "ユーザー待ち" };
-  return { ...sync, status: "待っている", cursor: { historyId: "12345" }, nextRunAt: "2026-11-28T00:01:00Z", lastError: null };
+  return { ...sync, status: "待っている", cursor: { historyId: "12345" }, nextRunAt: "2026-11-28T00:01:00Z", lastError: null, errorCode: null };
 }
 
 /**
  * 取り込めなかった（回数の上限・ネットワーク・Source のエラー・想定外の応答）
  *
  * カーソルは進めない。回数の上限なら、Source が言った時刻まで待つ。それ以外は、決まった間隔のあとにやり直す。
+ * Source が理由のコードを言ったら、それも残す（言わなければ消す）。知らせるときは、待てば直りそうか（判断表「待てば直るか」）も添える。Source のエラーと想定外の応答は、同じ求め方を繰り返しても同じように断られやすいので、「しばらくすると取りに行く」とだけ言って待たせない。
  */
 export function fail(sync: Sync, actor: Actor, error: SyncError): Sync {
   ensure(actor.kind === "source", "Source だけ");
   ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
-  return { ...sync, status: "待っている", nextRunAt: error === "回数の上限" ? "2026-11-28T00:15:00Z" : "2026-11-28T00:01:00Z", lastError: error };
+  return { ...sync, status: "待っている", nextRunAt: error === "回数の上限" ? "2026-11-28T00:15:00Z" : "2026-11-28T00:01:00Z", lastError: error, errorCode: error === "Source のエラー" ? "missing_argument" : null };
 }
 
 /**
@@ -109,7 +112,7 @@ export function resetCursor(sync: Sync, actor: Actor): Sync {
 export function confirmRemoval(sync: Sync, actor: Actor): Sync {
   ensure(actor.kind === "user", "ユーザーだけ");
   ensure(sync.status === "ユーザー待ち", "ユーザー待ちのときだけ");
-  return { ...sync, status: "待っている", cursor: { historyId: "12345" }, nextRunAt: "2026-11-28T00:01:00Z", lastError: null };
+  return { ...sync, status: "待っている", cursor: { historyId: "12345" }, nextRunAt: "2026-11-28T00:01:00Z", lastError: null, errorCode: null };
 }
 
 /**
@@ -209,6 +212,11 @@ function notifyFailure(input: { 続けて失敗した回数: number; 理由: Syn
   return input.続けて失敗した回数 >= 3 ? "知らせる" : "知らせない";
 }
 
+/** 待てば直るか（知らせるときに、しばらくすると取りに行くと言ってよいか） */
+function recoversByWaiting(input: { 理由: SyncError }): "待てば直る" | "直らないかもしれない" {
+  return input.理由 === "回数の上限" || input.理由 === "ネットワーク" ? "待てば直る" : "直らないかもしれない";
+}
+
 export const decisions = {
   次に取りに行くまで: {
     decide: nextInterval,
@@ -234,6 +242,15 @@ export const decisions = {
       { input: { 続けて失敗した回数: 1, 理由: "ネットワーク" }, expect: "知らせない" },
       { input: { 続けて失敗した回数: 3, 理由: "ネットワーク" }, expect: "知らせる" },
       { input: { 続けて失敗した回数: 1, 理由: "トークンが通らない" }, expect: "知らせる" },
+    ],
+  },
+  待てば直るか: {
+    decide: recoversByWaiting,
+    cases: [
+      { input: { 理由: "回数の上限" }, expect: "待てば直る" },
+      { input: { 理由: "ネットワーク" }, expect: "待てば直る" },
+      { input: { 理由: "Source のエラー" }, expect: "直らないかもしれない" },
+      { input: { 理由: "想定外の応答" }, expect: "直らないかもしれない" },
     ],
   },
 };
@@ -294,7 +311,14 @@ export const scenarios = {
   "形に合わない応答・途中で切れた全件取得は、取り込めたとは扱わない": [
     { do: initial, by: "アプリ" },
     { do: start, by: "アプリ", input: "時刻を過ぎた" },
-    { do: fail, by: "Source", input: "想定外の応答", expect: { status: "待っている", lastError: "想定外の応答" } },
+    { do: fail, by: "Source", input: "想定外の応答", expect: { status: "待っている", lastError: "想定外の応答", errorCode: null } },
+  ],
+  "Source のエラーなら、Source が言った理由のコードを残し、取り込めたら消す": [
+    { do: initial, by: "アプリ" },
+    { do: start, by: "アプリ", input: "時刻を過ぎた" },
+    { do: fail, by: "Source", input: "Source のエラー", expect: { status: "待っている", lastError: "Source のエラー", errorCode: "missing_argument" } },
+    { do: start, by: "アプリ", input: "時刻を過ぎた" },
+    { do: succeed, by: "Source", input: "ふつう", expect: { lastError: null, errorCode: null } },
   ],
   "取り込んでいる間にアプリが止まったら、起動したときにやり直す": [
     { do: initial, by: "アプリ" },

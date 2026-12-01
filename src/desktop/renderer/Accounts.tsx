@@ -192,7 +192,9 @@ function AccountItem(props: { account: AccountView; onCommand: OnCommand; onReco
                 </p>
                 <p className="ui-sub">
                   {named(sync, "を ")}
-                  {sync.failure.failures} 回続けて取り込めていません（{sync.failure.reason}）。しばらくすると、もう一度取りに行きます
+                  {sync.failure.failures} 回続けて取り込めていません（{sync.failure.reason}
+                  {sync.failure.code === null ? "" : `: ${sync.failure.code}`}）。
+                  {sync.failure.recovers === "待てば直る" ? "しばらくすると、もう一度取りに行きます" : "待っても直らないかもしれません。続くときは、アプリの直しが要ります"}
                 </p>
               </div>
             )}

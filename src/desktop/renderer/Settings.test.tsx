@@ -227,10 +227,18 @@ describe("アカウントの一覧", () => {
   });
 
   it("続けて取り込めていないアカウントは、取り込めていないことと理由を出し、今すぐ取り込める", async () => {
-    const { inboxSent } = setup({ accounts: [account({ syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] })] });
-    assert.isNotNull(screen.getByText(/3 回続けて取り込めていません（ネットワーク）/));
+    const { inboxSent } = setup({ accounts: [account({ syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } }] })] });
+    assert.isNotNull(screen.getByText(/3 回続けて取り込めていません（ネットワーク）。しばらくすると、もう一度取りに行きます/));
     fireEvent.click(screen.getByRole("button", { name: "今すぐ取り込む" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "SyncNow" }]));
+  });
+
+  it("待っても直らないかもしれない失敗は、Source が言ったコードを出し、しばらくすると取りに行くとは言わない", () => {
+    setup({ accounts: [account({ syncs: [{ id: "slack-acme/canvas", stream: "canvas", status: "待っている", failure: { reason: "Source のエラー", failures: 22, code: "missing_argument", recovers: "直らないかもしれない" } }] })] });
+    const message = screen.getByText(/22 回続けて取り込めていません/);
+    assert.include(message.textContent, "Source のエラー: missing_argument");
+    assert.include(message.textContent, "待っても直らないかもしれません");
+    assert.notInclude(message.textContent, "しばらくすると");
   });
 
   it("一度に大量に消えたアカウントは、消えたことにするか、反映しないかを選べる", async () => {
