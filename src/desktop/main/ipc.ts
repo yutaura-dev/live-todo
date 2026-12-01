@@ -2,7 +2,7 @@ import { Effect, Redacted, Schema } from "effect";
 import { AccountCommand, type AccountReply, AiCommand, Command, InboxCommand, type InboxView, Query, RecurringCommand, type RecurringScreen, type Reply } from "../shared/api.js";
 import { RecurringService } from "./recurring/recurring-service.js";
 import { ProposalService } from "./proposals/proposal-service.js";
-import { AccountService } from "./sources/account-service.js";
+import { AccountService, accounts } from "./sources/account-service.js";
 import { SyncRunner } from "./sources/sync-runner.js";
 import { WriteService } from "./writes/write-service.js";
 import { AiSettingsService } from "./ai/ai-settings-service.js";
@@ -98,15 +98,27 @@ const inboxView = Effect.gen(function* () {
 });
 
 /** 取り込みを 1 回回し、変わった Task を画面に知らせる（起動したとき・決まった間隔で・ユーザーが頼んだとき） */
+/** つないでいるアカウントのサイトのホスト（GitHub は github.com、Slack はワークスペースのドメイン）。メールのように、開く先のサイトが決まらないものは入れない */
+const webHostOf = (origin: string): string | null => {
+  const [scheme, rest] = origin.split("://");
+  if (rest === undefined) return null;
+  if (scheme === "github") return rest.split("@").at(-1) ?? null;
+  if (scheme === "slack") return rest;
+  return null;
+};
+
 /**
- * 画面のリンクを既定のブラウザで開いてよいか。アプリが用意したリンクと、取り込んだ事実の開く先（https のもの）だけを開く。
- * どの https でも開くようにしない理由: renderer に載るものが開ける先を、アプリが持っているリンクに絞りたいため
+ * 画面のリンクを既定のブラウザで開いてよいか。アプリが用意したリンク・取り込んだ事実の開く先・つないでいるアカウントのサイトの https だけを開く。
+ * どの https でも開くようにしない理由: 外の人が書いた文や AI が書いた文に載ったリンクで、知らないサイトを開かせないため。つないでいるサイトは、
+ * 提案の作業の中身にある PR（取り込んでいないリポジトリのもの）を開けるようにするために足した（task-proposal.spec の画面）
  */
 export const opensExternally = (url: string) =>
   Effect.gen(function* () {
     if (isAllowedExternalUrl(url)) return true;
     if (!URL.canParse(url) || new URL(url).protocol !== "https:") return false;
-    return yield* (yield* SourceItemStore).hasUrl(url);
+    if (yield* (yield* SourceItemStore).hasUrl(url)) return true;
+    const host = new URL(url).host;
+    return (yield* accounts.all()).some((account) => account.status === "つないでいる" && webHostOf(account.origin) === host);
   });
 
 export const syncOnce = Effect.gen(function* () {

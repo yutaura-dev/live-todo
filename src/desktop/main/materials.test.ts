@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { capture } from "../../domain/source-item/source-item.js";
 import { completeItem, fromDrafts } from "../../domain/plan/plan.js";
 import { create } from "../../domain/task/task.js";
-import { taskMaterialOf } from "./materials.js";
+import { factContentOf, taskMaterialOf } from "./materials.js";
 
 const human = { type: "human" } as const;
 
@@ -51,5 +51,31 @@ describe("taskMaterialOf（AI に渡す Task の材料）", () => {
       );
       const task = yield* create({ id: "t1", title: "ログインを直す", actor: { kind: "user" }, origin: "手で足した", sourceItemIds: ["s1"] });
       assert.deepStrictEqual(taskMaterialOf(task, [fact]).facts, [{ id: "s1", source: "github", kind: "PullRequest", title: "Fix login" }]);
+    }));
+});
+
+describe("factContentOf（AI に渡す事実の材料）", () => {
+  const pull = (state: string, review: string) =>
+    capture(
+      {
+        id: "s1",
+        uri: "github://me@github.com/acme/app/pull/42",
+        url: "https://github.com/acme/app/pull/42",
+        stream: "通知",
+        snapshot: { title: "Fix login", author: "alice", fact: { trusted: [{ key: "種類", value: "PullRequest" }, { key: "状態", value: state }, { key: "あなたへのレビュー依頼", value: review }], body: "" }, sourceUpdatedAt: null },
+      },
+      { kind: "sync" },
+    );
+
+  it.effect("マージ済み・閉じた PR にレビュー依頼が残っていたら、もうレビューを待っていないことをアプリの行で書き添える（アプリが持つ状態だけから決める）", () =>
+    Effect.gen(function* () {
+      assert.include(factContentOf(yield* pull("マージ済み", "あり（チーム acme/devs）")).appLines, "あなたのレビューを待っているか: いいえ（PR はもうマージ済み）");
+      assert.include(factContentOf(yield* pull("閉じた", "あり")).appLines, "あなたのレビューを待っているか: いいえ（PR はもう閉じた）");
+    }));
+
+  it.effect("開いている PR や、レビュー依頼のない PR には書き添えない", () =>
+    Effect.gen(function* () {
+      assert.isFalse(factContentOf(yield* pull("開いている", "あり")).appLines.some((line) => line.startsWith("あなたのレビューを待っているか")));
+      assert.isFalse(factContentOf(yield* pull("マージ済み", "なし")).appLines.some((line) => line.startsWith("あなたのレビューを待っているか")));
     }));
 });

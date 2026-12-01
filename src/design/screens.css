@@ -2791,4 +2791,18 @@ details.ui-section > summary.ui-section-title {
 .ui-timeline-now-sub {
   color: var(--c-ink-sub);
   font-weight: var(--fw-regular);
+
+.ui-link-button {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-ruri);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ui-proposal-work {
+  overflow-wrap: anywhere;
 }

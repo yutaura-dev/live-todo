@@ -25,7 +25,8 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { TaskStore } from "../../../store/task-store.js";
-import { type Noted, saveDecisionInputs } from "./decision-inputs.js";
+import { ImprovementLog } from "../improvement/improvement-log.js";
+import { clearKeptInputsInStore, type Noted, packDecisionInput } from "./decision-inputs.js";
 import { AiServices } from "../ai/ai-services.js";
 import { factContentOf, factMaterialOf, isSelfSaved, nearbyFactsOf, sourceOf, taskMaterialOf } from "../materials.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
@@ -97,8 +98,12 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
       const items = yield* SourceItemStore;
+      const improvement = yield* ImprovementLog;
+      yield* clearKeptInputsInStore.pipe(Effect.provideService(DocumentStore, docs));
 
       const materialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts));
+      // 判定 1 だけには、Task が持つ事実の開く先も渡す（別の PR・別のスレッドを、同じ件と取り違えないため。routing.spec: 識別子は判定 1 の材料）
+      const linkMaterialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts, { withUrls: true }));
 
       const decide = (item: SourceItem, open: ReadonlyArray<Task>) =>
         Effect.gen(function* () {
@@ -106,7 +111,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           const generationOption = yield* ai.generation;
           if (Option.isNone(decisionsOption) || Option.isNone(generationOption)) return null;
           const plan: Plan = { links: [], add: [], create: [], propose: [], undecided: false, records: [], inputs: [] };
-          // 渡した材料と答えの写しを取る（routing.spec: 判定をあとからやり直せるように）
+          // 渡した材料と答えの写しを取る（判定をあとからやり直せるように。ADR-0026）
           const decisions: typeof decisionsOption.value = {
             ...decisionsOption.value,
             ask: ((question: { purpose: string; version: number }, input: Record<string, unknown>) =>
@@ -140,7 +145,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               plan.links.push(task);
               continue;
             }
-            const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: yield* materialOf(task) });
+            const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: yield* linkMaterialOf(task) });
             noted(result as never);
             const band = routingBand(factBelongsToTaskQuestion, result.answers.belongs);
             const decided = linkTo({ 識別子: "一致しない", 関係するかの確率: band === "中間" ? "中くらい" : band });
@@ -361,7 +366,10 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             return { status: next.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
           }
           if (plan === null) return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
-          yield* saveDecisionInputs(item.id, plan.inputs);
+          if (plan.inputs.length > 0) {
+            const { id: _id, at: _at, ...kept } = packDecisionInput(item.id, "", plan.inputs);
+            yield* improvement.append({ type: "decision-input", ...kept });
+          }
           if (broken > 0) yield* brokenResponses.save({ id: item.id, count: 0 });
           return yield* apply(item, routing, plan);
         });

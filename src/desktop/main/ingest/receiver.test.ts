@@ -94,7 +94,7 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
       const before = yield* task;
       yield* (yield* Receiver).receive(item);
       assert.strictEqual((yield* task).history.length, before.history.length);
-    }).pipe(Effect.provide(layerWith({ impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.05) }) }))));
+    }).pipe(Effect.provide(layerWith({ impact: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.05) }) }))));
 
   it.effect("文章・計画が変わるなら、Generation が今の状況を書き直し、どの出来事から来たかを残す", () =>
     Effect.gen(function* () {
@@ -106,7 +106,7 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
     }).pipe(
       Effect.provide(
         layerWith({
-          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
+          impact: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
           rewrite: () => answered({ title: null, brief: "PR が merge された。確かめて閉じる", plan: null }),
         }),
       ),
@@ -116,13 +116,13 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
     Effect.gen(function* () {
       yield* (yield* Receiver).receive(yield* seed());
       assert.strictEqual((yield* task).brief, "判定できなかった事実の変化がある。確かめる");
-    }).pipe(Effect.provide(layerWith({ impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.5) }) }))));
+    }).pipe(Effect.provide(layerWith({ impact: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.5), needsRewrite: probability(0.05) }) }))));
 
   it.effect("Generation が書けなかったら、今の状況に「確かめる」を書く", () =>
     Effect.gen(function* () {
       yield* (yield* Receiver).receive(yield* seed());
       assert.strictEqual((yield* task).brief, "判定できなかった事実の変化がある。確かめる");
-    }).pipe(Effect.provide(layerWith({ impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }), rewrite: () => unanswered("Invalid") }))));
+    }).pipe(Effect.provide(layerWith({ impact: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }), rewrite: () => unanswered("Invalid") }))));
 
   it.effect("持ち主の Task がすべて終わっていたら、振り分けをやり直す（未振り分けに戻す）", () =>
     Effect.gen(function* () {
@@ -131,16 +131,16 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
       assert.isTrue(result.reroute);
     }).pipe(Effect.provide(layerWith({}))));
 
-  it.effect("効くかの判定と書き直しには、Task が持つ事実の見出しを渡す", () =>
+  it.effect("効くかの判定には、Task が持つ事実の見出しと開く先を渡す（届いた事実が、Task が扱う PR そのものか、別の PR かを見分けるため）", () =>
     Effect.gen(function* () {
       yield* (yield* Receiver).receive(yield* seed());
-      assert.deepStrictEqual((seen as { task: { facts: unknown } }).task.facts, [{ id: "s1", source: "github", kind: "", title: "Fix login" }]);
+      assert.deepStrictEqual((seen as { task: { facts: unknown } }).task.facts, [{ id: "s1", source: "github", kind: "", title: "Fix login", url: null }]);
     }).pipe(
       Effect.provide(
         layerWith({
           impact: (input) => {
             seen = input;
-            return { stateChanges: probability(0.05), needsRewrite: probability(0.05) };
+            return { nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.05) };
           },
         }),
       ),
@@ -156,7 +156,7 @@ describe(specOf(TaskSpec.receive) + "（事実が変わったのを、持ち主�
     }).pipe(
       Effect.provide(
         layerWith({
-          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
+          impact: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
           rewrite: () => answered({ title: null, brief: "merge された", plan: null }),
         }),
       ),
@@ -193,7 +193,7 @@ describe(specOf(TaskSpec.receive) + "（受け取れなかった変化・また�
           return layerWith({
             impact: () => {
               calls += 1;
-              return calls === 1 ? Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: "x", reason: "Network" })) : { stateChanges: probability(0.05), needsRewrite: probability(0.9) };
+              return calls === 1 ? Effect.fail(new AiUnreachableError({ role: "Decisions", purpose: "x", reason: "Network" })) : { nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) };
             },
             rewrite: () => answered({ title: null, brief: "PR が merge された。確かめて閉じる", plan: null }),
           });
@@ -210,7 +210,7 @@ describe(specOf(TaskSpec.receive) + "（受け取れなかった変化・また�
     }).pipe(
       Effect.provide(
         layerWith({
-          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
+          impact: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
           rewrite: () => answered({ title: null, brief: "merge された", plan: null }),
         }),
       ),
@@ -230,7 +230,7 @@ describe(specOf(TaskSpec.receive) + "（受け取れなかった変化・また�
         layerWith({
           impact: (input) => {
             seen = input;
-            return { stateChanges: probability(0.05), needsRewrite: probability(0.9) };
+            return { nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) };
           },
           rewrite: () => answered({ title: null, brief: "また開いた", plan: null }),
         }),
@@ -258,7 +258,7 @@ describe(specOf(RoutingSpec.factChanged) + "（持ち主の Task は、ボード
     }).pipe(
       Effect.provide(
         layerWith({
-          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
+          impact: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
           rewrite: () => answered({ title: null, brief: "PR が merge された。確かめて閉じる", plan: null }),
         }),
       ),
@@ -273,6 +273,16 @@ describe(specOf(RoutingSpec.factChanged) + "（持ち主の Task は、ボード
     }).pipe(Effect.provide(layerWith({}))));
 });
 
+describe(specOf(TaskSpec.receive) + "（やることがなくなった）", () => {
+  it.effect("届いた事実でやることがなくなったと判定したら、もう要らなくなったとして終え（完了レーンに移る）、何を受けて終えたかを残す", () =>
+    Effect.gen(function* () {
+      yield* (yield* Receiver).receive(yield* seed());
+      const after = yield* task;
+      assert.deepStrictEqual({ status: after.status, closure: after.closure }, { status: "終わった", closure: { outcome: "dismissed", reason: "もう要らなくなった" } });
+      assert.match(after.history.at(-1)?.cause ?? "", /^activity:s1:/);
+    }).pipe(Effect.provide(layerWith({ impact: () => ({ nothingLeft: probability(0.95), stateChanges: probability(0.95), needsRewrite: probability(0.9) }) }))));
+});
+
 describe(specOf(TaskSpec.receive) + "（列・終わり方が変わる・計画が変わる）", () => {
   it.effect("列・終わり方が変わると判定しても、どの列へ変えるかが決まらないので、列は変えずに今の状況に「確かめる」を書く（fail closed）", () =>
     Effect.gen(function* () {
@@ -282,7 +292,7 @@ describe(specOf(TaskSpec.receive) + "（列・終わり方が変わる・計画�
     }).pipe(
       Effect.provide(
         layerWith({
-          impact: () => ({ stateChanges: probability(0.95), needsRewrite: probability(0.9) }),
+          impact: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.95), needsRewrite: probability(0.9) }),
           rewrite: () => answered({ title: null, brief: "merge された", plan: null }),
         }),
       ),
@@ -299,7 +309,7 @@ describe(specOf(TaskSpec.receive) + "（列・終わり方が変わる・計画�
     }).pipe(
       Effect.provide(
         layerWith({
-          impact: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
+          impact: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }),
           rewrite: () =>
             answered({
               title: null,

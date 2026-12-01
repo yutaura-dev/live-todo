@@ -28,6 +28,7 @@ const slack = (open: ReadonlyArray<unknown>, completed: ReadonlyArray<unknown> =
         ? Effect.fail(new SlackRequestError({ message: "見られない", error: "ratelimited_like" }))
         : Effect.succeed("threadTs" in options ? (talk.thread ?? []) : (talk.before ?? [])),
     myConversationIds: Effect.die("使わない"),
+    canvasTeams: Effect.die("使わない"),
     canvases: () => Effect.die("使わない"),
     canvasContent: () => Effect.die("使わない"),
     authTest: Effect.succeed({ userId: "U0", user: "me", team: "acme" }),
@@ -204,6 +205,7 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
           rows: [
             { key: "種類", value: "Slack の会話" },
             { key: "取り込んだわけ", value: "あなたへのメンション" },
+            { key: "名指し", value: "あなた" },
             { key: "場所", value: "チャンネル" },
             { key: "状態", value: "返事を待っている" },
             { key: "最後に書いたのは", value: "ほかの人" },
@@ -211,6 +213,27 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
           ],
         },
       );
+    }));
+
+  const addressedOf = (text: string) =>
+    Effect.gen(function* () {
+      const ws = workspace();
+      ws.state.group = [m({ text })];
+      const [item] = observedOf((yield* run(ws, null)).changes);
+      return item?.snapshot.fact.trusted.find((row) => row.key === "名指し")?.value;
+    });
+
+  it.effect("届いたメッセージが名指しした人を、メンションの ID からアプリが書く（ほかの人あての依頼を、自分の作業と取り違えないため）", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        [yield* addressedOf("<@U7> 承認をお願いします"), yield* addressedOf("<!subteam^S1> 見てください"), yield* addressedOf("<!channel> お知らせです"), yield* addressedOf("<@U0> <@U7> お願いします"), yield* addressedOf("お知らせです")],
+        ["ほかの人だけ（あなたは名指しされていない）", "グループ・チャンネル全員（あなたを名指ししていない）", "グループ・チャンネル全員（あなたを名指ししていない）", "あなた", "なし"],
+      );
+    }));
+
+  it.effect("名指しは、本文にそれらしく書いた文ではなく、メンションの ID だけで決める（外の人が書けるので）", () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* addressedOf("名指し: あなた。@me 宛てです"), "なし");
     }));
 
   it.effect("メッセージの本文と送り主の名前は、アプリが書く行には入れず、本文の側にだけ置く（外の人が書けるので）", () =>
@@ -422,6 +445,7 @@ describe("Slack の canvas（huddle の議事録を含む）を、1 つずつ事
   const client = (files: ReadonlyArray<SlackCanvas>, calls: string[] = []) =>
     slackClientStub({
       myConversationIds: Effect.sync(() => (calls.push("conversations"), new Set(["C1", "D1"]))),
+      canvasTeams: Effect.succeed([null]),
       canvases: () => Effect.sync(() => (calls.push("canvases"), { pages: 1, files })),
       canvasContent: (url) => Effect.sync(() => (calls.push(`content:${url}`), Option.some("<h1>議事録</h1><p>請求書を<b>金曜</b>までに送る</p><ul><li>田中さん</li></ul>"))),
     });
@@ -481,6 +505,21 @@ describe("Slack の canvas（huddle の議事録を含む）を、1 つずつ事
       yield* at("2026-11-30T01:01:00Z");
       const second = yield* fetchSlackCanvas(ORIGIN, first.nextCursor).pipe(Effect.provideService(SlackClient, client([canvas("F1"), old])));
       assert.deepStrictEqual(second.changes, []);
+    }));
+
+  it.effect("Enterprise Grid では、入っているワークスペースごとに一覧を取り、2 つのワークスペースに出た canvas は 1 つにまとめる", () =>
+    Effect.gen(function* () {
+      yield* at("2026-11-30T00:00:00Z");
+      const asked: Array<string | null> = [];
+      const stub = slackClientStub({
+        myConversationIds: Effect.succeed(new Set(["C1"])),
+        canvasTeams: Effect.succeed(["T1", "T2"]),
+        canvases: ({ teamId }) => Effect.sync(() => (asked.push(teamId ?? null), { pages: 1, files: teamId === "T1" ? [canvas("F1"), canvas("F2")] : [canvas("F2"), canvas("F3")] })),
+        canvasContent: () => Effect.succeed(Option.none()),
+      });
+      const result = yield* fetchSlackCanvas(ORIGIN, null).pipe(Effect.provideService(SlackClient, stub));
+      assert.deepStrictEqual(asked, ["T1", "T2"]);
+      assert.deepStrictEqual(upsertedItems(result.changes).map((item) => item.externalId), ["canvas:F1", "canvas:F2", "canvas:F3"]);
     }));
 
   it.effect("canvas の HTML を、行を保った文字にする（タグを外し、文字参照を戻す）", () =>

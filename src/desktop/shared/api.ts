@@ -178,8 +178,14 @@ export const ProposalView = Schema.Struct({
   kind: Schema.Literals(["新しい Task", "既存の Task に足す", "切り出す"]),
   title: Schema.String,
   brief: Schema.String,
+  /** 提案の作業（何を・どこで）。受け入れるか見送るかを決める材料（task-proposal.spec の画面）。作業を持たない提案は null */
+  work: Schema.NullOr(Schema.Struct({ title: Schema.String, detail: Schema.String })),
   targetTaskId: Schema.NullOr(Schema.String),
   targetTitle: Schema.NullOr(Schema.String),
+  /** 寄せ先の Task の番号（#12） */
+  targetNumber: Schema.NullOr(Schema.Number),
+  /** 寄せ先の今の計画のうち、まだの手順と完了条件（どこに足すことになるかを見るため） */
+  targetPlan: Schema.Array(Schema.Struct({ title: Schema.String, status: Schema.String, completes: Schema.Boolean })),
   facts: Schema.Array(FactView),
   createdAt: Schema.String,
 });
@@ -202,10 +208,19 @@ export const AccountView = Schema.Struct({
   /**
    * 始めた種類ごとの取り込み（sync.spec: アカウント×種類ごとに 1 つ。取り込む順）。
    * id は取り込みの記録で、一度に大量に消えたのを確かめるときに指す。status は段階（一度に大量に消えて、ユーザーに確かめているか など）。
-   * failure は続けて取り込めていないこと（判断表「取り込めないことを知らせるか」で知らせるときだけ）
+   * failure は続けて取り込めていないこと（判断表「取り込めないことを知らせるか」で知らせるときだけ）。code は Source が言った理由のコード、recovers は判断表「待てば直るか」
    */
   syncs: Schema.optional(
-    Schema.Array(Schema.Struct({ id: Schema.String, stream: Schema.String, status: Schema.String, failure: Schema.optional(Schema.Struct({ reason: Schema.String, failures: Schema.Number })) })),
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        stream: Schema.String,
+        status: Schema.String,
+        failure: Schema.optional(
+          Schema.Struct({ reason: Schema.String, failures: Schema.Number, code: Schema.NullOr(Schema.String), recovers: Schema.Literals(["待てば直る", "直らないかもしれない"]) }),
+        ),
+      }),
+    ),
   ),
 });
 export type AccountView = typeof AccountView.Type;

@@ -10,13 +10,25 @@ import type { FactView } from "../shared/api.js";
 
 export const sourceOf = (uri: string) => uri.split("://")[0] ?? "";
 
+/**
+ * アプリが書いた行どうしから導ける事情を、AI に渡す行として書き添える（判定が、行どうしの組み合わせを読み落とすため）。
+ * 外の人が書いた本文からは導かない（書けば判定を動かせてしまうため）
+ */
+function derivedLines(trusted: ReadonlyArray<{ readonly key: string; readonly value: string }>): string[] {
+  const value = (key: string) => trusted.find((line) => line.key === key)?.value;
+  const state = value("状態");
+  // マージ済み・閉じた PR に残ったレビュー依頼は、もう誰も待っていない（依頼が外されずに残るだけ）
+  if ((state === "マージ済み" || state === "閉じた") && value("あなたへのレビュー依頼")?.startsWith("あり") === true) return [`あなたのレビューを待っているか: いいえ（PR はもう${state}）`];
+  return [];
+}
+
 export function factContentOf(item: SourceItem): FactContent {
   const kind = item.latest.fact.trusted.find((line) => line.key === "種類")?.value ?? "";
   return {
     source: sourceOf(item.uri),
     kind,
     title: item.latest.title,
-    appLines: item.latest.fact.trusted.map((line) => `${line.key}: ${line.value}`),
+    appLines: [...item.latest.fact.trusted.map((line) => `${line.key}: ${line.value}`), ...derivedLines(item.latest.fact.trusted)],
     external: item.latest.fact.body === "" ? [] : [{ author: item.latest.author ?? "", at: item.latest.sourceUpdatedAt, text: item.latest.fact.body }],
   };
 }
@@ -66,7 +78,7 @@ export function planLinesOf(plan: PlanGroup | null): PlanLine[] {
   return walk(plan, 0);
 }
 
-export const taskMaterialOf = (task: Task, facts: ReadonlyArray<SourceItem> = []): TaskMaterial => ({
+export const taskMaterialOf = (task: Task, facts: ReadonlyArray<SourceItem> = [], options: { readonly withUrls?: boolean } = {}): TaskMaterial => ({
   id: task.id,
   title: task.title,
   brief: task.brief ?? "",
@@ -75,7 +87,7 @@ export const taskMaterialOf = (task: Task, facts: ReadonlyArray<SourceItem> = []
   due: task.due,
   blocksOthers: task.blocksOthers,
   plan: planLinesOf(task.plan),
-  facts: facts.map((fact) => ({ id: fact.id, source: sourceOf(fact.uri), kind: factContentOf(fact).kind, title: fact.latest.title })),
+  facts: facts.map((fact) => ({ id: fact.id, source: sourceOf(fact.uri), kind: factContentOf(fact).kind, title: fact.latest.title, ...(options.withUrls === true ? { url: fact.url } : {}) })),
 });
 
 /** 画面に見せる事実（本文は出さず、アプリが書いた行だけ） */

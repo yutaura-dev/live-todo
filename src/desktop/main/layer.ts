@@ -52,6 +52,8 @@ export const desktopLayer = (options: {
   slackLogin?: Layer.Layer<SlackLogin>;
   /** 直す作業の作業場所。渡さなければ用意できない（直す作業は始まらずに止まる） */
   workspace?: Layer.Layer<FixWorkspace>;
+  /** 判定を直すための記録の書き先（ADR-0026）。渡さなければ何も残さない（テスト用） */
+  improvement?: Layer.Layer<never>;
 }) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, AiSettingsStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provide(options.database));
   const vault = (options.vault ?? (() => SecretVault.memory()))(stores);
@@ -71,7 +73,7 @@ export const desktopLayer = (options: {
   const sync = SyncRunner.layer.pipe(Layer.provide(Layer.mergeAll(base, ingestor, delivery)));
   // Claude Code に頼んだときから元の項目が変わったかを、見張りと同じ確かめ方で見る
   const involved = options.involved?.(stores).pipe(Layer.provide(vault)) ?? InvolvedProvider.none;
-  return Layer.mergeAll(
+  const services = Layer.mergeAll(
     // テストが保存した中身を確かめられるように、保存の層も出す（同じ DB を指すものが 1 つだけになるように）
     stores,
     vault,
@@ -91,4 +93,6 @@ export const desktopLayer = (options: {
       ),
     ),
   );
+  // 記録の書き先は、組み立てるときに読む（振り分け・Task・提案は組み立てたときの書き先に書く）
+  return options.improvement === undefined ? services : services.pipe(Layer.provide(options.improvement));
 };

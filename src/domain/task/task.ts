@@ -181,7 +181,14 @@ export const noteEffects = Effect.fn("Task.noteEffects")(function* (task: Task, 
   return yield* noted(task, actor, [{ field: "完了したときにすること", before: null, after: null, target }], { plan });
 });
 
-export const dismiss = Effect.fn("Task.dismiss")(function* (task: Task, actor: Actor, reason: DismissReason, inFlight: "頼んだものはない" | "頼んだものがある") {
+export const dismiss = Effect.fn("Task.dismiss")(function* (
+  task: Task,
+  actor: Actor,
+  reason: DismissReason,
+  inFlight: "頼んだものはない" | "頼んだものがある",
+  /** 何を受けて終えたか（事実の変化から AI が終えたときの出来事。同じ変化を 2 度受け取らないためにも使う） */
+  cause: string | null = null,
+) {
   const ensure = guard("dismiss");
   const allowed = reason === "自分で片付けた" ? "user" : reason === "絞り込みの外になった" ? "sync" : "agent";
   yield* ensure(actor.kind === allowed, "自分で片付けるのはユーザー、絞り込みの外は同期、もう要らないと判定するのは AI だけ");
@@ -197,6 +204,7 @@ export const dismiss = Effect.fn("Task.dismiss")(function* (task: Task, actor: A
       ...skipped.map((item) => ({ field: "Action Item の進み" as const, before: null, after: null, target: item.id })),
     ],
     { status: "終わった", pendingReason: null, closure: { outcome: "dismissed", reason }, plan: task.plan === null ? null : retire(task.plan) },
+    cause,
   );
 });
 

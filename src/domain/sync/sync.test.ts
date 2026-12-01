@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect, Schema } from "effect";
 import * as Spec from "../../../specs/sync.spec.ts";
-import { accountIdOf, confirmRemoval, end, fail, interrupt, massRemoval, notifyFailure, reject, rejectRemoval, rescope, resetCursor, restart, resume, start, startSync, succeed, Sync as SyncSchema, type Sync } from "./sync.js";
+import { accountIdOf, confirmRemoval, end, fail, interrupt, massRemoval, notifyFailure, recoversByWaiting, reject, rejectRemoval, rescope, resetCursor, restart, resume, start, startSync, succeed, Sync as SyncSchema, type Sync } from "./sync.js";
 
 const app = { kind: "app" } as const;
 const source = { kind: "source" } as const;
@@ -69,6 +69,22 @@ describe(specOf(Spec.fail), () => {
       const failed = yield* fail(yield* running(), source, "ネットワーク", LATER);
       assert.deepStrictEqual([failed.status, failed.cursor, failed.lastError, failed.failures], ["待っている", null, "ネットワーク", 1]);
     }));
+  it.effect("Source が理由のコードを言ったら残し、取り込めたら消す", () =>
+    Effect.gen(function* () {
+      const failed = yield* fail(yield* running(), source, "Source のエラー", LATER, "missing_argument");
+      const recovered = yield* succeed(yield* start(failed, app, LATER), source, "ふつう", null, LATER, LATER);
+      assert.deepStrictEqual([failed.errorCode, recovered.errorCode], ["missing_argument", null]);
+    }));
+  it.effect("コードを言わなかった失敗は、前の失敗のコードを持ち越さない", () =>
+    Effect.gen(function* () {
+      const first = yield* fail(yield* running(), source, "Source のエラー", LATER, "missing_argument");
+      const second = yield* fail(yield* start(first, app, LATER), source, "ネットワーク", LATER);
+      assert.strictEqual(second.errorCode, null);
+    }));
+  it("コードを持つ前に保存した記録は、コードなしとして読む", () => {
+    const legacy = Schema.decodeUnknownSync(SyncSchema)({ id: "github-work", status: "待っている", stream: "通知", cursor: null, nextRunAt: NOW, failures: 2, lastError: "Source のエラー" });
+    assert.strictEqual(legacy.errorCode, null);
+  });
   it.effect(specOf(Spec.fail, "Source だけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(fail(yield* running(), app, "ネットワーク", LATER)), "Source だけ"); }));
   it.effect(specOf(Spec.fail, "取り込んでいるときだけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(fail(yield* waiting(), source, "ネットワーク", LATER)), "取り込んでいるときだけ"); }));
 });
@@ -171,6 +187,13 @@ describe("判断表「取り込めないことを知らせるか」", () => {
     assert.deepStrictEqual(
       [notifyFailure(1, "ネットワーク"), notifyFailure(2, "回数の上限"), notifyFailure(3, "ネットワーク"), notifyFailure(1, "トークンが通らない")],
       ["知らせない", "知らせない", "知らせる", "知らせる"],
+    );
+  });
+
+  it("判断表「待てば直るか」: 回数の上限とネットワークは待てば直り、Source のエラーと想定外の応答は直らないかもしれない", () => {
+    assert.deepStrictEqual(
+      (["回数の上限", "ネットワーク", "Source のエラー", "想定外の応答"] as const).map(recoversByWaiting),
+      ["待てば直る", "待てば直る", "直らないかもしれない", "直らないかもしれない"],
     );
   });
 });

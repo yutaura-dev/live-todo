@@ -1,15 +1,16 @@
-import { DatabaseSync } from "node:sqlite";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { makeAnonymizer, type AnonymizeRules } from "./real-data/anonymize.js";
-import { callIndexOf, caseFromDecisionInput, type KeptDecisionInput } from "./real-data/export.js";
+import { callIndexOf, caseFromDecisionInput } from "./real-data/export.js";
+import { correctionsIn, latestDecisionInput, readImprovementLines } from "./real-data/improvement-records.js";
 
 /**
- * アプリが手元に残した振り分けの材料（decision-input）から、実データのケースを 1 つ作って bench-data/routing-real.json に足す。
+ * アプリが改善の記録（ADR-0026。userData/improvement/*.jsonl）に書いた振り分けの材料から、実データのケースを 1 つ作って bench-data/routing-real.json に足す。
  *   pnpm bench:case --item <事実の ID> --task <Task の ID> --purpose routing.fact-belongs-to-task --expected 紐づけない --id bel-real-30 --split dev --rationale "…"
  *   pnpm bench:case --item <事実の ID> --list true   # どの呼び出しがあるか（問い・Task の ID・アプリの確率）だけを出す
- * アプリの DB は読むだけで開く。匿名化の表は bench-data/anonymize.json（コミットしない）。置き換え漏れの固有名が残るなら書き出さない
+ *   pnpm bench:case --corrections true             # ユーザーが直した記録（外した・見送った など）を出す。どれをケースにするかの手がかり
+ * 記録は読むだけ。匿名化の表は bench-data/anonymize.json（コミットしない）。置き換え漏れの固有名が残るなら書き出さない
  */
 const flags: Record<string, string> = {};
 for (let i = 2; i < process.argv.length; i += 2) if (process.argv[i]?.startsWith("--") && process.argv[i + 1] !== undefined) flags[process.argv[i]!.slice(2)] = process.argv[i + 1]!;
@@ -18,11 +19,23 @@ const fail = (message: string) => {
   process.exit(1);
 };
 
-const dbPath = flags["db"] ?? join(homedir(), "Library", "Application Support", "live-todo", "live-todo-store.db");
-const db = new DatabaseSync(dbPath, { readOnly: true });
-const row = db.prepare("select body from documents where kind = 'decision-input' and id = ?").get(flags["item"] ?? "") as { body: string } | undefined;
-if (row === undefined) fail(`その事実の、振り分けの材料の写しがない: ${flags["item"]}（写しは、この機能を入れたあとの振り分けから残る）`);
-const kept = JSON.parse(row!.body) as KeptDecisionInput;
+const dir = flags["dir"] ?? join(homedir(), "Library", "Application Support", "live-todo", "improvement");
+if (!existsSync(dir)) fail(`改善の記録がない: ${dir}`);
+const { entries, unreadable } = readImprovementLines(
+  readdirSync(dir)
+    .filter((name) => name.endsWith(".jsonl"))
+    .map((name) => readFileSync(join(dir, name), "utf8")),
+);
+if (unreadable > 0) console.error(`読めない行を ${unreadable} 行飛ばした`);
+
+if (flags["corrections"] === "true") {
+  for (const c of correctionsIn(entries)) console.log(`${c.at}\t${c.action}\t事実 ${c.sourceItemIds.join(",")}\tTask ${c.taskId ?? "-"}${c.proposal === undefined ? "" : `\t提案 ${c.proposal.kind}（寄せ先 ${c.proposal.targetTaskId ?? "-"}）`}${c.routedTo === undefined ? "" : `\t${c.routedTo}`}`);
+  process.exit(0);
+}
+
+const found = latestDecisionInput(entries, flags["item"] ?? "");
+if (found === null) fail(`その事実の、振り分けの材料の記録がない: ${flags["item"]}（記録は 30 日で消える）`);
+const kept = found!;
 
 if (flags["list"] === "true") {
   kept.calls.forEach((call, i) => {

@@ -4,7 +4,7 @@ import { Button, Icon, SourceMarks } from "../../design/components.js";
 import type { BoardCard, FactView, InboxCommand, InboxView, ProposalView } from "../shared/api.js";
 
 /** 提案。AI が決めきれなかったもの（提案）と、どの Task のものか決められなかった事実を、ユーザーが決める */
-export function Proposals(props: { inbox: InboxView; openTasks: ReadonlyArray<BoardCard>; onCommand: (command: InboxCommand) => void }) {
+export function Proposals(props: { inbox: InboxView; openTasks: ReadonlyArray<BoardCard>; onCommand: (command: InboxCommand) => void; onOpenTask?: (taskId: string) => void }) {
   const open = props.inbox.proposals.filter((p) => p.status === "提案中");
   const declined = props.inbox.proposals.filter((p) => p.status === "見送った");
   return (
@@ -13,7 +13,7 @@ export function Proposals(props: { inbox: InboxView; openTasks: ReadonlyArray<Bo
       {open.length === 0 && props.inbox.undecided.length === 0 && <p className="ui-empty">いま決めることはありません</p>}
       <div className="ui-stack-8">
         {open.map((proposal) => (
-          <ProposalCard key={proposal.id} proposal={proposal} onCommand={props.onCommand} />
+          <ProposalCard key={proposal.id} proposal={proposal} onCommand={props.onCommand} {...(props.onOpenTask === undefined ? {} : { onOpenTask: props.onOpenTask })} />
         ))}
       </div>
       {props.inbox.undecided.length > 0 && (
@@ -62,15 +62,73 @@ function Facts({ facts }: { facts: ReadonlyArray<FactView> }) {
   );
 }
 
-function ProposalCard({ proposal, onCommand }: { proposal: ProposalView; onCommand: (command: InboxCommand) => void }) {
+const URL_IN_TEXT = /(https:\/\/[^\s）)」』、。]+)/;
+
+/** 作業の中身。中にある https のリンクは押せるようにする（開いてよいかは main が確かめ直すので、知らないサイトは開かない） */
+function LinkedText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(URL_IN_TEXT).map((part, index) =>
+        index % 2 === 1 ? (
+          <a key={index} className="ui-fact-link" href={part} target="_blank" rel="noreferrer">
+            {part}
+          </a>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+function ProposalCard({ proposal, onCommand, onOpenTask }: { proposal: ProposalView; onCommand: (command: InboxCommand) => void; onOpenTask?: (taskId: string) => void }) {
   const headingId = `proposal-${proposal.id}`;
+  const targetName = `${proposal.targetNumber === null ? "" : `#${proposal.targetNumber} `}${proposal.targetTitle ?? "既存の Task"}`;
   return (
     <article className="ui-card" aria-labelledby={headingId}>
-      <p className="ui-sub">{proposal.kind === "新しい Task" ? "新しい Task にしませんか" : `「${proposal.targetTitle ?? "既存の Task"}」の計画に足しませんか`}</p>
+      <p className="ui-sub">
+        {proposal.kind === "新しい Task" ? (
+          "新しい Task にしませんか"
+        ) : (
+          <>
+            {proposal.targetTaskId !== null && onOpenTask !== undefined ? (
+              <button type="button" className="ui-link-button" aria-label={`${targetName} を開く`} onClick={() => onOpenTask(proposal.targetTaskId!)}>
+                「{targetName}」
+              </button>
+            ) : (
+              <>「{targetName}」</>
+            )}
+            の計画に足しませんか
+          </>
+        )}
+      </p>
       <h3 id={headingId} className="ui-card-head">
         {proposal.title}
       </h3>
       <p>{proposal.brief}</p>
+      {proposal.work !== null && proposal.work.detail !== "" && (
+        <p className="ui-proposal-work">
+          <span className="ui-sub">作業の中身: </span>
+          <LinkedText text={proposal.work.detail} />
+        </p>
+      )}
+      {proposal.kind !== "新しい Task" && proposal.targetPlan.length > 0 && (
+        <details className="ui-disclosure">
+          <summary>
+            <Icon name="chevron" />
+            <span>足し先の今の計画</span>
+            <span className="ui-sub ui-num">{proposal.targetPlan.length} 項目</span>
+          </summary>
+          <ul className="ui-plain-list" aria-label={`「${proposal.targetTitle ?? "既存の Task"}」の今の計画`}>
+            {proposal.targetPlan.map((line, index) => (
+              <li key={index} className={line.status === "まだ" ? undefined : "ui-sub"}>
+                {line.title}
+                {line.completes && <span className="ui-sub">完了条件</span>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       <Facts facts={proposal.facts} />
       <div className="ui-row">
         <Button tone="primary" size="sm" onClick={() => onCommand({ _tag: "AcceptProposal", id: proposal.id })}>

@@ -38,6 +38,8 @@ const Args = Schema.Struct({
   config: Schema.optionalKey(Schema.String),
   "max-usd": Schema.NumberFromString,
   benchmark: Schema.optional(Schema.String),
+  /** 実データのケースのファイル（既定は bench-data/routing-real.json。匿名化する前のケースは別のファイルに置く。どちらもコミットしない） */
+  "real-cases": Schema.optional(Schema.String),
   /** 実データ（匿名化したもの）か合成のケースだけを走らせる */
   origin: Schema.optional(Schema.Literals(["実データ", "合成"])),
   /** つなぎ先（既定は openai）。azure のときは --azure-endpoint と、デプロイメント名が gpt-6-luna でなければ --azure-deployment を渡す */
@@ -82,8 +84,8 @@ const program = Effect.gen(function* () {
   if (!provider.ok) return yield* new BenchAbort({ message: provider.message });
   const { model: MODEL_NAME, deployment, apiUrl, cacheModel } = provider.value;
 
-  const real = yield* loadRealCases(REAL_CASES);
-  const benchmarks = [...routingBenchmarks({ real }), ...otherBenchmarks()].filter((b) => args.benchmark === undefined || b.name === args.benchmark);
+  const real = yield* loadRealCases(args["real-cases"] ?? REAL_CASES);
+  const benchmarks = [...routingBenchmarks({ real }), ...otherBenchmarks({ real })].filter((b) => args.benchmark === undefined || b.name === args.benchmark);
   // 書き物には実データのケースがないので、実データだけを走らせるときは書き物を走らせない
   const writings = args.origin === "実データ" ? [] : writingBenchmarks().filter((b) => args.benchmark === undefined || b.name === args.benchmark);
   const problems = [...benchmarks, ...writings].flatMap((b) => b.check().map((p) => `${b.name}: ${p}`));

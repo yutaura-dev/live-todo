@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Option } from "effect";
+import { ImprovementLog } from "../improvement/improvement-log.js";
 import { accept, decline } from "../../../domain/proposal/task-proposal.js";
 import { routeByUser } from "../../../domain/routing/routing.js";
 import { attachFact, create } from "../../../domain/task/task.js";
@@ -7,7 +8,7 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { FactView, ProposalView, Reply } from "../../shared/api.js";
 import { proposals, routings } from "../ingest/router.js";
-import { factViewOf } from "../materials.js";
+import { factViewOf, planLinesOf } from "../materials.js";
 import { Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 import { Planner } from "../plan/planner.js";
@@ -40,6 +41,9 @@ export class ProposalService extends Context.Service<
       const prioritizer = yield* Prioritizer;
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
+      const improvement = yield* ImprovementLog;
+      const decidedOn = (proposal: { id: string; kind: string; targetTaskId: string | null; sourceItemIds: ReadonlyArray<string> }, action: "提案を受け入れた" | "提案を見送った", taskId: string | null) =>
+        improvement.append({ type: "correction", action, sourceItemIds: proposal.sourceItemIds, taskId, proposal: { id: proposal.id, kind: proposal.kind, targetTaskId: proposal.targetTaskId } });
       const planner = yield* Planner;
       const ai = yield* AiServices;
 
@@ -74,14 +78,18 @@ export class ProposalService extends Context.Service<
             Effect.gen(function* () {
               const facts = yield* items.findMany(p.sourceItemIds);
               const target = p.targetTaskId === null ? Option.none() : yield* tasks.find(p.targetTaskId);
+              const numbers = Option.isSome(target) ? yield* tasks.numbersOf([target.value.id]) : new Map<string, number>();
               return {
                 id: p.id,
                 status: p.status,
                 kind: p.kind,
                 title: p.title,
                 brief: p.brief,
+                work: p.work == null ? null : { title: p.work.title, detail: p.work.detail },
                 targetTaskId: p.targetTaskId,
                 targetTitle: Option.isSome(target) ? target.value.title : null,
+                targetNumber: Option.isSome(target) ? (numbers.get(target.value.id) ?? null) : null,
+                targetPlan: Option.isSome(target) ? planLinesOf(target.value.plan).map((line) => ({ title: line.title, status: line.status, completes: line.completes })) : [],
                 facts: facts.map(factViewOf),
                 createdAt: p.createdAt,
               } as ProposalView;
@@ -130,6 +138,7 @@ export class ProposalService extends Context.Service<
             taskId = proposal.targetTaskId;
           }
           yield* proposals.save(accepted.value);
+          yield* decidedOn(proposal, "提案を受け入れた", taskId);
           return { ok: true, value: { taskId } } as const;
         });
 
@@ -140,6 +149,7 @@ export class ProposalService extends Context.Service<
           const declined = yield* decline(found.value, user).pipe(Effect.option);
           if (Option.isNone(declined)) return { ok: false, reason: "提案中のときだけ" } as const;
           yield* proposals.save(declined.value);
+          yield* decidedOn(found.value, "提案を見送った", null);
           return { ok: true, value: null } as const;
         });
 
@@ -158,6 +168,7 @@ export class ProposalService extends Context.Service<
             taskId = to.taskId;
           }
           yield* routings.save({ ...next.value, id: sourceItemId });
+          yield* improvement.append({ type: "correction", action: "事実を振り分けた", sourceItemIds: [sourceItemId], taskId, routedTo: outcome });
           return { ok: true, value: { taskId } } as const;
         });
 
