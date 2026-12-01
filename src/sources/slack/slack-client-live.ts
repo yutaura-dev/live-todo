@@ -27,18 +27,21 @@ const SavedListBody = Schema.Struct({
   counts: Schema.optional(Schema.Struct({ total_count: Schema.optional(Schema.Number) })),
   response_metadata: Schema.optional(Schema.Struct({ next_cursor: Schema.optional(Schema.String) })),
 });
+/** 項目なしと null を同じに読む（Slack はボットのメッセージなどで user・text・name を null で返すことがある） */
+const Nullable = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema));
+
 const MessagesBody = Schema.Struct({
-  messages: Schema.optional(Schema.Array(Schema.Struct({ ts: Schema.String, text: Schema.optional(Schema.String), user: Schema.optional(Schema.String) }))),
+  messages: Schema.optional(Schema.Array(Schema.Struct({ ts: Schema.String, text: Nullable(Schema.String), user: Nullable(Schema.String) }))),
 });
 const UserBody = Schema.Struct({
   user: Schema.Struct({
     name: Schema.String,
-    real_name: Schema.optional(Schema.String),
-    profile: Schema.optional(Schema.Struct({ display_name: Schema.optional(Schema.String) })),
+    real_name: Nullable(Schema.String),
+    profile: Nullable(Schema.Struct({ display_name: Nullable(Schema.String) })),
   }),
 });
 const ChannelBody = Schema.Struct({
-  channel: Schema.Struct({ name: Schema.optional(Schema.String), is_im: Schema.optional(Schema.Boolean), is_mpim: Schema.optional(Schema.Boolean) }),
+  channel: Schema.Struct({ name: Nullable(Schema.String), is_im: Nullable(Schema.Boolean), is_mpim: Nullable(Schema.Boolean) }),
 });
 // 見られないものは失敗ではなく「なし」として扱う
 const NOT_VISIBLE = new Set(["channel_not_found", "user_not_found", "not_in_channel", "missing_scope"]);
@@ -52,18 +55,29 @@ const SearchBody = Schema.Struct({
     paging: Schema.optional(Schema.Struct({ pages: Schema.optional(Schema.Number) })),
     matches: Schema.Array(
       Schema.Struct({
-        channel: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String), is_im: Schema.optional(Schema.Boolean), is_mpim: Schema.optional(Schema.Boolean) }),
+        channel: Schema.Struct({ id: Schema.String, name: Nullable(Schema.String), is_im: Nullable(Schema.Boolean), is_mpim: Nullable(Schema.Boolean) }),
         ts: Schema.String,
-        text: Schema.optional(Schema.String),
-        user: Schema.optional(Schema.String),
-        permalink: Schema.optional(Schema.String),
+        text: Nullable(Schema.String),
+        user: Nullable(Schema.String),
+        permalink: Nullable(Schema.String),
       }),
     ),
   }),
 });
+/**
+ * Schema のエラーの文（Expected string | undefined at ["messages"]["matches"][0]["user"]）から、項目の道筋（messages.matches.user）だけを取り出す。
+ * 値は入れない（応答の中身を記録や画面に出さないため）。配列の番号は落とす
+ */
+export const pathOf = (message: string): string | undefined => {
+  const at = /at ((?:\[[^\]]*\])+)/.exec(message)?.[1];
+  if (at === undefined) return undefined;
+  const keys = [...at.matchAll(/\["([A-Za-z0-9_]+)"\]/g)].map((match) => match[1]);
+  return keys.length === 0 ? undefined : keys.join(".");
+};
+
 // 検索の結果には thread_ts がないので、permalink の thread_ts から読む
-const threadTsOf = (permalink: string | undefined) =>
-  permalink !== undefined && URL.canParse(permalink) ? (new URL(permalink).searchParams.get("thread_ts") ?? undefined) : undefined;
+const threadTsOf = (permalink: string | null | undefined) =>
+  permalink != null && URL.canParse(permalink) ? (new URL(permalink).searchParams.get("thread_ts") ?? undefined) : undefined;
 const AuthTestBody = Schema.Struct({ user_id: Schema.String, user: Schema.String, team: Schema.String });
 const ConversationsBody = Schema.Struct({
   channels: Schema.Array(Schema.Struct({ id: Schema.String, context_team_id: Schema.optional(Schema.String) })),
@@ -152,7 +166,10 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
               return yield* new SlackRequestError({ message: `Slack API（${method}）が失敗した: ${code}${hint}`, error: code, method });
             }
             return yield* Schema.decodeUnknownEffect(schema)(json).pipe(
-              Effect.mapError((error) => new SlackRequestError({ message: `Slack API（${method}）の応答の形が想定と違う: ${error.message}`, kind: "応答の形" })),
+              Effect.mapError((error) => {
+                const path = pathOf(error.message);
+                return new SlackRequestError({ message: `Slack API（${method}）の応答の形が想定と違う: ${error.message}`, kind: "応答の形", method, ...(path === undefined ? {} : { path }) });
+              }),
             );
           }),
         ) as Effect.Effect<S["Type"], SlackClientError>;
@@ -194,7 +211,7 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
         const found = history.messages?.find((candidate) => candidate.ts === ts);
         // スレッドの返信は history に出ないので、replies で探す（仕様書）
         const reply = found ?? (yield* call("conversations.replies", { channel, ts, limit: "200" }, MessagesBody)).messages?.find((candidate) => candidate.ts === ts);
-        return reply === undefined ? Option.none() : Option.some({ text: reply.text ?? "", user: reply.user });
+        return reply === undefined ? Option.none() : Option.some({ text: reply.text ?? "", user: reply.user ?? undefined });
       });
 
       const orNone = <A>(effect: Effect.Effect<A, SlackClientError>) =>
@@ -220,7 +237,7 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
           ).pipe(
             Effect.map((body) =>
               (body.messages ?? [])
-                .map((message) => ({ ts: message.ts, user: message.user, text: message.text ?? "" }))
+                .map((message) => ({ ts: message.ts, user: message.user ?? undefined, text: message.text ?? "" }))
                 .toSorted((a, b) => Number(a.ts) - Number(b.ts)),
             ),
           ),
@@ -286,7 +303,7 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
                 isDirect: match.channel.is_im === true || match.channel.is_mpim === true,
                 ts: match.ts,
                 threadTs: threadTsOf(match.permalink),
-                user: match.user,
+                user: match.user ?? undefined,
                 text: match.text ?? "",
               })),
             })),
