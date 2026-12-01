@@ -215,6 +215,43 @@ describe("WriteService（承認がなければ書き込まない）", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  /** Claude Code の作業の後にアプリが計画へ足す書き込み（push・draft の PR）の Action Item を持つ Task を置く */
+  const seedFixWrite = (subjectUri: string, operation: string, paramsJson: string) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "直した内容を書き込む", effort: "easy", due: null, completes: false, how: { type: "write", subjectUri, operation, paramsJson, trigger: "on_request" } }] }, () => "a1");
+      yield* (yield* TaskStore).save(yield* revisePlan(yield* create({ id: "t1", title: "直す", actor: { kind: "user" }, origin: "手で足した" }), { kind: "agent" }, plan));
+    });
+
+  it.effect("直した内容で draft の PR を作る Action Item は、書き込みを頼むと承認待ちになる", () => {
+    const { layer } = layerWith({ inspect: () => ({ ready: "書き込める", version: "c0ffee", summary: "draft の PR を作る", reason: null }) });
+    return Effect.gen(function* () {
+      yield* seedFixWrite("github://me@github.com/acme/app", "github.pull_request.draft", JSON.stringify({ runId: "r1", repository: "acme/app" }));
+      const reply = yield* (yield* WriteService).requestFromItem("t1", "a1");
+      assert.isTrue(reply.ok);
+      assert.deepStrictEqual((yield* writes.all()).map((w) => [w.operation, w.stage, w.params]), [["github.pull_request.draft", "承認待ち", { runId: "r1", repository: "acme/app" }]]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("直した内容を PR のブランチに push する Action Item は、書き込みを頼むと承認待ちになる", () => {
+    const { layer } = layerWith({ inspect: () => ({ ready: "書き込める", version: "c0ffee", summary: "push する", reason: null }) });
+    return Effect.gen(function* () {
+      yield* seedFixWrite("github://me@github.com/acme/app/pull/42", "github.push", JSON.stringify({ runId: "r1", repository: "acme/app" }));
+      const reply = yield* (yield* WriteService).requestFromItem("t1", "a1");
+      assert.isTrue(reply.ok);
+      assert.deepStrictEqual((yield* writes.all()).map((w) => [w.operation, w.stage]), [["github.push", "承認待ち"]]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("push・draft の PR の中身に、どの作業の結果か（runId）がなければ、書き込みを頼めない", () => {
+    const { layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seedFixWrite("github://me@github.com/acme/app", "github.pull_request.draft", JSON.stringify({ repository: "acme/app" }));
+      assert.deepStrictEqual(yield* (yield* WriteService).requestFromItem("t1", "a1"), { ok: false, reason: "書き込む中身を読めません" });
+      assert.deepStrictEqual(yield* writes.all(), []);
+    }).pipe(Effect.provide(layer));
+  });
+
   /** 呼ばれた回数を数え、skip 回目より後の問い合わせは gate が開くまで返さない（2 本の処理を問い合わせの途中で重ねるため） */
   const heldInspect = (inspection: Inspection, skip: number) => {
     const gate = Deferred.makeUnsafe<void>();
