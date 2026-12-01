@@ -23,7 +23,7 @@ export function App({ api }: { api: LiveTodoApi }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [ai, setAi] = useState<AiSettingsView | null>(null);
-  const [inbox, setInbox] = useState<InboxView>({ proposals: [], undecided: [], accounts: [], writes: [], autonomy: [], sync: { now: "", routingPending: 0, intervals: [], streams: [] } });
+  const [inbox, setInbox] = useState<InboxView>({ proposals: [], undecided: [], accounts: [], writes: [], autonomy: [], sync: { now: "", routingPending: 0, routingTrend: { "6 時間": [], "1 時間": [], "15 分": [], "5 分": [] }, intervals: [], streams: [] } });
   const clock = useClock();
   const [recurring, setRecurring] = useState<RecurringScreen>({ rules: [], previews: [], pending: null });
   const locked = ai !== null && ai.status !== "使える";

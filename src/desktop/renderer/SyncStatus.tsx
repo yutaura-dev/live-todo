@@ -38,6 +38,7 @@ export function SyncStatus(props: {
         data={{
           now: props.now,
           routingPending: props.sync.routingPending,
+          routingTrend: props.sync.routingTrend,
           intervals: props.sync.intervals.map((interval) => ({ ...interval, label: sourceName(interval.source) })),
           streams: props.sync.streams,
           runs,

@@ -157,6 +157,8 @@ export const routeOnce = (announce: Effect.Effect<void>) =>
     if (!(yield* (yield* AiServices).active)) return;
     const agents = yield* AgentService;
     const writes = yield* WriteService;
+    // 画面を開いていなくても推移が途切れないよう、振り分けの回ごとに数える（routing-backlog.value）
+    yield* (yield* SyncRunner).recordBacklog().pipe(Effect.ignore);
     yield* (yield* SyncRunner).routePending((changed) =>
       Effect.gen(function* () {
         for (const id of new Set(changed)) {

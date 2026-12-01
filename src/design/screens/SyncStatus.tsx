@@ -1,4 +1,5 @@
-import { useId } from "react";
+import { useId, useState } from "react";
+import { TREND_WINDOWS, type Trend, type TrendWindow } from "../../domain/sync/routing-trend.js";
 import { STALL_MINUTES } from "../../domain/sync/sync.js";
 import { AppShell, ScreenHead, type View } from "../AppShell.js";
 import { Button, Problem, SourceMarks } from "../components.js";
@@ -18,7 +19,7 @@ import {
 } from "../sync-timeline.js";
 
 export type SyncIntervalData = { source: string; label: string; minutes: number };
-export type SyncStatusData = { now: string; routingPending: number; intervals: ReadonlyArray<SyncIntervalData>; streams: ReadonlyArray<SyncStreamData>; runs: ReadonlyArray<SyncRunData> };
+export type SyncStatusData = { now: string; routingPending: number; routingTrend?: Trend; intervals: ReadonlyArray<SyncIntervalData>; streams: ReadonlyArray<SyncStreamData>; runs: ReadonlyArray<SyncRunData> };
 
 export const INTERVAL_CHOICES = [1, 2, 3, 5, 10, 15] as const;
 
@@ -30,6 +31,53 @@ export type SyncStatusHandlers = {
   /** つなぎ直しは設定のアカウントのダイアログでする（同じダイアログを 2 か所に置かないため） */
   onOpenAccounts?: () => void;
 };
+
+const TREND_WIDTH = 320;
+const TREND_HEIGHT = 48;
+
+/**
+ * 振り分け待ちの推移（sync.spec）。振り分け待ちの数の右に小さな線で出す。窓は初め 1 時間で、画面を開いているあいだ覚える。
+ * 縦軸を 0 からにしない理由: 数千件のうち数百件の増減が平らに見え、減っているかが読めないため。窓の中の最小〜最大に合わせ、上下の数だけを書く
+ */
+function RoutingTrend({ trend }: { trend: Trend }) {
+  const [window, setWindow] = useState<TrendWindow>("1 時間");
+  // どの窓にも振り分け待ちがなければ出さない（ずっと 0 件の線は、見る意味がない）
+  if (!TREND_WINDOWS.some((w) => trend[w].some((point) => point !== null && point > 0))) return null;
+  const points = trend[window];
+  const known = points.filter((point): point is number => point !== null);
+  const low = Math.min(...known);
+  const high = Math.max(...known);
+  const flat = known.length === 0 || low === high;
+  const bottom = flat ? low - 1 : low;
+  const top = flat ? high + 1 : high;
+  const pad = (top - bottom) * 0.1;
+  const x = (index: number) => (points.length <= 1 ? TREND_WIDTH : (index / (points.length - 1)) * TREND_WIDTH);
+  const y = (value: number) => TREND_HEIGHT - ((value - bottom + pad) / (top - bottom + pad * 2)) * TREND_HEIGHT;
+  const line = points.flatMap((point, index) => (point === null ? [] : [`${x(index).toFixed(1)},${y(point).toFixed(1)}`])).join(" ");
+  return (
+    <div className="ui-sync-trend">
+      <span className="ui-sync-trend-head">
+        <span className="ui-sub">推移</span>
+        <span className="ui-sync-trend-windows" role="tablist" aria-label="推移の窓">
+          {TREND_WINDOWS.map((w) => (
+            <button key={w} type="button" role="tab" aria-selected={w === window} className="ui-sync-trend-window" onClick={() => setWindow(w)}>
+              {w}
+            </button>
+          ))}
+        </span>
+      </span>
+      <figure className="ui-sync-trend-figure">
+        <span className="ui-sync-trend-axis">
+          {known.length > 0 && <span>{high.toLocaleString()}</span>}
+          {!flat && <span>{low.toLocaleString()}</span>}
+        </span>
+        <svg viewBox={`0 0 ${TREND_WIDTH} ${TREND_HEIGHT}`} width={TREND_WIDTH} height={TREND_HEIGHT} role="img" aria-label={`振り分け待ちの推移（${window}）`}>
+          {line !== "" && <polyline points={line} />}
+        </svg>
+      </figure>
+    </div>
+  );
+}
 
 /**
  * 取り込みの様子（specs/sync.spec.ts）。終わった取り込みと次の予定を 1 本の時間の軸に、上ほど新しく並べる。
@@ -79,9 +127,9 @@ export function SyncStatusBody(props: { data: SyncStatusData; awakeSince?: strin
         </div>
         <div>
           <dt>振り分け待ち</dt>
-          <dd className="ui-num">{data.routingPending} 件</dd>
-          {data.routingPending > 0 && <p className="ui-sub">取り込んだ事実を、1 件ずつ AI がどの Task のものか決めています。AI に届かないあいだは進みません</p>}
+          <dd className="ui-num">{data.routingPending.toLocaleString()} 件</dd>
         </div>
+        {data.routingTrend !== undefined && <RoutingTrend trend={data.routingTrend} />}
       </dl>
       {stuck && (
         <Problem title="取り込みが止まっているかもしれません">
@@ -305,6 +353,15 @@ const INTERVALS: SyncIntervalData[] = [
 const withStream = (id: string, over: Partial<SyncStreamData>) => STREAMS.map((stream) => (stream.id === id ? { ...stream, ...over } : stream));
 const failCanvas = () => RUNS.map((run) => (run.syncId === "slack-acme/canvas" ? { ...run, result: "取り込めなかった" as const, reason: "ネットワーク" } : run));
 
+const descending = (from: number, to: number, n: number) => Array.from({ length: n }, (_, i) => Math.round(from + ((to - from) * i) / (n - 1) + (i % 3 === 1 ? 6 : 0)));
+/** 起動して 40 分の、振り分けが進んで減っている推移（6 時間の窓では、起動する前の区間に点がない） */
+const BACKLOG_TREND: Trend = {
+  "6 時間": [...Array.from({ length: 64 }, () => null), ...descending(3370, 3120, 8)],
+  "1 時間": [...Array.from({ length: 20 }, () => null), ...descending(3370, 3120, 40)],
+  "15 分": descending(3190, 3120, 60),
+  "5 分": descending(3140, 3120, 60),
+};
+
 export const syncCases: Record<SyncCase, SyncStatusData> = {
   ふだん: { now: T("09:02"), routingPending: 0, intervals: INTERVALS, streams: STREAMS, runs: RUNS },
   "1 つだけ遅れている": {
@@ -321,7 +378,7 @@ export const syncCases: Record<SyncCase, SyncStatusData> = {
     streams: [...STREAMS, base({ id: "github-private", accountLabel: "私用の GitHub", source: "github", stream: "通知", status: "取り込んでいる", lastSucceededAt: null })],
     runs: RUNS,
   },
-  振り分けが溜まっている: { now: T("09:02"), routingPending: 37, intervals: INTERVALS, streams: STREAMS, runs: RUNS },
+  振り分けが溜まっている: { now: T("09:02"), routingPending: 3120, routingTrend: BACKLOG_TREND, intervals: INTERVALS, streams: STREAMS, runs: RUNS },
   取り込めていない: {
     now: T("09:02"),
     routingPending: 0,

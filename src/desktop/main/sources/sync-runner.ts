@@ -30,6 +30,8 @@ import { intervalMinutesOf, isIntervalChoice, recordSyncRun, rescheduledAt, sour
 import { Ingestor, type ObservedChange, ObservedChanges } from "../ingest/ingestor.js";
 import { accounts } from "./account-service.js";
 import { SourceGateway } from "./gateway.js";
+import type { Trend } from "../../../domain/sync/routing-trend.js";
+import { recordBacklog } from "./routing-backlog.js";
 
 export { syncs };
 
@@ -55,7 +57,7 @@ export type SyncStreamView = {
   accountProblem: string | null;
   pendingRemoved: number | null;
 };
-export type SyncStatusView = { now: string; routingPending: number; intervals: ReadonlyArray<{ source: string; minutes: number }>; streams: ReadonlyArray<SyncStreamView> };
+export type SyncStatusView = { now: string; routingPending: number; routingTrend: Trend; intervals: ReadonlyArray<{ source: string; minutes: number }>; streams: ReadonlyArray<SyncStreamView> };
 
 const countsOf = (ingested: ReadonlyArray<Ingested>) => ({
   added: ingested.filter((entry) => entry.event === "appeared" || entry.event === "restored").length,
@@ -100,6 +102,8 @@ export class SyncRunner extends Context.Service<
     status(): Effect.Effect<SyncStatusView, StoreCorrupted>;
     /** 取り込みの回の記録（新しい順） */
     runs(): Effect.Effect<ReadonlyArray<SyncRun>, StoreCorrupted>;
+    /** 振り分け待ちの数を数えて記録する（画面を開いていなくても推移が途切れないよう、振り分けの回ごとに呼ぶ。routing-backlog.value） */
+    recordBacklog(): Effect.Effect<Trend, StoreCorrupted>;
   }
 >()("live-todo/desktop/SyncRunner") {
   static readonly layer = Layer.effect(
@@ -393,16 +397,21 @@ export class SyncRunner extends Context.Service<
               });
             }
           }
-          const routingPending = (yield* routings.all()).filter((routing) => routing.status === "未振り分け").length;
-          return { now, routingPending, intervals: sources.map((source) => ({ source, minutes: minutes.get(source) ?? 1 })), streams } satisfies SyncStatusView;
+          const routingPending = yield* countPending;
+          const routingTrend = yield* recordBacklog(routingPending);
+          return { now, routingPending, routingTrend, intervals: sources.map((source) => ({ source, minutes: minutes.get(source) ?? 1 })), streams } satisfies SyncStatusView;
         }).pipe(Effect.provideService(DocumentStore, docs));
+
+      const countPending = Effect.map(routings.all(), (all) => all.filter((routing) => routing.status === "未振り分け").length);
+
+      const recordPending = () => Effect.flatMap(countPending, recordBacklog).pipe(Effect.provideService(DocumentStore, docs));
 
       const runs = () =>
         Effect.gen(function* () {
           return (yield* syncRuns.all()).toSorted((a, b) => b.at.localeCompare(a.at));
         }).pipe(Effect.provideService(DocumentStore, docs));
 
-      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, rescope, setStream, setInterval, status, runs, routePending: (onRouted) => delivery.routePending(onRouted) });
+      return SyncRunner.of({ runOnce, recover, confirmRemoval, rejectRemoval, rescope, setStream, setInterval, status, runs, recordBacklog: recordPending, routePending: (onRouted) => delivery.routePending(onRouted) });
     }),
   );
 }

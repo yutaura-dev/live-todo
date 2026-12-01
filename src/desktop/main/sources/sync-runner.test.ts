@@ -31,6 +31,7 @@ import { SecretVault } from "../secrets/secret-vault.js";
 import { SourceFetchError, SourceGateway } from "./gateway.js";
 import { backoffAfter, SyncRunner, syncs } from "./sync-runner.js";
 import { keepNewestSyncRuns, syncRuns } from "./sync-status.js";
+import { backlogPoints } from "./routing-backlog.js";
 import * as SyncSpec from "../../../../specs/sync.spec.ts";
 
 const pr: ObservedChange = {
@@ -78,6 +79,30 @@ const start = Effect.gen(function* () {
 });
 
 const loggedInAs = { email: "a@example.com", login: "a" };
+
+describe("SyncRunner.status（振り分け待ちの推移。sync.spec・routing-backlog.value）", () => {
+  it.effect("振り分け待ちの数を記録し、窓ごとの推移の右端を今の数にして返す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      const status = yield* runner.status();
+      assert.isAbove(status.routingPending, 0);
+      assert.deepStrictEqual(
+        (["6 時間", "1 時間", "15 分", "5 分"] as const).map((window) => status.routingTrend[window].at(-1)),
+        [status.routingPending, status.routingPending, status.routingPending, status.routingPending],
+      );
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: null })))));
+
+  it.effect("画面を開いていなくても、振り分けの回ごとに数を記録する", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      yield* runner.recordBacklog();
+      assert.strictEqual((yield* backlogPoints).length, 1);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: null })))));
+});
 
 describe("SyncRunner.runOnce（アカウントごとに別々に取り込む。sync.spec）", () => {
   const seen = { github: 0, slack: 0 };
