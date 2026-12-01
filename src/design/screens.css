@@ -872,10 +872,12 @@ details.ui-section > summary.ui-section-title {
   border-block-end: 1px solid var(--c-rule);
 }
 
+/* 題は Slack の本文の書き出しのことがあり、URL のような切れ目のない語が入る。minmax(0, 1fr) で列は縮むが、折り返さないと中身が「外す」に重なる */
 .ui-fact-text {
   display: grid;
   line-height: var(--lh-tight);
   gap: 2px;
+  overflow-wrap: anywhere;
 }
 
 .ui-due-edit {
