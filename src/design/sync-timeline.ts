@@ -43,8 +43,19 @@ export type PastSlot =
 const MINUTE = 60_000;
 const epoch = (iso: string) => new Date(iso).getTime();
 
-const parts = (iso: string, timeZone?: string) => {
+// 書式は timeZone ごとに 1 つ作って使い回す。呼ぶたびに作らない理由: Intl.DateTimeFormat を作るのは重く（ICU の準備が走る）、
+// 取り込みの記録 500 回を並べると数十万回作ることになり、画面が数秒止まったため
+const formats = new Map<string | undefined, Intl.DateTimeFormat>();
+const formatOf = (timeZone?: string) => {
+  const cached = formats.get(timeZone);
+  if (cached !== undefined) return cached;
   const format = new Intl.DateTimeFormat("ja-JP", { timeZone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", hourCycle: "h23" });
+  formats.set(timeZone, format);
+  return format;
+};
+
+const parts = (iso: string, timeZone?: string) => {
+  const format = formatOf(timeZone);
   const map = Object.fromEntries(format.formatToParts(new Date(iso)).map((part) => [part.type, part.value]));
   return { day: `${map["year"]}-${map["month"]}-${map["day"]}`, date: `${map["month"]}/${map["day"]}`, time: `${map["hour"]}:${map["minute"]}` };
 };
@@ -123,8 +134,15 @@ export const pastSlots = (runs: ReadonlyArray<SyncRunData>, streams: ReadonlyArr
     .toSorted((a, b) => epoch(b.at) - epoch(a.at));
   const slots: PastSlot[] = [];
   let rangeEnd: string | null = null;
-  for (const label of [...new Set(entries.map((entry) => clockOf(entry.at, now, timeZone)))]) {
-    const here = entries.filter((entry) => clockOf(entry.at, now, timeZone) === label);
+  // Map は入れた順を保つので、新しい時刻から並ぶ
+  const byLabel = new Map<string, TimelineEntry[]>();
+  for (const entry of entries) {
+    const label = clockOf(entry.at, now, timeZone);
+    const here = byLabel.get(label);
+    if (here === undefined) byLabel.set(label, [entry]);
+    else here.push(entry);
+  }
+  for (const [label, here] of byLabel) {
     const changed = here.filter((entry) => entry.tone !== "変化なし");
     const quiet = here.filter((entry) => entry.tone === "変化なし");
     const last = slots.at(-1);
