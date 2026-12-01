@@ -20,7 +20,7 @@ import { proposals } from "./ingest/router.js";
 import { chooseOption, fillBranch, fromDrafts, itemsOf, rechooseOption } from "../../domain/plan/plan.js";
 import { prioritizations } from "../../store/schema.js";
 import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
-import { decisionsTest } from "../../llm/decision/test-double.js";
+import { decisionsTest, probability } from "../../llm/decision/test-double.js";
 import { DocumentStore } from "../../store/document-store.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
@@ -209,6 +209,39 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
   });
 });
 
+describe("優先度を後から決める組み立て（Prioritizer.deferred）", () => {
+  it.effect("期日を直すと、Decisions の答えを待たずに返し、優先度が決まったら画面に知らせる", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const d = decisionsTest({
+      [priorityLevelQuestion.purpose]: () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(reached, undefined);
+          yield* Deferred.await(gate);
+          return { now: probability(0.05), today: probability(0.05), within3: probability(0.05), within10: probability(0.9), within30: probability(0.95) };
+        }),
+    });
+    const prioritizer = Prioritizer.deferred.pipe(Layer.provideMerge(AiServices.fromContext.pipe(Layer.provide(d.layer))), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
+    const core = Layer.mergeAll(prioritizer, sequentialIds("t")).pipe(Layer.provideMerge(storesLayer()));
+    const deferredLayer = TaskService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core)))));
+    return Effect.gen(function* () {
+      yield* at("2026-11-28T09:00:00Z");
+      const service = yield* TaskService;
+      const changed: string[] = [];
+      yield* service.onChanged((id) => changed.push(id));
+      const created = yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      assert.deepStrictEqual(created.ok ? created.value.priority : created, undecided);
+      yield* Deferred.await(reached);
+      changed.length = 0;
+      yield* Deferred.succeed(gate, undefined);
+      yield* (yield* Prioritizer).whenIdle;
+      assert.deepStrictEqual(changed, ["t1"]);
+      const viewed = yield* service.task("t1");
+      assert.deepStrictEqual(viewed.ok ? viewed.value.priority : viewed, { status: "アプリが決めた", level: "10 日以内", reason: "判定した" });
+    }).pipe(Effect.provide(deferredLayer));
+  });
+});
+
 describe(specOf(ProposalSpec.withdraw) + "（寄せ先の Task を画面から終えた）", () => {
   const proposalTo = (id: string, targetTaskId: string) =>
   propose({ id, kind: "既存の Task に足す", title: "告知する", brief: "頼まれた", targetTaskId, sourceItemId: "s9", judgment: "j" }, { kind: "agent" });
@@ -349,6 +382,8 @@ describe("Task を切り出す・まとめる", () => {
           setByUser: (task) => Effect.succeed(task),
           clearByUser: (task) => Effect.succeed(task),
           hurry: (task) => Effect.succeed(task),
+          onJudged: () => Effect.void,
+          whenIdle: Effect.void,
         }),
       );
       const core = Layer.mergeAll(prioritizer, AiServices.fromContext, sequentialIds("t")).pipe(Layer.provideMerge(storesLayer()));

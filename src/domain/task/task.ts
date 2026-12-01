@@ -310,6 +310,26 @@ export const noteWork = Effect.fn("Task.noteWork")(function* (task: Task, actor:
 /** ユーザーがやらないことにした Task か（AI では戻らず、同じ件の事実が届いても作り直さない） */
 export const isDeclinedByUser = (task: Task) => task.status === "終わった" && task.closure?.outcome === "dismissed" && task.closure.reason === "自分で片付けた";
 
+const AI_FAILED_BRIEF = {
+  計画: "計画を立てられなかった。もう一度頼む",
+  先の計画: "選んだ選択肢の先の計画を立てられなかった。選び直すか、計画を立て直す",
+  定期の下書き: "定期の Task の下書きを作れなかった。もう一度頼む",
+} as const;
+
+/**
+ * 後から行った AI の処理（計画・選んだ選択肢の先の計画・定期の Task の下書き）ができなかったことを、今の状況に書く（task.spec の noteAiFailed）
+ *
+ * 列・完了条件・計画は変えない。今の状況は消さずに、後ろに書き足す（AI や人が書いた今の状況を、固定の文言で消さないため）。
+ * 同じ文がもう書いてあれば出来事を増やさない（失敗が続いても、履歴を同じ出来事で埋めないため）
+ */
+export const noteAiFailed = Effect.fn("Task.noteAiFailed")(function* (task: Task, actor: Actor, what: keyof typeof AI_FAILED_BRIEF) {
+  yield* guard("noteAiFailed")(actor.kind === "app", "アプリだけ（後から行った処理の結果を受ける）");
+  const note = AI_FAILED_BRIEF[what];
+  if (task.brief !== null && task.brief.endsWith(note)) return task;
+  const brief = task.brief === null || task.brief.trim() === "" ? note : `${task.brief}\n${note}`;
+  return yield* noted(task, actor, [{ field: "今の状況と次の一手", before: task.brief, after: brief, target: null }], { brief });
+});
+
 /** 事実を持つ（振り分けが、この Task の事実にすると決めた）。事実は出来事にしない（task-activity.value.ts） */
 export const attachFact = Effect.fn("Task.attachFact")(function* (task: Task, _actor: Actor, sourceItemId: string) {
   yield* guard("attachFact")(task.status !== "終わった", "終わっていないときだけ");

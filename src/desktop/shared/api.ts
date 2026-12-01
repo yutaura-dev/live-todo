@@ -70,7 +70,7 @@ export const BoardCard = Schema.Struct({
   /** AI の作業（agent-run.spec）がやっている・判断中か。待ち行列の作業はまだ始まっていないので含めない */
   working: Schema.Boolean,
   /** アプリが AI で処理していること（振り分け・計画）。していなければ null */
-  processing: Schema.NullOr(Schema.Literals(["振り分け", "計画"])),
+  processing: Schema.NullOr(Schema.Literals(["振り分け", "計画", "下書き"])),
 });
 export type BoardCard = typeof BoardCard.Type;
 
@@ -127,6 +127,8 @@ export const TaskView = Schema.Struct({
   agentRuns: Schema.Array(AgentRunView),
   /** AI が置いた「定期の Task にしませんか」の下書き */
   recurringDraft: Schema.NullOr(Schema.Struct({ title: Schema.String, schedule: RecurringScheduleInput, steps: Schema.Array(Schema.String) })),
+  /** アプリが AI で後から処理していること（計画を考えている・下書きを書いている など。なければ null）。その間は、同じことをもう一度頼めないようにする */
+  processing: Schema.NullOr(Schema.Literals(["振り分け", "計画", "下書き"])),
   history: Schema.Array(TaskActivity),
   createdAt: Schema.String,
 });

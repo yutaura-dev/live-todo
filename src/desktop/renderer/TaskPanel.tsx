@@ -138,6 +138,7 @@ export function TaskPanel(props: {
         {...(props.onRequestWrite ? { onRequestWrite: props.onRequestWrite } : {})}
         onRequestAgent={(itemId) => props.onAgent?.({ _tag: "RequestAgent", itemId })}
         busyItems={new Set(task.agentRuns.filter((run) => ["待ち行列", "やっている", "判断中"].includes(run.status) && run.actionItemId !== null).map((run) => run.actionItemId!))}
+        planning={task.processing === "計画"}
       />
 
       <AgentSection

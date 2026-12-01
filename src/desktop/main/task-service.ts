@@ -22,7 +22,8 @@ import { factViewOf, sourceOf } from "./materials.js";
 
 const DETACH_UNSURE = "外した事実で、計画を見直す必要があるか分からなかった。確かめる";
 import type { BoardCard, Command, PriorityView, Reply, TaskView } from "../shared/api.js";
-import { type BusyKind, TaskBusy } from "./task-busy.js";
+import { type BusyKind, busyDuring, TaskBusy } from "./task-busy.js";
+import { Later, laterOf } from "./later.js";
 import { Prioritizer } from "./prioritizer.js";
 import { Planner } from "./plan/planner.js";
 import { appendItem, fromDrafts, type PlanGroup, thenOf, turnsOf, effectsOf, replaceEffect } from "../../domain/plan/plan.js";
@@ -139,7 +140,7 @@ export function planRowsOf(plan: PlanGroup): PlanRow[] {
   return rows;
 }
 
-const toView = (task: Task, number: number | null, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>, agentRunViews: TaskView["agentRuns"]): TaskView => ({
+const toView = (task: Task, number: number | null, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>, agentRunViews: TaskView["agentRuns"], processing: BusyKind | null = null): TaskView => ({
   id: task.id,
   number,
   title: task.title,
@@ -155,6 +156,7 @@ const toView = (task: Task, number: number | null, p: Prioritization | undefined
   effects: task.plan === null ? [] : effectsOf(task.plan).map((effect) => ({ id: effect.id, title: effect.title, target: effect.subject.uri, operation: effect.operation, checked: effect.checked, delivery: effect.delivery })),
   agentRuns: agentRunViews,
   recurringDraft: task.recurringDraft,
+  processing,
   history: task.history,
   createdAt: task.createdAt,
 });
@@ -203,6 +205,18 @@ export class TaskService extends Context.Service<
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
       const busy = yield* Effect.serviceOption(TaskBusy);
+      const later = laterOf(yield* Effect.serviceOption(Later), busyDuring(busy));
+      /** 画面の操作のあとに、AI に頼む処理を後から行う（task.spec: 画面の操作は AI の答えを待たない）。終わったら画面に知らせる */
+      const afterward = (id: string, effect: Effect.Effect<unknown, unknown>) =>
+        later.run(
+          [id],
+          "計画",
+          effect.pipe(
+            Effect.asVoid,
+            Effect.catchCause((cause) => Effect.logWarning("後から行う処理ができなかった").pipe(Effect.annotateLogs({ taskId: id, cause: String(cause) }))),
+            Effect.ensuring(Effect.suspend(() => notify(id))),
+          ),
+        );
       const ai = yield* AiServices;
       const improvement = yield* ImprovementLog;
       const notify = (id: string) => Effect.sync(() => listeners.forEach((listener) => listener(id)));
@@ -212,9 +226,12 @@ export class TaskService extends Context.Service<
           const facts = yield* items.findMany(task.sourceItemIds);
           const runs = yield* agentRuns.all().pipe(Effect.provideService(DocumentStore, docs));
           const numbers = yield* store.numbersOf([task.id]);
-          return toView(task, numbers.get(task.id) ?? null, Option.getOrUndefined(p), facts, runsOfTask(runs, task.id));
+          const processing = Option.isSome(busy) ? ((yield* busy.value.current).get(task.id) ?? null) : null;
+          return toView(task, numbers.get(task.id) ?? null, Option.getOrUndefined(p), facts, runsOfTask(runs, task.id), processing);
         });
       const listeners: Array<(taskId: string) => void> = [];
+      // 優先度を後から決めた（Prioritizer.deferred）ときも、画面に知らせる
+      yield* prioritizer.onJudged((id) => listeners.forEach((listener) => listener(id)));
       const saved = (updated: Option.Option<Task>) =>
         Effect.gen(function* () {
           if (Option.isNone(updated)) return failed(NOT_FOUND);
@@ -301,7 +318,7 @@ export class TaskService extends Context.Service<
             const next = yield* removeTask(routing.value, user, remaining).pipe(Effect.option);
             if (Option.isSome(next)) yield* routings.save({ ...next.value, id: sourceItemId }).pipe(Effect.provideService(DocumentStore, docs));
           }
-          if (Option.isSome(detached)) yield* replanAfterDetach(taskId, detached.value, cause);
+          if (Option.isSome(detached)) yield* afterward(taskId, replanAfterDetach(taskId, detached.value, cause));
           return yield* afterPlan(taskId);
         });
 
@@ -348,14 +365,15 @@ export class TaskService extends Context.Service<
               // やり直したら、計画を立て直す（前の Action Item は済んだまま残るので、そのままでは二度と自動で終わらないため。task.spec）
               if (!reply.ok) return reply;
               const reopened = yield* store.find(input.id);
-              if (Option.isSome(reopened) && reopened.value.plan !== null) yield* planner.revise(reopened.value);
+              if (Option.isSome(reopened) && reopened.value.plan !== null) yield* afterward(input.id, planner.revise(reopened.value));
               return yield* afterPlan(input.id);
             }
             case "RevisePlan": {
               const found = yield* store.find(input.id);
               if (Option.isNone(found)) return failed(NOT_FOUND);
-              const reply = yield* planner.revise(found.value);
-              return reply.ok ? yield* afterPlan(input.id) : failed(reply.reason);
+              // 書けなかった・AI に届かなかったことは、Planner が今の状況に書く（画面は待たない）
+              yield* afterward(input.id, planner.revise(found.value));
+              return yield* afterPlan(input.id);
             }
             case "DetachFact":
               return yield* detachOne(input.id, input.sourceItemId);

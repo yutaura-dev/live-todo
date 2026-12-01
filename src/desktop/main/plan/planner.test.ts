@@ -11,6 +11,8 @@ import { complete, create, noteProgress, receive, type Task } from "../../../dom
 import { capture } from "../../../domain/source-item/source-item.js";
 import { specOf } from "@yutaura/live-spec/testing";
 import * as TaskSpec from "../../../../specs/task.spec.ts";
+import * as ActionItemSpec from "../../../../specs/action-item.spec.ts";
+import { Later } from "../later.js";
 import { appendItem, effectsOf, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { PrioritizationStore } from "../../../store/prioritization-store.js";
@@ -84,7 +86,8 @@ const echoDetails = (input: unknown) =>
 
 type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0] };
 
-const layerWith = (plan: () => ReturnType<typeof answered> | ReturnType<typeof unanswered>, effort = classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }), scripts: Scripts = {}) => {
+type PlanReply = ReturnType<typeof answered> | ReturnType<typeof unanswered> | Effect.Effect<ReturnType<typeof answered> | ReturnType<typeof unanswered>, AiUnreachableError>;
+const layerWith = (plan: () => PlanReply, effort = classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }), scripts: Scripts = {}) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
   const d = decisionsTest({
     [itemEffortQuestion.purpose]: () => ({ effort }),
@@ -154,14 +157,21 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
       assert.deepStrictEqual(itemsOf((yield* reload).plan!).map((item) => item.definition.effort), ["hard", "easy"]);
     }).pipe(Effect.provide(layerWith(() => answered(draft), classified({ easy: 0.3, normal: 0.3, hard: 0.2, tedious: 0.2 })))));
 
-  it.effect("計画が書けなければ、計画は変えずに、今の状況に「確かめる」を書く", () =>
+  it.effect(specOf(TaskSpec.noteAiFailed) + "（計画が書けなければ、計画は変えずに、今の状況にそう書く）", () =>
     Effect.gen(function* () {
       const result = yield* (yield* Planner).revise(yield* seed);
       assert.deepStrictEqual(result, { ok: false, reason: "計画を立てられませんでした。もう一度試すか、確かめてください" });
       const task = yield* reload;
       assert.strictEqual(task.plan, null);
-      assert.strictEqual(task.brief, "計画を立てられなかった。確かめる");
+      assert.strictEqual(task.brief, "計画を立てられなかった。もう一度頼む");
     }).pipe(Effect.provide(layerWith(() => unanswered("Invalid")))));
+
+  it.effect(specOf(TaskSpec.noteAiFailed) + "（計画を立てる途中で AI に届かなくても、今の状況にそう書く。画面は待っていないので、黙って何もしないままにしない）", () =>
+    Effect.gen(function* () {
+      const result = yield* (yield* Planner).revise(yield* seed);
+      assert.deepStrictEqual(result, { ok: false, reason: "AI に届きませんでした。少し待ってから、もう一度試してください" });
+      assert.strictEqual((yield* reload).brief, "計画を立てられなかった。もう一度頼む");
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new AiUnreachableError({ role: "Generation", purpose: "x", reason: "Network" }))))));
 
   it.effect("済ませる・分かれ道を選ぶと、枝が差し込まれ、完了条件をすべて満たしたら Task を終える", () =>
     Effect.gen(function* () {
@@ -298,7 +308,7 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
       const briefed = yield* receive(task, { kind: "agent" }, "事実", { brief: "alice さんからレビューを頼まれた" }, "fact:s1");
       yield* (yield* TaskStore).save(briefed);
       yield* (yield* Planner).revise(briefed);
-      assert.strictEqual((yield* reload).brief, "alice さんからレビューを頼まれた\n計画を立てられなかった。確かめる");
+      assert.strictEqual((yield* reload).brief, "alice さんからレビューを頼まれた\n計画を立てられなかった。もう一度頼む");
     }).pipe(Effect.provide(layerWith(() => unanswered("Invalid")))));
 
   it.effect("題名が同じ Action Item でも、それぞれに判定した手間を持つ", () => {
@@ -327,7 +337,7 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
 });
 
 describe("選んでから考える選択肢の、先の計画", () => {
-  const laterWith = (later: () => ReturnType<typeof answered> | ReturnType<typeof unanswered> | Effect.Effect<never, AiUnreachableError>, scripts: Scripts = {}) =>
+  const laterWith = (later: () => PlanReply, scripts: Scripts = {}) =>
     layerWith(() => answered(draft), undefined, {
       ...scripts,
       generation: { [planWriting.purpose]: (input) => ((input as { direction: string | null }).direction === null ? answered(draft) : later()), ...scripts.generation },
@@ -365,19 +375,70 @@ describe("選んでから考える選択肢の、先の計画", () => {
     },
   };
 
-  it.effect("先の計画を書けなければ、選んだことを保存せずに断る（「考えています」のまま止めない）", () =>
+  const LATER_NOTE = "選んだ選択肢の先の計画を立てられなかった。選び直すか、計画を立て直す";
+  const emptyBranchOf = (branch: unknown) => (branch as { type: string; plan: unknown; state: string } | undefined) && { plan: (branch as { plan: unknown }).plan, state: (branch as { state: string }).state };
+
+  it.effect(specOf(ActionItemSpec.choose) + "（先の計画を書けなければ、選んだことは残し、枝は空のまま置いて、今の状況にそう書く）", () =>
     Effect.gen(function* () {
-      const { result, decision, branch } = yield* choose;
-      assert.deepStrictEqual(result, { ok: false, reason: "先の計画を立てられませんでした。もう一度選ぶか、ほかの選択肢を選んでください" });
-      assert.deepStrictEqual({ status: decision.status, branch }, { status: "まだ", branch: undefined });
+      const { result, decision, branch, task } = yield* choose;
+      assert.deepStrictEqual(result, { ok: true, value: null });
+      assert.deepStrictEqual({ status: decision.status, branch: emptyBranchOf(branch), brief: task.brief }, { status: "済んだ", branch: { plan: null, state: "進めている" }, brief: LATER_NOTE });
     }).pipe(Effect.provide(laterWith(() => unanswered("Invalid")))));
 
-  it.effect("先の計画を書く途中で AI に届かなければ、選んだことを保存せずに断る", () =>
+  it.effect(specOf(ActionItemSpec.choose) + "（先の計画を書く途中で AI に届かなくても、選んだことは残し、今の状況にそう書く）", () =>
     Effect.gen(function* () {
-      const { result, decision, branch } = yield* choose;
-      assert.deepStrictEqual(result, { ok: false, reason: "AI に届きませんでした。少し待ってから、もう一度試してください" });
-      assert.deepStrictEqual({ status: decision.status, branch }, { status: "まだ", branch: undefined });
+      const { result, decision, branch, task } = yield* choose;
+      assert.deepStrictEqual(result, { ok: true, value: null });
+      assert.deepStrictEqual({ status: decision.status, branch: emptyBranchOf(branch), brief: task.brief }, { status: "済んだ", branch: { plan: null, state: "進めている" }, brief: LATER_NOTE });
     }).pipe(Effect.provide(laterWith(() => Effect.fail(new AiUnreachableError({ role: "Generation", purpose: "x", reason: "Network" }))))));
+
+  it.effect(specOf(ActionItemSpec.choose) + "（選んだことを先に保存して返し、先の計画は後から枝に入れる）", () => {
+    const gate = Deferred.makeUnsafe<void>();
+    const reached = Deferred.makeUnsafe<void>();
+    const layer = laterWith(() =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(reached, undefined);
+        yield* Deferred.await(gate);
+        return answered(laterChoice);
+      }),
+    ).pipe(Layer.provideMerge(Later.forked));
+    return Effect.gen(function* () {
+      const { result, decision, branch } = yield* choose;
+      assert.deepStrictEqual(result, { ok: true, value: null });
+      assert.deepStrictEqual({ status: decision.status, branch: emptyBranchOf(branch) }, { status: "済んだ", branch: { plan: null, state: "進めている" } });
+      yield* Deferred.await(reached);
+      yield* Deferred.succeed(gate, undefined);
+      yield* (yield* Later).whenIdle;
+      const filled = (yield* reload).plan!.nodes.find((node) => node.type === "branch");
+      assert.isTrue(filled?.type === "branch" && filled.plan !== null);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(ActionItemSpec.rechoose) + "（先の計画を考えている途中で選び直したら、あとから届いた先の計画は、取りやめた枝にも新しい枝にも入れない）", () => {
+    const gate = Deferred.makeUnsafe<void>();
+    const reached = Deferred.makeUnsafe<void>();
+    const layer = laterWith(() =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(reached, undefined);
+        yield* Deferred.await(gate);
+        return answered(laterChoice);
+      }),
+    ).pipe(Layer.provideMerge(Later.forked));
+    return Effect.gen(function* () {
+      const { decision } = yield* choose;
+      yield* Deferred.await(reached);
+      const planner = yield* Planner;
+      // 先の計画が決まっている選択肢へ選び直す
+      const rechosen = yield* planner.act("t1", { _tag: "RechooseOption", itemId: decision.id, option: 0 });
+      assert.isTrue(rechosen.ok);
+      yield* Deferred.succeed(gate, undefined);
+      yield* (yield* Later).whenIdle;
+      const branches = (yield* reload).plan!.nodes.flatMap((node) => (node.type === "branch" ? [[node.state, node.plan === null ? "空" : itemsOf(node.plan).map((item) => item.definition.title).join(",")]] : []));
+      assert.deepStrictEqual(branches.map(([state]) => state), ["取りやめた", "進めている"]);
+      assert.strictEqual(branches[0]![1], "空");
+      assert.notInclude(branches[1]![1], "調べ方を決める");
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("先の計画の中の選ぶ分かれ道にも、得るもの・失うものを付ける", () =>
     Effect.gen(function* () {
@@ -388,11 +449,11 @@ describe("選んでから考える選択肢の、先の計画", () => {
       assert.deepStrictEqual(how?.type === "decision" ? how.options.map((option) => option.gains?.map((point) => point.aspect)) : null, [["期日"], ["手間"]]);
     }).pipe(Effect.provide(laterWith(() => answered(laterChoice)))));
 
-  it.effect("先の計画の中の分かれ道に比べる材料を作れなければ、選んだことを保存せずに断る", () =>
+  it.effect(specOf(ActionItemSpec.choose) + "（先の計画の中の分かれ道に比べる材料を作れなければ、枝は空のまま置いて、今の状況にそう書く）", () =>
     Effect.gen(function* () {
-      const { result, decision, branch } = yield* choose;
-      assert.isFalse(result.ok);
-      assert.deepStrictEqual({ status: decision.status, branch }, { status: "まだ", branch: undefined });
+      const { result, decision, branch, task } = yield* choose;
+      assert.deepStrictEqual(result, { ok: true, value: null });
+      assert.deepStrictEqual({ status: decision.status, branch: emptyBranchOf(branch), brief: task.brief }, { status: "済んだ", branch: { plan: null, state: "進めている" }, brief: LATER_NOTE });
     }).pipe(
       Effect.provide(
         laterWith(() => answered(laterChoice), {

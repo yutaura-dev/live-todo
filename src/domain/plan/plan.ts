@@ -513,11 +513,17 @@ export const rechooseOption = Effect.fn("Plan.rechooseOption")(function* (plan: 
 });
 
 /** 選んでから考える枝に、Generation が考えた先の計画を入れる */
-export const fillBranch = (plan: PlanGroup, decisionId: string, filled: PlanGroup): PlanGroup => ({
+export const fillBranch = (plan: PlanGroup, decisionId: string, filled: PlanGroup, option?: string): PlanGroup => ({
   ...plan,
   nodes: plan.nodes.map((node) => {
-    if (node.type === "branch") return node.decisionId === decisionId && node.state === "進めている" && node.plan === null ? { ...node, plan: filled } : node.plan === null ? node : { ...node, plan: fillBranch(node.plan, decisionId, filled) };
-    if (node.type === "group") return { ...node, group: fillBranch(node.group, decisionId, filled) };
+    // option を渡したら、その選択肢の枝にだけ入れる（先の計画を考えている間に別の選択肢へ選び直したら、前の選択肢のための計画を新しい枝に入れないため）
+    if (node.type === "branch")
+      return node.decisionId === decisionId && node.state === "進めている" && node.plan === null && (option === undefined || node.option === option)
+        ? { ...node, plan: filled }
+        : node.plan === null
+          ? node
+          : { ...node, plan: fillBranch(node.plan, decisionId, filled, option) };
+    if (node.type === "group") return { ...node, group: fillBranch(node.group, decisionId, filled, option) };
     return node;
   }),
 });
