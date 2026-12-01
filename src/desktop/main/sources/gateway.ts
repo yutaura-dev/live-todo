@@ -8,6 +8,7 @@ import { SecretVault } from "../secrets/secret-vault.js";
 import { SlackClient, type SlackClientError } from "../../../sources/slack/slack-client.js";
 import { SLACK_SESSION_ERRORS, SlackClientLive } from "../../../sources/slack/slack-client-live.js";
 import { fetchSlack, type SlackCursorUnreadableError } from "./slack.js";
+import { makeSlackNameCache, withCachedNames } from "./slack-name-cache.js";
 import type { Account } from "../../../domain/account/account.js";
 import type { GitHubRateLimitedError, GitHubRequestError, GitHubResponseError } from "../../../sources/github/github-adapter.js";
 import type { ObservedChange } from "../ingest/ingestor.js";
@@ -119,6 +120,7 @@ export class SourceGateway extends Context.Service<
     SourceGateway,
     Effect.gen(function* () {
       const vault = yield* SecretVault;
+      const names = makeSlackNameCache();
       return SourceGateway.of({
         githubViewer: (token) => {
           if (isBlank(token)) return Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }));
@@ -154,7 +156,7 @@ export class SourceGateway extends Context.Service<
               const layer = Option.isNone(session) ? null : slackLayer(session.value, slack.value);
               if (layer === null) return yield* new SourceFetchError({ reason: "トークンが通らない" });
               return yield* fetchSlack(account.origin, slack.value.workspace, context.stream, cursor, context.others).pipe(
-                Effect.provide(layer),
+                Effect.provide(withCachedNames(names, slack.value.workspace, layer)),
                 Effect.mapError(toSlackFetchError),
               );
             }
