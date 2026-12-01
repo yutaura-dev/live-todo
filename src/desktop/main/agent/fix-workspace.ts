@@ -38,6 +38,14 @@ const isSafeRepository = (repository: string) => REPOSITORY.test(repository) && 
 
 /** 取り出したリポジトリの置き場所（Claude Code が作業する、Task の作業場所の中） */
 export const checkoutDirOf = (root: string, taskId: string, repository: string) => `${root}/${taskId}/repos/${repository}`;
+/**
+ * git のデータは作業場所の外（<root>/.git-data/…）に置く。中に置くと、承認待ちのあいだに設定を仕込まれ、承認後の push（トークンを渡す）がそれで動くため。
+ * 前の版の PR を直す作業の作業場所は、承認待ちの push を書き込めるよう今までの置き場所のまま
+ */
+export const gitDataOf = (root: string) => (cwd: string) => {
+  const inRoot = cwd.startsWith(`${root}/`) ? cwd.slice(root.length + 1) : null;
+  return inRoot !== null && /^[^/]+\/repos\//.test(inRoot) ? `${root}/.git-data/${inRoot}` : cwd;
+};
 /** 新しく作る PR のブランチ（作業ごとに分ける） */
 export const newBranchOf = (runId: string) => `live-todo/${runId.split("-")[0]}`;
 /** draft の PR を作る gh api の引数。-f は値を文字列のまま送る（@ で始まる値をファイルとして読ませない） */
@@ -83,7 +91,7 @@ export class FixWorkspace extends Context.Service<
   }
 >()("live-todo/desktop/FixWorkspace") {
   /**
-   * git のデータは作業ツリーの隣（<作業ツリー>.git）に分け、commit は AI が触れていない取り直した git のデータで行う（ConflictWorkspace と同じ並び）。
+   * git のデータは作業場所の外（gitDataOf）に分け、commit は AI が触れていない取り直した git のデータで行う。
    * root は Task の作業場所を並べる場所（agent-work）
    */
   static readonly live = (root: string) =>
@@ -120,10 +128,11 @@ export class FixWorkspace extends Context.Service<
           }
           if (!isSafeRef(ref)) return yield* new FixWorkspaceError({ message: "ブランチ名に使えない文字がある" });
           const dir = checkoutDirOf(root, taskId, target.repository);
-          const gitDir = `${dir}.git`;
+          const data = gitDataOf(root)(dir);
+          const gitDir = `${data}.git`;
           // 前の取り出しの git のデータを持ち越さない。同じものを頼まれたときに取り出し直さないかは GitHubReader が決める
-          for (const path of [dir, gitDir, `${dir}-trusted.git`]) yield* fs.remove(path, { recursive: true }).pipe(Effect.ignore);
-          yield* fs.makeDirectory(dir.slice(0, dir.lastIndexOf("/")), { recursive: true }).pipe(Effect.mapError(fail("作業場所を作れない")));
+          for (const path of [dir, gitDir, `${data}-trusted.git`]) yield* fs.remove(path, { recursive: true }).pipe(Effect.ignore);
+          for (const parent of [dir, data]) yield* fs.makeDirectory(parent.slice(0, parent.lastIndexOf("/")), { recursive: true }).pipe(Effect.mapError(fail("作業場所を作れない")));
           const commands = conflictWorkspaceCommands({ repository: target.repository, dir, gitDir, headRef: ref, baseRef: ref });
           for (const [command, args] of [commands.clone, commands.checkout]) {
             const code = yield* exitCode(command, args, `${target.repository} を取り出せない`);
@@ -170,7 +179,7 @@ export class FixWorkspace extends Context.Service<
           openPullRequest,
         });
       }),
-    ).pipe(Layer.provide(ConflictWorkspace.layer(root)), Layer.provide(NodeServices.layer));
+    ).pipe(Layer.provide(ConflictWorkspace.layer(root, { gitDataOf: gitDataOf(root) })), Layer.provide(NodeServices.layer));
 
   /** 作業場所を用意できない（外に問い合わせない） */
   static readonly none = Layer.succeed(

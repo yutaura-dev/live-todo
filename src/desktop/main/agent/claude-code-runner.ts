@@ -46,7 +46,8 @@ const settingsOf = (where: Where) =>
       allowUnsandboxedCommands: false,
       filesystem: {
         denyRead: [...(where.home === undefined ? [] : [where.home]), parentOf(where.workRoot), ...(where.denyRead ?? [])],
-        allowRead: [where.workspace],
+        // 取り出したリポジトリの git のデータは読めるだけにする（git diff は見られるが、アプリが push に使う git のデータを書き換えさせない）
+        allowRead: [where.workspace, `${where.workRoot}/.git-data/${where.workspace.split("/").at(-1)}`],
         allowWrite: [where.workspace],
       },
       network: { allowedDomains: PACKAGE_REGISTRIES, strictAllowlist: true },

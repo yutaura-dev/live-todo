@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { checkoutDirOf, isSafeTaskId, newBranchOf, pullRequestArgs, refusalOf } from "./fix-workspace.js";
+import { checkoutDirOf, gitDataOf, isSafeTaskId, newBranchOf, pullRequestArgs, refusalOf } from "./fix-workspace.js";
 
 describe("直す作業の作業場所", () => {
   it("中身に NUL バイトのあるファイルはバイナリとして断る（git の属性に頼らず、blob をそのまま見る）", () => {
@@ -41,5 +41,15 @@ describe("直す作業の作業場所", () => {
     // -f は文字列のまま送る（@ で始まる値をファイルとして読ませない）。draft だけ真偽値で送る
     assert.strictEqual(args[args.indexOf("body=@file") - 1], "-f");
     assert.strictEqual(args[args.indexOf("draft=true") - 1], "-F");
+  });
+
+  it("取り出したリポジトリの git のデータは、作業場所の外（.git-data）に置く（Claude Code に書き換えさせず、push に使う設定を仕込ませない）", () => {
+    const cwd = checkoutDirOf("/data/agent-work", "t1", "acme/app");
+    assert.strictEqual(gitDataOf("/data/agent-work")(cwd), "/data/agent-work/.git-data/t1/repos/acme/app");
+    assert.isFalse(gitDataOf("/data/agent-work")(cwd).startsWith("/data/agent-work/t1/"));
+  });
+
+  it("前の版の PR を直す作業の作業場所は、今までの置き場所のまま（承認待ちの push を書き込めるように）", () => {
+    assert.strictEqual(gitDataOf("/data/agent-work")("/data/agent-work/task-t1/fix-r1"), "/data/agent-work/task-t1/fix-r1");
   });
 });

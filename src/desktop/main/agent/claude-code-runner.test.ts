@@ -66,8 +66,15 @@ describe("Claude Code の起動のしかた（依頼は 1 つ、道具も 1 種�
     const { sandbox } = settingsOf(args);
     assert.deepStrictEqual([sandbox.enabled, sandbox.failIfUnavailable, sandbox.allowUnsandboxedCommands], [true, true, false]);
     assert.includeMembers(sandbox.filesystem.denyRead!, ["/Users/me", "/data", "/src/live-todo"]);
-    assert.deepStrictEqual([sandbox.filesystem.allowRead, sandbox.filesystem.allowWrite], [[WORKSPACE], [WORKSPACE]]);
+    assert.deepStrictEqual([sandbox.filesystem.allowRead, sandbox.filesystem.allowWrite], [[WORKSPACE, "/data/agent-work/.git-data/t1"], [WORKSPACE]]);
     assert.deepStrictEqual(sandbox.network, { allowedDomains: ["registry.npmjs.org", "registry.yarnpkg.com"], strictAllowlist: true });
+  });
+
+  it("取り出したリポジトリの git のデータは読めるが書けない（git diff は見られるが、アプリが push に使う git のデータを書き換えさせない）", () => {
+    const { sandbox } = settingsOf(args);
+    assert.include(sandbox.filesystem.allowRead!, "/data/agent-work/.git-data/t1");
+    assert.isFalse(sandbox.filesystem.allowWrite!.some((path) => path.includes(".git-data")));
+    assert.isFalse(allowedOf(args).some((rule) => rule.includes(".git-data")));
   });
 
   it("push は禁じる（認証情報がないので届かないが、重ねて止める）", () => {

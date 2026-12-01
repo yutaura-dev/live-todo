@@ -31,6 +31,7 @@ Claude Code への頼み方が、作業の種類（質問に答える・PR を�
   - `github_api_get`: GitHub の REST API を GET だけで読む（PR・diff・ファイル・CI のログ・検索）。GET 以外は持たない
   - `checkout_repository`: リポジトリ（ブランチ・PR のブランチ）を作業場所に取り出す。clone はアプリが sandbox の外で、利用者の gh の認証で行う
   - MCP の接続先と鍵は、アプリのデータ（sandbox から読めない場所）に置いた設定ファイルで渡す（`ps` から見えないように）
+- 取り出したリポジトリの git のデータ（取り直したものも）は、作業場所の外（`agent-work/.git-data/`）に置く。sandbox からは読めるが書けない（`git diff` は見られるが、承認待ちのあいだに設定や参照を仕込んで、承認後の push をそれで動かさせない）。アプリの git は `GIT_NO_REPLACE_OBJECTS=1` で動かす
 - 取り出したリポジトリを Claude Code が変えていたら、作業が終わったときにアプリが commit する（AI が触れていない取り直した git のデータで。ADR-0012 と同じ）。
   そのうえで、書き込みの Action Item を計画に足し、ユーザーの承認を待つ
   - PR のブランチを取り出していたら: その PR のブランチに push する（`github.push`。今までと同じ）

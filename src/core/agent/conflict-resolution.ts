@@ -142,6 +142,7 @@ export function gitEnv(env: Record<string, string | undefined>): Record<string, 
     ...(env["HOME"] === undefined ? {} : { HOME: env["HOME"] }),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
+    GIT_NO_REPLACE_OBJECTS: "1",
   };
 }
 

@@ -71,6 +71,8 @@ describe("gitEnv（アプリが git を動かす環境）", () => {
       HOME: "/Users/me",
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_TERMINAL_PROMPT: "0",
+      // 差し替えの参照（refs/replace）で、push する中身をすり替えさせない
+      GIT_NO_REPLACE_OBJECTS: "1",
     });
   });
 });

@@ -58,7 +58,8 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
   /** ユーザーが承認したあとだけ呼ぶ。承認した commit を、まだない新しいブランチに push する（PR を作るため。あるブランチは上書きしない） */
   pushNewBranch(cwd: string, repository: string, branch: string, expectedParentSha: string, commitSha: string, token: string): Effect.Effect<void, ConflictWorkspaceError>;
 }>()("live-todo/core/agent/ConflictWorkspace") {
-  static readonly layer = (root: string) =>
+  /** gitDataOf: 作業ツリーから git のデータの置き場所を決める（AI が書ける場所の外に分けるため。渡さなければ作業ツリーの隣） */
+  static readonly layer = (root: string, options: { gitDataOf?: (cwd: string) => string } = {}) =>
     Layer.effect(
       ConflictWorkspace,
       Effect.gen(function* () {
@@ -73,9 +74,10 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
           spawner.exitCode(ChildProcess.make(command, [...args], { env: gitEnv(process.env), extendEnv: false })).pipe(Effect.mapError(fail(message)));
 
         // git のデータは作業ディレクトリの外に置く（AI は作業ディレクトリの中しか触れない）
-        const gitDirOf = (cwd: string) => `${cwd}.git`;
+        const dataOf = options.gitDataOf ?? ((cwd: string) => cwd);
+        const gitDirOf = (cwd: string) => `${dataOf(cwd)}.git`;
         // AI（Bash を使える）に修正させたあとは、AI が触れていない取り直した git のデータを使う
-        const trustedGitDirOf = (cwd: string) => `${cwd}-trusted.git`;
+        const trustedGitDirOf = (cwd: string) => `${dataOf(cwd)}-trusted.git`;
         const gitDirFor = (cwd: string) => fs.exists(trustedGitDirOf(cwd)).pipe(Effect.orElseSucceed(() => false), Effect.map((trusted) => (trusted ? trustedGitDirOf(cwd) : gitDirOf(cwd))));
         const git = (cwd: string, args: ReadonlyArray<string>, message: string, env: Record<string, string> = baseEnv) =>
           Effect.flatMap(gitDirFor(cwd), (gitDir) => text("git", trustedGitArgs(gitDir, cwd, args), message, env));
