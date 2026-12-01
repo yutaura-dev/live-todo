@@ -23,17 +23,20 @@ const keyOf = (card: BoardCard): GroupKey =>
 
 export type HorizonGroup = { key: GroupKey; cards: BoardCard[] };
 
+const overdue = (card: BoardCard) => Number(card.priority.status === "期日の確認待ち（過ぎた）");
+const withinGroup = (cards: ReadonlyArray<BoardCard>, key: GroupKey) =>
+  cards
+    .filter((card) => keyOf(card) === key)
+    // sort は安定なので、同じ重みどうしは届いた順のまま
+    .toSorted((a, b) => overdue(b) - overdue(a) || Number(b.mark !== "なし") - Number(a.mark !== "なし") || Number(b.blocksOthers) - Number(a.blocksOthers));
+
 export function groupForHorizon(cards: ReadonlyArray<BoardCard>): HorizonGroup[] {
   const open = cards.filter((card) => card.status === "やること");
-  const overdue = (card: BoardCard) => Number(card.priority.status === "期日の確認待ち（過ぎた）");
-  return ORDER.map((key) => ({
-    key,
-    cards: open
-      .filter((card) => keyOf(card) === key)
-      // sort は安定なので、同じ重みどうしは届いた順のまま
-      .toSorted((a, b) => overdue(b) - overdue(a) || Number(b.mark !== "なし") - Number(a.mark !== "なし") || Number(b.blocksOthers) - Number(a.blocksOthers)),
-  })).filter((group) => group.cards.length > 0 || ALWAYS_SHOWN.has(group.key));
+  return ORDER.map((key) => ({ key, cards: withinGroup(open, key) })).filter((group) => group.cards.length > 0 || ALWAYS_SHOWN.has(group.key));
 }
+
+/** 見通しと同じ順に、段に分けずに並べる（カンバンの列の中） */
+export const byPriority = (cards: ReadonlyArray<BoardCard>): BoardCard[] => ORDER.flatMap((key) => withinGroup(cards, key));
 
 /** 遠い段ほど小さく見せる（近いものほど、開かずに手を付けられるだけの情報を出す） */
 export const densityOf = (key: GroupKey): "row" | "line" => (key === "10 日以内" || key === "30 日以内" || key === "それより先でよい" ? "line" : "row");

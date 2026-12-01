@@ -12,6 +12,8 @@ const card = (id: string, priority: BoardCard["priority"], extra: Partial<BoardC
   blocksOthers: false,
   priority,
   sources: [],
+  working: false,
+  processing: null,
   ...extra,
 });
 const app = (level: NonNullable<BoardCard["priority"]["level"]>) => ({ status: "アプリが決めた", level, reason: "x" }) as const;

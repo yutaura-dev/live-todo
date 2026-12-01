@@ -34,6 +34,7 @@ import { proposals, Router, routings } from "./router.js";
 import { clearKeptInputsInStore, materialsOf } from "./decision-inputs.js";
 import { improvementLogMemory } from "../improvement/improvement-log.js";
 import { youMemory } from "../you.js";
+import { TaskBusy } from "../task-busy.js";
 import { decline, propose } from "../../../domain/proposal/task-proposal.js";
 
 type Scripts = { decisions?: Parameters<typeof decisionsTest>[0]; generation?: Parameters<typeof generationTest>[0]; ai?: boolean };
@@ -999,5 +1000,49 @@ describe("改善の記録（ADR-0026）: 判定をやり直せるよう、AI に
       assert.deepStrictEqual(yield* docs.list("decision-input"), []);
       assert.strictEqual((yield* docs.list("routing")).length, 1);
     }).pipe(Effect.provide(stores));
+  });
+});
+
+describe("振り分けているあいだの処理中", () => {
+const gated = () => {
+  const reached = Deferred.makeUnsafe<void>();
+  const gate = Deferred.makeUnsafe<void>();
+  return { reached, gate, hold: <A>(value: A) => Effect.gen(function* () {
+    yield* Deferred.succeed(reached, undefined);
+    yield* Deferred.await(gate);
+    return value;
+  }) };
+};
+const busyNow = Effect.gen(function* () {
+  return Object.fromEntries(yield* (yield* TaskBusy).current);
+});
+
+  it.effect("紐づけ先が決まってから書き終えるまで、紐づけた Task を振り分け中として見せる（紐づけ先を聞いているあいだは、開いている Task すべてに聞くので見せない）", () => {
+    const asking = gated();
+    const extracting = gated();
+    const { layer } = layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () => asking.hold({ belongs: probability(0.9) }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+        [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }),
+        [itemEffortQuestion.purpose]: () => ({ effort: classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }) }),
+      },
+      generation: { [extractWorkWriting.purpose]: () => extracting.hold(answered({ works: [work] })) },
+    });
+    return Effect.gen(function* () {
+      const task = yield* existingTask;
+      let n = 0;
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "直す", effort: "easy", due: null, completes: true, how: { type: "human" } }] }, () => `p${++n}`);
+      yield* (yield* TaskStore).save(yield* revisePlan(task, { kind: "agent" }, plan));
+      const routing = yield* Effect.forkChild((yield* Router).route(yield* arrive));
+      yield* Deferred.await(asking.reached);
+      const whileAsking = yield* busyNow;
+      yield* Deferred.succeed(asking.gate, undefined);
+      yield* Deferred.await(extracting.reached);
+      const whileExtracting = yield* busyNow;
+      yield* Deferred.succeed(extracting.gate, undefined);
+      yield* Fiber.join(routing);
+      assert.deepStrictEqual([whileAsking, whileExtracting, yield* busyNow], [{}, { t1: "振り分け" }, {}]);
+    }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(TaskBusy.layer))));
   });
 });

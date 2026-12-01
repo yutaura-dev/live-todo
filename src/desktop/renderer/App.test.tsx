@@ -167,8 +167,8 @@ function fakeApi(
 }
 
 const cards: BoardCard[] = [
-  { id: "t1", number: 1, title: "請求書を送る", status: "やること", mark: "新着", due: "金曜まで", blocksOthers: false, priority: { status: "アプリが決めた", level: "3 日以内", reason: "期日まで 3 日" }, sources: [] },
-  { id: "t2", number: 2, title: "週報を書く", status: "終わった", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] },
+  { id: "t1", number: 1, title: "請求書を送る", status: "やること", mark: "新着", due: "金曜まで", blocksOthers: false, priority: { status: "アプリが決めた", level: "3 日以内", reason: "期日まで 3 日" }, sources: [], working: false, processing: null },
+  { id: "t2", number: 2, title: "週報を書く", status: "終わった", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [], working: false, processing: null },
 ];
 
 const openKanban = async () => fireEvent.click(await screen.findByRole("button", { name: "カンバン" }));
@@ -230,6 +230,56 @@ describe("カンバン", () => {
     await openKanban();
     const todo = await screen.findByRole("region", { name: /Todo/ });
     assert.include(within(todo).getByText("請求書を送る").closest("li")?.textContent ?? "", "#1");
+  });
+
+  it("列の中は、見通しと同じ優先度の順に並べる（期日の確認待ち・ラベル未定・今すぐ … それより先でよい・まだ決めていないもの）", async () => {
+    const card = (id: string, title: string, priority: BoardCard["priority"]): BoardCard => ({ ...cards[0]!, id, title, mark: "なし", priority });
+    const shuffled = [
+      card("a", "それより先でよい", { status: "アプリが決めた", level: "それより先でよい", reason: null }),
+      card("b", "まだ決めていない", { status: "未判定", level: null, reason: null }),
+      card("c", "今日中", { status: "アプリが決めた", level: "今日中", reason: null }),
+      card("d", "ラベル未定", { status: "ラベル未定", level: null, reason: null }),
+      card("e", "期日を過ぎた", { status: "期日の確認待ち（過ぎた）", level: "今すぐ", reason: null }),
+      card("f", "今すぐ", { status: "ユーザーが決めた", level: "今すぐ", reason: null }),
+    ];
+    render(<App api={fakeApi(shuffled).api} />);
+    await openKanban();
+    const todo = await screen.findByRole("region", { name: /Todo/ });
+    assert.deepStrictEqual(
+      within(todo).getAllByRole("button").map((button) => button.textContent?.replace(/#\d+\s*/, "").trim()),
+      ["期日を過ぎた", "ラベル未定", "今すぐ", "今日中", "それより先でよい", "まだ決めていない"],
+    );
+  });
+
+  it("AI が作業している Task のカードに「AI 作業中」の印を付ける（していない Task には付けない）", async () => {
+    render(<App api={fakeApi([{ ...cards[0]!, working: true }, { ...cards[0]!, id: "t3", title: "週報を書く", status: "やること", working: false }]).api} />);
+    await openKanban();
+    const todo = await screen.findByRole("region", { name: /Todo/ });
+    assert.deepStrictEqual(
+      ["請求書を送る", "週報を書く"].map((title) => (within(todo).getByText(title).closest("li")?.textContent ?? "").includes("AI 作業中")),
+      [true, false],
+    );
+  });
+
+  it("アプリが振り分け・計画づくりをしている Task のカードに、何をしているかの印を付ける（AI の作業中なら、そちらを見せる）", async () => {
+    const busy = [
+      { ...cards[0]!, id: "a", title: "計画づくり", processing: "計画" as const },
+      { ...cards[0]!, id: "b", title: "振り分け", processing: "振り分け" as const },
+      { ...cards[0]!, id: "c", title: "両方", working: true, processing: "計画" as const },
+    ];
+    render(<App api={fakeApi(busy).api} />);
+    await openKanban();
+    const todo = await screen.findByRole("region", { name: /Todo/ });
+    const badgeOf = (title: string) => within(within(todo).getByText(title).closest("li")!).getAllByText(/AI 作業中|計画を考え中|振り分け中/).map((badge) => badge.textContent);
+    assert.deepStrictEqual([badgeOf("計画づくり"), badgeOf("振り分け"), badgeOf("両方")], [["計画を考え中"], ["振り分け中"], ["AI 作業中"]]);
+  });
+
+  it("処理中の印は、動きのある点（pulse）を付けて見せる", async () => {
+    render(<App api={fakeApi([{ ...cards[0]!, processing: "振り分け" as const }]).api} />);
+    await openKanban();
+    const todo = await screen.findByRole("region", { name: /Todo/ });
+    const card = within(todo).getByText("請求書を送る").closest("li")!;
+    assert.deepStrictEqual([card.querySelector(".ui-pill-pulse") !== null, card.classList.contains("ui-kcard--working")], [true, true]);
   });
 
   it("「Task を足す」で題を書いて足すと、手で足した Task として送る", async () => {
@@ -787,7 +837,7 @@ describe("承認", () => {
 });
 
 describe("完了待ち", () => {
-  const waitingCards: BoardCard[] = [{ id: "t3", number: 3, title: "PR を仕上げる", status: "完了待ち", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] }];
+  const waitingCards: BoardCard[] = [{ id: "t3", number: 3, title: "PR を仕上げる", status: "完了待ち", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [], working: false, processing: null }];
   const openWaiting = async (api: LiveTodoApi) => {
     render(<App api={api} />);
     await openKanban();
@@ -1054,7 +1104,7 @@ describe("Task から定期の Task にする", () => {
 });
 
 describe("Task を切り出す・まとめる", () => {
-  const withOther = [...cards, { id: "t3", number: 3, title: "経理をまとめる", status: "やること", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] } as BoardCard];
+  const withOther = [...cards, { id: "t3", number: 3, title: "経理をまとめる", status: "やること", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [], working: false, processing: null } as BoardCard];
   const openSection = async () => {
     const fake = fakeApi(withOther);
     render(<App api={fake.api} />);

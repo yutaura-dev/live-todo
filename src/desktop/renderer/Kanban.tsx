@@ -1,7 +1,8 @@
 import { TaskNumber } from "./TaskNumber.js";
 import { ScreenHead } from "../../design/AppShell.js";
-import { Button, Pill, SourceMarks } from "../../design/components.js";
+import { Button, Pill, ProcessingPill, SourceMarks, WorkingPill } from "../../design/components.js";
 import type { BoardCard, RecurringPreview } from "../shared/api.js";
+import { byPriority } from "./horizon-groups.js";
 
 const COLUMNS = [
   { name: "Todo", status: "やること" },
@@ -31,7 +32,7 @@ export function Kanban(props: {
       />
       <div className="ui-board">
         {COLUMNS.map((column) => {
-          const cards = props.cards.filter((card) => card.status === column.status);
+          const cards = byPriority(props.cards.filter((card) => card.status === column.status));
           return (
             <section key={column.name} className="ui-column" aria-labelledby={`col-${column.status}`}>
               <h2 id={`col-${column.status}`} className="ui-column-head">
@@ -52,10 +53,12 @@ export function Kanban(props: {
                     </li>
                   ))}
                 {cards.map((card) => (
-                  <li key={card.id} className={`ui-kcard${column.status === "終わった" ? " ui-kcard--done" : ""}`}>
-                    {card.mark !== "なし" && (
+                  <li key={card.id} className={`ui-kcard${card.working || card.processing !== null ? " ui-kcard--working" : ""}${column.status === "終わった" ? " ui-kcard--done" : ""}`}>
+                    {(card.mark !== "なし" || card.working || card.processing !== null) && (
                       <div className="ui-row">
-                        <Pill tone={card.mark === "新着" ? "ruri" : "seiji"}>{card.mark === "新着" ? "新着" : "更新"}</Pill>
+                        {card.mark !== "なし" && <Pill tone={card.mark === "新着" ? "ruri" : "seiji"}>{card.mark === "新着" ? "新着" : "更新"}</Pill>}
+                        {/* 両方なら AI 作業中だけを見せる（止めるかを確かめるのは Claude Code の作業のほうなので） */}
+                        {card.working ? <WorkingPill /> : card.processing !== null && <ProcessingPill kind={card.processing} />}
                       </div>
                     )}
                     <button type="button" className="ui-task-open ui-kcard-title" aria-current={props.selectedId === card.id ? "true" : undefined} onClick={() => props.onOpen(card.id)}>

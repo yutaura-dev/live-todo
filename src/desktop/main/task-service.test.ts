@@ -28,6 +28,9 @@ import { StoreCorrupted, TaskStore } from "../../store/task-store.js";
 import { AiServices } from "./ai/ai-services.js";
 import { Planner } from "./plan/planner.js";
 import { planRowsOf, sequentialIds, TaskService } from "./task-service.js";
+import { agentRuns } from "./agent/agent-runs.js";
+import { TaskBusy } from "./task-busy.js";
+import type { AgentRun } from "../../domain/agent/agent-run.js";
 
 const layer = desktopLayer({ database: StoreDatabase.layer({ filename: ":memory:" }), calendar: Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" }), ids: sequentialIds("t"), connector: AiConnector.unavailable, gateway: SourceGateway.live, writer: (stores) => WriteProvider.live().pipe(Layer.provide(stores), Layer.provide(FixWorkspace.none)), agent: agentTest({ run: () => [], askToStop: () => unanswered("Missing") }).layer });
 const undecided = { status: "未判定", level: null, reason: null } as const;
@@ -47,7 +50,7 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       const service = yield* TaskService;
       const created = yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       assert.deepStrictEqual(created.ok ? { id: created.value.id, status: created.value.status, mark: created.value.mark } : created, { id: "t1", status: "やること", mark: "新着" });
-      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", number: 1, title: "請求書を送る", status: "やること", mark: "新着", due: null, blocksOthers: false, priority: undecided, sources: [] }] });
+      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", number: 1, title: "請求書を送る", status: "やること", mark: "新着", due: null, blocksOthers: false, priority: undecided, sources: [], working: false, processing: null }] });
     }).pipe(Effect.provide(layer)));
 
   it.effect("開くと新着が消え、完了にすると終わった列に移る", () =>
@@ -56,7 +59,7 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       yield* service.command({ _tag: "ViewTask", id: "t1" });
       yield* service.command({ _tag: "CompleteTask", id: "t1" });
-      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", number: 1, title: "請求書を送る", status: "終わった", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] }] });
+      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", number: 1, title: "請求書を送る", status: "終わった", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [], working: false, processing: null }] });
     }).pipe(Effect.provide(layer)));
 
   it.effect("Task の画面にも、作った順の番号を出す", () =>
@@ -97,6 +100,27 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       yield* service.command({ _tag: "CompleteTask", id: "t1" });
       assert.deepStrictEqual(seen, ["t1", "t1"]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("AI の作業が動いている Task は、ボードで作業中として届く（待ち行列の作業・終わった作業では作業中にしない）", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      for (const title of ["PR を直す", "調べる", "まとめる"]) yield* service.command({ _tag: "CreateTask", title, brief: null });
+      const run = (id: string, taskId: string, status: AgentRun["status"]): AgentRun => ({ id, taskId, status, request: "直す", actionItemId: null, sessionId: null, trigger: "ユーザーが頼んだ", subjectFingerprint: null, notified: false, result: null, stopReason: null, progress: [], createdAt: "2026-11-28T00:00:00.000Z", finishedAt: null });
+      yield* agentRuns.save(run("r1", "t1", "やっている"));
+      yield* agentRuns.save(run("r2", "t2", "待ち行列"));
+      yield* agentRuns.save(run("r3", "t3", "終わった"));
+      const board = yield* service.board();
+      assert.deepStrictEqual(board.ok ? board.value.map((card) => [card.id, card.working]) : board, [["t1", true], ["t2", false], ["t3", false]]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("アプリが AI で処理している Task は、ボードで何を処理しているか（振り分け・計画）とともに届く", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      yield* service.command({ _tag: "CreateTask", title: "PR を見る", brief: null });
+      const board = yield* (yield* TaskBusy).during(["t1"], "計画", service.board());
+      assert.deepStrictEqual(board.ok ? board.value.map((card) => [card.id, card.processing]) : board, [["t1", "計画"], ["t2", null]]);
     }).pipe(Effect.provide(layer)));
 
   it.effect("期日を入れると、規則で優先度が決まってボードに載る", () =>

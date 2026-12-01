@@ -22,6 +22,7 @@ import { factViewOf, sourceOf } from "./materials.js";
 
 const DETACH_UNSURE = "外した事実で、計画を見直す必要があるか分からなかった。確かめる";
 import type { BoardCard, Command, PriorityView, Reply, TaskView } from "../shared/api.js";
+import { type BusyKind, TaskBusy } from "./task-busy.js";
 import { Prioritizer } from "./prioritizer.js";
 import { Planner } from "./plan/planner.js";
 import { appendItem, fromDrafts, type PlanGroup, thenOf, turnsOf, effectsOf, replaceEffect } from "../../domain/plan/plan.js";
@@ -158,7 +159,7 @@ const toView = (task: Task, number: number | null, p: Prioritization | undefined
   createdAt: task.createdAt,
 });
 
-const toCard = (task: Task, number: number | null, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>): BoardCard => ({
+const toCard = (task: Task, number: number | null, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>, working: boolean, processing: BusyKind | null): BoardCard => ({
   id: task.id,
   number,
   title: task.title,
@@ -168,6 +169,8 @@ const toCard = (task: Task, number: number | null, p: Prioritization | undefined
   blocksOthers: task.blocksOthers,
   priority: priorityOf(p),
   sources: [...new Set(facts.map((fact) => sourceOf(fact.uri)))],
+  working,
+  processing,
 });
 
 const failed = (reason: string): Reply<never> => ({ ok: false, reason });
@@ -199,6 +202,7 @@ export class TaskService extends Context.Service<
       const planner = yield* Planner;
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
+      const busy = yield* Effect.serviceOption(TaskBusy);
       const ai = yield* AiServices;
       const improvement = yield* ImprovementLog;
       const notify = (id: string) => Effect.sync(() => listeners.forEach((listener) => listener(id)));
@@ -381,7 +385,9 @@ export class TaskService extends Context.Service<
           const facts = new Map((yield* items.findMany([...new Set(tasks.flatMap((task) => task.sourceItemIds))])).map((item) => [item.id, item]));
           const factsOf = (task: Task) => task.sourceItemIds.flatMap((id) => (facts.has(id) ? [facts.get(id)!] : []));
           const numbers = yield* store.numbersOf(tasks.map((task) => task.id));
-          return { ok: true, value: tasks.map((task) => toCard(task, numbers.get(task.id) ?? null, byTask.get(task.id), factsOf(task))) } as Reply<ReadonlyArray<BoardCard>>;
+          const working = new Set((yield* agentRuns.all().pipe(Effect.provideService(DocumentStore, docs))).filter(isActiveRun).map((run) => run.taskId));
+          const processing = Option.isSome(busy) ? yield* busy.value.current : new Map<string, BusyKind>();
+          return { ok: true, value: tasks.map((task) => toCard(task, numbers.get(task.id) ?? null, byTask.get(task.id), factsOf(task), working.has(task.id), processing.get(task.id) ?? null)) } as Reply<ReadonlyArray<BoardCard>>;
         }).pipe(
           Effect.catchTag("StoreCorrupted", () => Effect.succeed(failed("保存した Task を読めませんでした"))),
         );

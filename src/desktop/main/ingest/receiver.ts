@@ -22,6 +22,7 @@ import { withYou, You } from "../you.js";
 import { inFlightOf, TaskIds, withdrawEffects } from "../task-service.js";
 import { withdrawProposalsOfEnded } from "../proposals/withdraw-for-ended.js";
 import { Planner } from "../plan/planner.js";
+import { busyDuring, TaskBusy } from "../task-busy.js";
 import { Prioritizer } from "../prioritizer.js";
 import { addWorkToTarget } from "../proposals/add-to-target.js";
 import type { PlanDraft } from "../../../llm/generation/writings/index.js";
@@ -64,6 +65,7 @@ export class Receiver extends Context.Service<
       const items = yield* SourceItemStore;
       const planner = yield* Planner;
       const ids = yield* TaskIds;
+      const during = busyDuring(yield* Effect.serviceOption(TaskBusy));
 
       /** 提案を自動で受け入れたあとに、Task を作る・寄せ先の計画に足す（task-proposal.spec の autoAccept のつながり） */
       const applyAccepted = (proposal: TaskProposal, work: { title: string; detail: string }) =>
@@ -197,7 +199,7 @@ export class Receiver extends Context.Service<
           for (const task of open) {
             if (task.history.some((activity) => activity.cause === cause)) continue;
             // AI に届かなかったら、今回は受け取らずに残しておく（事実が変わらないと次の同期で届かないので、receivePending で受け取り直す）
-            const after = yield* translate(task, item, cause).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(null)));
+            const after = yield* during([task.id], "振り分け", translate(task, item, cause)).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(null)));
             if (after === null) missed = true;
             if (after === null || after.task === task) continue;
             yield* tasks.save(yield* prioritizer.refresh(after.task));

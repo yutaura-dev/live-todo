@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
+import { busyTrack, TaskBusy } from "../task-busy.js";
 import { addFact, TaskProposal, propose } from "../../../domain/proposal/task-proposal.js";
 import { createTask, linkTo, placeWork, Routing, route, startRouting } from "../../../domain/routing/routing.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
@@ -102,6 +103,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const docs = yield* DocumentStore;
       const items = yield* SourceItemStore;
       const improvement = yield* ImprovementLog;
+      const track = busyTrack(yield* Effect.serviceOption(TaskBusy));
       yield* clearKeptInputsInStore.pipe(Effect.provideService(DocumentStore, docs));
       const writing = yield* Semaphore.make(1);
 
@@ -109,7 +111,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       // 判定 1 だけには、Task が持つ事実の開く先も渡す（別の PR・別のスレッドを、同じ件と取り違えないため。routing.spec: 識別子は判定 1 の材料）
       const linkMaterialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts, { withUrls: true }));
 
-      const decide = (item: SourceItem, open: ReadonlyArray<Task>) =>
+      const decide = (item: SourceItem, open: ReadonlyArray<Task>, mark: (taskIds: ReadonlyArray<string>) => Effect.Effect<void>) =>
         Effect.gen(function* () {
           const decisionsOption = yield* ai.decisions;
           const generationOption = yield* ai.generation;
@@ -164,6 +166,8 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           );
           if (belongs.includes("判断できなかった")) return { ...plan, undecided: true };
           plan.links.push(...open.filter((_, index) => belongs[index] === "紐づける"));
+          // 紐づけ先が決まってから処理中にする（紐づけ先を聞くのは開いている Task すべてなので、その間から見せると全部のカードが処理中になる）
+          yield* mark(plan.links.map((task) => task.id));
 
           // もう完了にした To-do・Saved は、既存の Task の事実にするだけで、作業を切り出さず新しい Task も作らない（routing.spec の判定 3）
           if (isCompletedSaved(item)) return plan;
@@ -361,13 +365,13 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
         });
 
       const routeItem = (item: SourceItem) =>
-        Effect.gen(function* () {
+        track("振り分け", (mark) => Effect.gen(function* () {
           const found = yield* routings.find(item.id);
           const routing = Option.isSome(found) ? found.value : yield* Effect.orDie(startRouting(item.id, sync));
           if (Option.isNone(found)) yield* routings.save({ ...routing, id: item.id });
           if (routing.status !== "未振り分け") return { status: routing.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
           const open = (yield* tasks.listForBoard()).filter((task) => task.status === "やること");
-          const plan = yield* decide(item, open).pipe(Effect.catchTag("AiUnreachableError", (error) => Effect.succeed(error)));
+          const plan = yield* decide(item, open, mark).pipe(Effect.catchTag("AiUnreachableError", (error) => Effect.succeed(error)));
           const broken = Option.match(yield* brokenResponses.find(item.id), { onNone: () => 0, onSome: (record) => record.count });
           if (plan instanceof AiUnreachableError) {
             if (plan.reason !== "InvalidResponse") return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
@@ -388,7 +392,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           if (broken > 0) yield* brokenResponses.save({ id: item.id, count: 0 });
           // 書き込みは 1 件ずつにする（AI を待つのは並べてよいが、提案を読んでから足すあいだに別の事実が同じ提案へ足すと、片方の事実が消える）
           return yield* writing.withPermits(1)(apply(item, routing, plan));
-        });
+        }));
 
       return Router.of({ route: (item) => routeItem(item).pipe(Effect.provideService(DocumentStore, docs)) });
     }),

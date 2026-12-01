@@ -30,6 +30,7 @@ import { SecretVault } from "./secrets/secret-vault.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { TaskIds, TaskService } from "./task-service.js";
+import { TaskBusy } from "./task-busy.js";
 import { loginShellArgs, mergePath, pathFromShellOutput } from "../../app/login-shell-path.js";
 
 // 今のアプリ（live-todo.db）とは別のファイルにする（作り直しの間、両方を並べて動かせるように）
@@ -177,6 +178,7 @@ app.whenReady().then(async () => {
       yield* service.onChanged(broadcastChanged);
       // Claude Code の答え・途中経過はあとから届くので、届いたら画面に知らせる
       yield* (yield* AgentService).onChanged(broadcastChanged);
+      yield* (yield* TaskBusy).onChanged(broadcastChanged);
       // 認証が通らなくて AI 設定を使えないにしたら、画面を設定だけにするよう知らせる
       yield* (yield* AiSettingsService).onChanged(broadcastChanged);
     }),
