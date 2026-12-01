@@ -273,8 +273,20 @@ describe("SyncRunner（時刻が来たアカウントを取り込み、届いた
         return (yield* service.list())[0]?.syncs?.[0]?.failure ?? null;
       });
       const seen = [yield* failureAfter, yield* failureAfter, yield* failureAfter];
-      assert.deepStrictEqual(seen, [null, null, { reason: "ネットワーク", failures: 3 }]);
+      assert.deepStrictEqual(seen, [null, null, { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" }]);
     }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
+
+  it.effect(specOf(SyncSpec.fail) + "：Source のエラーが続いたら、Source が言ったコードと、待っても直らないかもしれないことを出す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      for (let i = 0; i < 3; i++) {
+        yield* runner.runOnce();
+        yield* TestClock.adjust("30 minutes");
+      }
+      const failure = (yield* (yield* AccountService).list())[0]?.syncs?.[0]?.failure;
+      assert.deepStrictEqual(failure, { reason: "Source のエラー", failures: 3, code: "missing_argument", recovers: "直らないかもしれない" });
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "Source のエラー", code: "missing_argument" }))))));
 
   it("延ばす間隔は 30 分で頭打ちにする", () => {
     assert.deepStrictEqual([1, 2, 3, 10].map((n) => Duration.toMinutes(backoffAfter(n))), [2, 4, 8, 30]);
@@ -616,8 +628,8 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       const view = (yield* (yield* AccountService).list()).find((account) => account.id === "slack-acme");
       assert.deepStrictEqual(view?.syncs, [
         { id: SAVED_SYNC, stream: "To-do・Saved", status: "待っている" },
-        { id: INBOX_SYNC, stream: "メンション・DM・返信", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } },
-        { id: CANVAS_SYNC, stream: "canvas", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } },
+        { id: INBOX_SYNC, stream: "メンション・DM・返信", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } },
+        { id: CANVAS_SYNC, stream: "canvas", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } },
       ]);
     }).pipe(Effect.provide(slackWorld())));
 });

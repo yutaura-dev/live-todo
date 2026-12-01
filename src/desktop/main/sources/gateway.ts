@@ -17,7 +17,13 @@ export class SourceFetchError extends Schema.TaggedError<SourceFetchError>()("So
   reason: Schema.Literals(["トークンが通らない", "回数の上限", "ネットワーク", "Source のエラー", "想定外の応答", "カーソルが使えない"]),
   /** 回数の上限のとき、Source が言ったやり直してよい時刻（ISO 8601） */
   retryAt: Schema.optional(Schema.String),
+  /** Source が言った理由のコード（Slack の missing_argument など。記録して画面に出すので、コードの形をしたものだけ） */
+  code: Schema.optional(Schema.String),
 }) {}
+
+// 応答の文をそのまま通さず、コードの形のものだけを残す（記録と画面に、Source の応答の中身を出さないため）
+const ERROR_CODE = /^[A-Za-z0-9_.]{1,64}$/;
+const codeOf = (error: string | undefined) => (error !== undefined && ERROR_CODE.test(error) ? error : undefined);
 
 export const toSourceFetchError = (error: GitHubRequestError | GitHubRateLimitedError | GitHubResponseError) => {
   if (error._tag === "GitHubRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
@@ -65,7 +71,8 @@ export const toSlackFetchError = (error: SlackClientError | SlackCursorUnreadabl
   if (error.error !== undefined && SLACK_SESSION_ERRORS.has(error.error)) return new SourceFetchError({ reason: "トークンが通らない" });
   if (error.kind === "接続") return new SourceFetchError({ reason: "ネットワーク" });
   if (error.kind === "応答の形") return new SourceFetchError({ reason: "想定外の応答" });
-  return new SourceFetchError({ reason: "Source のエラー" });
+  const code = codeOf(error.error);
+  return new SourceFetchError(code === undefined ? { reason: "Source のエラー" } : { reason: "Source のエラー", code });
 };
 
 const gwsLayer = Gws.layer.pipe(Layer.provide(NodeServices.layer));

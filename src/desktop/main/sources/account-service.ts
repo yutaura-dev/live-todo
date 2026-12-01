@@ -10,13 +10,13 @@ import type { StoreCorrupted } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { GitHubScope, GmailScope, SlackScope, type SlackSession, SourceGateway } from "./gateway.js";
 import { SecretVault } from "../secrets/secret-vault.js";
-import { end, notifyFailure, restart, resume, type Sync, SyncError } from "../../../domain/sync/sync.js";
+import { end, notifyFailure, recoversByWaiting, restart, resume, type Sync, SyncError } from "../../../domain/sync/sync.js";
 import { lockSync, syncs, syncsOf } from "./syncs.js";
 
 export const accounts = documentsOf("account", Account);
 
 /** 種類ごとの取り込みの段階（id: 取り込みの記録。一度に大量に消えたのを確かめるときに指す）と、知らせる失敗 */
-export type SyncView = { id: string; stream: string; status: string; failure?: { reason: string; failures: number } };
+export type SyncView = { id: string; stream: string; status: string; failure?: { reason: string; failures: number; code: string | null; recovers: "待てば直る" | "直らないかもしれない" } };
 /**
  * secret: トークン・セッションを預かっているか（値は返さない）。Gmail のようにアプリが預からないものは null。syncs: 始めた種類の取り込み（取り込む順）。
  * who: 外の世界の誰としてつないだか。scopeText: 何を取り込んでいるか。repositories: GitHub の取り込むリポジトリの形（決めていなければ・GitHub でなければ null）
@@ -87,7 +87,7 @@ const isSyncError = Schema.is(SyncError);
 // トークンが通らないときは、アカウントをつなぎ直しが要るにして、その理由で知らせているので、ここでは重ねて出さない
 const syncFailureOf = (record: Sync): Pick<SyncView, "failure"> =>
   record.lastError !== null && isSyncError(record.lastError) && notifyFailure(record.failures, record.lastError) === "知らせる"
-    ? { failure: { reason: record.lastError, failures: record.failures } }
+    ? { failure: { reason: record.lastError, failures: record.failures, code: record.errorCode ?? null, recovers: recoversByWaiting(record.lastError) } }
     : {};
 
 const user = { kind: "user" } as const;

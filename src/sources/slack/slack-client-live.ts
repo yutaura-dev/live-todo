@@ -69,6 +69,10 @@ const ConversationsBody = Schema.Struct({
   channels: Schema.Array(Schema.Struct({ id: Schema.String })),
   response_metadata: Schema.optional(Schema.Struct({ next_cursor: Schema.optional(Schema.String) })),
 });
+const TeamsBody = Schema.Struct({
+  teams: Schema.Array(Schema.Struct({ id: Schema.String })),
+  response_metadata: Schema.optional(Schema.Struct({ next_cursor: Schema.optional(Schema.String) })),
+});
 const FilesBody = Schema.Struct({
   files: Schema.Array(
     Schema.Struct({
@@ -205,8 +209,21 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
           }
           return ids as ReadonlySet<string>;
         }),
-        canvases: ({ tsFrom, page }) =>
-          call("files.list", { types: "canvas", ts_from: String(tsFrom), page: String(page), count: "100" }, FilesBody).pipe(
+        canvasTeams: Effect.gen(function* () {
+          // 組織（*.enterprise.slack.com）のセッションで files.list を呼ぶと team_id が要る（ないと missing_argument で断られる）
+          if (!options.workspace.endsWith(".enterprise.slack.com")) return [null];
+          const ids: string[] = [];
+          let cursor = "";
+          for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
+            const body = yield* call("auth.teams.list", { limit: "100", ...(cursor === "" ? {} : { cursor }) }, TeamsBody);
+            ids.push(...body.teams.map((team) => team.id));
+            cursor = body.response_metadata?.next_cursor ?? "";
+            if (cursor === "") break;
+          }
+          return ids;
+        }),
+        canvases: ({ tsFrom, page, teamId }) =>
+          call("files.list", { types: "canvas", ts_from: String(tsFrom), page: String(page), count: "100", ...(teamId == null ? {} : { team_id: teamId }) }, FilesBody).pipe(
             Effect.map((body) => ({
               pages: body.paging?.pages ?? 1,
               files: body.files.map((file) => ({

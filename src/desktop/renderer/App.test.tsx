@@ -492,13 +492,13 @@ describe("アカウント", () => {
   });
 
   it("sync.spec の判断表「取り込めないことを知らせるか」で知らせるときは、どの画面でも左のレールに取り込めていない印を出す", async () => {
-    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] }] };
+    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } }] }] };
     render(<App api={fakeApi(cards, undefined, {}, failing).api} />);
     assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
   });
 
   it("左のレールの取り込めていない印には、どのアカウントが、なぜ取り込めていないかを出す（設定を開かなくても、どこを直せばよいか分かるように）", async () => {
-    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] }] };
+    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } }] }] };
     render(<App api={fakeApi(cards, undefined, {}, failing).api} />);
     assert.match((await screen.findByRole("alert")).textContent ?? "", /会社の GitHub.*ネットワーク/);
   });
@@ -516,7 +516,7 @@ describe("アカウント", () => {
   });
 
   it("続けて取り込めていないアカウントは、理由と続いた回数を出す", async () => {
-    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] }] };
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } }] }] };
     const { api } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
@@ -524,7 +524,7 @@ describe("アカウント", () => {
   });
 
   describe("種類が 2 つ以上ある Slack は、取り込みの記録が種類ごとなので、どの種類のことかを出す（sync.spec: アカウント×種類ごとに 1 つ）", () => {
-    const slackWith = (inbox: Partial<{ status: string; failure: { reason: string; failures: number } }>, saved: Partial<{ status: string }> = {}): InboxView => ({
+    const slackWith = (inbox: Partial<{ status: string; failure: { reason: string; failures: number; code: string | null; recovers: "待てば直る" | "直らないかもしれない" } }>, saved: Partial<{ status: string }> = {}): InboxView => ({
       ...emptyInbox,
       accounts: [
         {
@@ -546,14 +546,14 @@ describe("アカウント", () => {
     });
 
     it("続けて取り込めていない種類だけを、理由と回数つきで出す", async () => {
-      render(<App api={fakeApi(cards, undefined, {}, slackWith({ failure: { reason: "回数の上限", failures: 3 } })).api} />);
+      render(<App api={fakeApi(cards, undefined, {}, slackWith({ failure: { reason: "回数の上限", failures: 3, code: null, recovers: "待てば直る" } })).api} />);
       fireEvent.click(await screen.findByRole("button", { name: "設定" }));
       assert.isNotNull(await screen.findByText(/「メンション・DM・返信」を 3 回続けて取り込めていません（回数の上限）/));
       assert.isNull(screen.queryByText(/「To-do・Saved」を/));
     });
 
     it("To-do・Saved を取り込めていても、ほかの種類が知らせる状態なら、左のレールに取り込めていない印を出す", async () => {
-      render(<App api={fakeApi(cards, undefined, {}, slackWith({ failure: { reason: "回数の上限", failures: 3 } })).api} />);
+      render(<App api={fakeApi(cards, undefined, {}, slackWith({ failure: { reason: "回数の上限", failures: 3, code: null, recovers: "待てば直る" } })).api} />);
       assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
     });
 

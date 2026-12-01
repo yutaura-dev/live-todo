@@ -208,10 +208,19 @@ export const AccountView = Schema.Struct({
   /**
    * 始めた種類ごとの取り込み（sync.spec: アカウント×種類ごとに 1 つ。取り込む順）。
    * id は取り込みの記録で、一度に大量に消えたのを確かめるときに指す。status は段階（一度に大量に消えて、ユーザーに確かめているか など）。
-   * failure は続けて取り込めていないこと（判断表「取り込めないことを知らせるか」で知らせるときだけ）
+   * failure は続けて取り込めていないこと（判断表「取り込めないことを知らせるか」で知らせるときだけ）。code は Source が言った理由のコード、recovers は判断表「待てば直るか」
    */
   syncs: Schema.optional(
-    Schema.Array(Schema.Struct({ id: Schema.String, stream: Schema.String, status: Schema.String, failure: Schema.optional(Schema.Struct({ reason: Schema.String, failures: Schema.Number })) })),
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        stream: Schema.String,
+        status: Schema.String,
+        failure: Schema.optional(
+          Schema.Struct({ reason: Schema.String, failures: Schema.Number, code: Schema.NullOr(Schema.String), recovers: Schema.Literals(["待てば直る", "直らないかもしれない"]) }),
+        ),
+      }),
+    ),
   ),
 });
 export type AccountView = typeof AccountView.Type;

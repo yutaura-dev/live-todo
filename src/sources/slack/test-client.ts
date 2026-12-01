@@ -14,6 +14,7 @@ export const slackClientStub = (overrides: Partial<SlackClient["Service"]> = {})
     conversation: () => Effect.succeed([]),
     removeSaved: () => Effect.void,
     myConversationIds: Effect.succeed(new Set()),
+    canvasTeams: Effect.succeed([null]),
     canvases: () => Effect.succeed({ pages: 1, files: [] }),
     canvasContent: () => Effect.succeed(Option.none()),
     authTest: Effect.succeed({ userId: "U1", user: "me", team: "Acme" }),

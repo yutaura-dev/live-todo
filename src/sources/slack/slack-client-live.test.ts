@@ -11,7 +11,7 @@ const COOKIE = "xoxd-test/cookie+value";
 const USER_AGENT = "Mozilla/5.0 (Macintosh) TestBrowser/1.0";
 
 /** 受け取ったリクエストを記録し、メソッドに応じた応答を返す偽の Slack */
-function fakeSlack(route: (method: string, form: URLSearchParams) => Reply) {
+function fakeSlack(route: (method: string, form: URLSearchParams) => Reply, workspace = "acme.slack.com") {
   const requests: { url: URL; headers: Record<string, string>; form: URLSearchParams }[] = [];
   const http = HttpClient.make((request, url) =>
     Effect.sync(() => {
@@ -29,7 +29,7 @@ function fakeSlack(route: (method: string, form: URLSearchParams) => Reply) {
     }),
   );
   const layer = SlackClientLive({
-    workspace: "acme.slack.com",
+    workspace,
     token: Redacted.make(TOKEN),
     cookie: Redacted.make(COOKIE),
     userAgent: USER_AGENT,
@@ -283,6 +283,36 @@ describe("SlackClientLive の canvas（ADR-0010 の追記）", () => {
           { id: "F2", title: "メモ", permalink: "p", created: 1, updated: 2, conversations: [], huddle: null, downloadUrl: null },
         ],
       });
+    }));
+
+  it.effect("ふつうのワークスペースでは、canvas を探すワークスペースを指さない（Slack に問い合わせない）", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ body: { ok: true } }));
+      const teams = yield* withClient(layer, (client) => client.canvasTeams);
+      assert.deepStrictEqual([teams, requests.length], [[null], 0]);
+    }));
+
+  it.effect("Enterprise Grid では、入っているワークスペースを auth.teams.list のページをたどって取る（組織のトークンの files.list は team_id が要るため）", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(
+        (method, form) =>
+          method !== "auth.teams.list"
+            ? { body: { ok: false, error: "unknown_method" } }
+            : form.get("cursor") === "next"
+              ? { body: { ok: true, teams: [{ id: "T3", name: "c" }], response_metadata: { next_cursor: "" } } }
+              : { body: { ok: true, teams: [{ id: "T1", name: "a" }, { id: "T2", name: "b" }], response_metadata: { next_cursor: "next" } } },
+        "acme.enterprise.slack.com",
+      );
+      const teams = yield* withClient(layer, (client) => client.canvasTeams);
+      assert.deepStrictEqual(teams, ["T1", "T2", "T3"]);
+      assert.deepStrictEqual(requests.map((request) => request.url.pathname), ["/api/auth.teams.list", "/api/auth.teams.list"]);
+    }));
+
+  it.effect("ワークスペースを指したときは、files.list に team_id を付ける", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ body: { ok: true, files: [] } }), "acme.enterprise.slack.com");
+      yield* withClient(layer, (client) => Effect.all([client.canvases({ tsFrom: 1, page: 1, teamId: "T2" }), client.canvases({ tsFrom: 1, page: 1, teamId: null })]));
+      assert.deepStrictEqual([requests[0]!.form.get("team_id"), requests[1]!.form.has("team_id")], ["T2", false]);
     }));
 
   it.effect("自分が入っている会話を、users.conversations のページをたどって取る", () =>

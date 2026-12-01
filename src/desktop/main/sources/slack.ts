@@ -337,18 +337,21 @@ export const fetchSlackCanvas = (origin: string, cursor: CanvasCursor | null) =>
     const windowFrom = nowSeconds - LOOKBACK_DAYS * 86400;
     const firstRunFrom = cursor === null ? nowSeconds - FIRST_RUN_DAYS * 86400 : Number.NEGATIVE_INFINITY;
     const mine = yield* client.myConversationIds;
-    const files: SlackCanvas[] = [];
-    for (let page = 1; page <= CANVAS_MAX_PAGES; page++) {
-      const result = yield* client.canvases({ tsFrom: Math.floor(windowFrom), page });
-      files.push(...result.files);
-      if (page >= result.pages) break;
+    // 共有チャンネルの canvas は、どのワークスペースから探しても出るので、ID で 1 つにまとめる
+    const files = new Map<string, SlackCanvas>();
+    for (const teamId of yield* client.canvasTeams) {
+      for (let page = 1; page <= CANVAS_MAX_PAGES; page++) {
+        const result = yield* client.canvases({ tsFrom: Math.floor(windowFrom), page, teamId });
+        for (const file of result.files) if (!files.has(file.id)) files.set(file.id, file);
+        if (page >= result.pages) break;
+      }
     }
     const previous = cursor?.updated ?? {};
     const updated: Record<string, number> = {};
     // 窓から外れたものも覚えておく（また一覧に出たときに、新しく届いたと取り違えないため）
     for (const [id, at] of Object.entries(previous)) if (at >= windowFrom) updated[id] = at;
     const changes: ObservedChange[] = [];
-    for (const canvas of files) {
+    for (const canvas of files.values()) {
       if (!canvas.conversations.some((id) => mine.has(id))) continue;
       updated[canvas.id] = canvas.updated;
       if (previous[canvas.id] === canvas.updated || canvas.updated < firstRunFrom) continue;
