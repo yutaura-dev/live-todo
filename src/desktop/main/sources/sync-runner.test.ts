@@ -30,6 +30,7 @@ import { AccountService, accounts } from "./account-service.js";
 import { SecretVault } from "../secrets/secret-vault.js";
 import { SourceFetchError, SourceGateway } from "./gateway.js";
 import { backoffAfter, SyncRunner, syncs } from "./sync-runner.js";
+import { keepNewestSyncRuns, syncRuns } from "./sync-status.js";
 import * as SyncSpec from "../../../../specs/sync.spec.ts";
 
 const pr: ObservedChange = {
@@ -1023,4 +1024,138 @@ describe(specOf(AccountSpec.changeScope) + "（範囲を変えたあとの取り
       const record = Option.getOrThrow(yield* syncs.find("github-work"));
       assert.isNull(record.cursor);
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: { since: "2026-11-28T00:00:00Z" } })))));
+});
+
+describe("取り込みの回の記録（specs/sync-run.value.ts。取り込みの様子の画面で時間の軸に並べる）", () => {
+  const runsOf = Effect.map(Effect.suspend(() => syncRuns.all()), (all) => all.toSorted((a, b) => a.at.localeCompare(b.at)).map(({ at, syncId, result, reason, added, changed, removed }) => ({ at, syncId, result, reason, added, changed, removed })));
+
+  it.effect(specOf(SyncSpec.succeed) + "：取り込めた回は、増えた・変わった・消えた数を残す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual(yield* runsOf, [{ at: "2026-11-28T00:00:00.000Z", syncId: "github-work", result: "取り込めた", reason: null, added: 1, changed: 0, removed: 0 }]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: { since: "x" } })))));
+
+  it.effect(specOf(SyncSpec.succeed) + "：変化がなかった回も残す（取りに行けていることを確かめたいため）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual((yield* runsOf).map((run) => [run.result, run.added + run.changed + run.removed]), [["取り込めた", 0]]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect(specOf(SyncSpec.fail) + "：取り込めなかった回は、理由を残す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual((yield* runsOf).map((run) => [run.result, run.reason]), [["取り込めなかった", "ネットワーク"]]);
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
+
+  it.effect(specOf(SyncSpec.reject) + "：トークンが通らなかった回も、理由を残す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual((yield* runsOf).map((run) => [run.result, run.reason]), [["取り込めなかった", "トークンが通らない"]]);
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))))));
+
+  it.effect("新しいものから決まった数だけ残し、古いものは消す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      for (const minute of [0, 1, 2]) {
+        yield* TestClock.setTime(DateTime.makeUnsafe(`2026-11-28T00:0${minute}:00Z`).epochMilliseconds);
+        yield* (yield* SyncRunner).runOnce();
+      }
+      yield* keepNewestSyncRuns(2);
+      assert.deepStrictEqual((yield* runsOf).map((run) => run.at), ["2026-11-28T00:01:00.000Z", "2026-11-28T00:02:00.000Z"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
+
+describe("取り込む間隔（specs/sync-interval.value.ts。Source ごとに選ぶ）", () => {
+  it.effect("選んでいなければ 1 分おきに取りに行く", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:01:00.000Z");
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("Source の間隔を選ぶと、取り込めたあとの次の予定をその間隔で決める", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      assert.deepStrictEqual(yield* runner.setInterval("github", 3), { ok: true, value: null });
+      yield* runner.runOnce();
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:03:00.000Z");
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("失敗が続いたときは、選んだ間隔を倍ずつ延ばす（上限 30 分）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.setInterval("github", 5);
+      yield* runner.runOnce();
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:10:00.000Z");
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
+
+  it.effect("間隔を変えたら、待っている取り込みの次の予定を「最後に取り込めた時刻＋新しい間隔」に置き直す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.setInterval("github", 15);
+      yield* runner.runOnce();
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:05:00Z").epochMilliseconds);
+      yield* runner.setInterval("github", 10);
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:10:00.000Z");
+      // 置き直した時刻がもう過ぎていれば、今にする（過去の時刻にしない）
+      yield* runner.setInterval("github", 1);
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:05:00.000Z");
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("選べない間隔は断る", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* (yield* SyncRunner).setInterval("github", 4), { ok: false, reason: "間隔は 1・2・3・5・10・15 分から選んでください" });
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
+
+describe("取り込みの様子（画面に渡すもの）", () => {
+  it.effect("種類ごとに段階・最後に取り込めた時刻・次の予定・間隔を出し、振り分け待ちの数を数える", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      const status = yield* runner.status();
+      assert.deepStrictEqual(
+        { now: status.now, routingPending: status.routingPending, intervals: status.intervals.map((i) => [i.source, i.minutes]) },
+        { now: "2026-11-28T00:00:00.000Z", routingPending: 1, intervals: [["github", 1]] },
+      );
+      assert.deepStrictEqual(status.streams, [
+        {
+          id: "github-work",
+          accountLabel: "会社の GitHub",
+          source: "github",
+          stream: "通知",
+          status: "待っている",
+          lastSucceededAt: "2026-11-28T00:00:00.000Z",
+          nextRunAt: "2026-11-28T00:01:00.000Z",
+          failures: 0,
+          lastError: null,
+          intervalMinutes: 1,
+          accountProblem: null,
+          pendingRemoved: null,
+        },
+      ]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: { since: "x" } })))));
+
+  it.effect("まだ始めていない種類も、初めの取り込みを待っているとして出す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const [stream] = (yield* (yield* SyncRunner).status()).streams;
+      assert.deepStrictEqual([stream?.status, stream?.lastSucceededAt, stream?.nextRunAt], ["待っている", null, "2026-11-28T00:00:00.000Z"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("つなぎ直しが要るアカウントは、その理由を出す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      const [stream] = (yield* (yield* SyncRunner).status()).streams;
+      assert.deepStrictEqual([stream?.status, stream?.accountProblem], ["止めている", "トークンが切れた"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))))));
 });

@@ -178,7 +178,14 @@ app.whenReady().then(async () => {
   // 定期の Task は、起動したときと 1 時間おきに、直近の回をまだ作っていなければ作る（recurring-task.spec）
   runtime.runFork(recurringOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("定期の Task を作れなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))));
   // 取り込みは 30 秒おきに見に行く（アカウントごとの間隔と失敗のときの延ばし方は SyncRunner が決める）
-  runtime.runFork(syncOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("取り込めなかった", cause)), Effect.repeat(Schedule.spaced(SYNC_TICK))));
+  // 取りに行った回があれば画面に知らせる（Task が変わらなくても、取り込みの様子の時刻と回の記録は進むため）
+  runtime.runFork(
+    syncOnce.pipe(
+      Effect.tap((outcomes) => (outcomes.some((outcome) => outcome.result !== "まだ") ? Effect.sync(broadcastChanged) : Effect.void)),
+      Effect.catchCause((cause) => Effect.logWarning("取り込めなかった", cause)),
+      Effect.repeat(Schedule.spaced(SYNC_TICK)),
+    ),
+  );
   runtime.runFork(routeOnce(Effect.sync(broadcastChanged)).pipe(Effect.catchCause((cause) => Effect.logWarning("振り分けられなかった", cause)), Effect.repeat(Schedule.spaced(ROUTE_TICK))));
   createWindow();
   app.on("activate", () => {

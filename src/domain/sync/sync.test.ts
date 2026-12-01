@@ -13,7 +13,7 @@ const denied = <A, E extends { readonly reason: string }>(effect: Effect.Effect<
 
 const waiting = () => startSync(app, "github-work", "通知", NOW);
 const running = () => Effect.flatMap(waiting(), (s) => start(s, app, NOW));
-const confirming = () => Effect.flatMap(running(), (s) => succeed(s, source, "一度に大量に消えた", { n: 1 }, LATER));
+const confirming = () => Effect.flatMap(running(), (s) => succeed(s, source, "一度に大量に消えた", { n: 1 }, LATER, NOW));
 const paused = () => Effect.flatMap(running(), (s) => reject(s, source));
 const removed = () => Effect.flatMap(waiting(), (s) => end(s, app));
 
@@ -51,7 +51,7 @@ describe(specOf(Spec.start), () => {
 describe(specOf(Spec.succeed), () => {
   it.effect("取り込めたら、カーソルを進め、失敗の理由を消して、次の回を待つ", () =>
     Effect.gen(function* () {
-      const done = yield* succeed(yield* running(), source, "ふつう", { n: 1 }, LATER);
+      const done = yield* succeed(yield* running(), source, "ふつう", { n: 1 }, LATER, NOW);
       assert.deepStrictEqual([done.status, done.cursor, done.nextRunAt, done.lastError, done.failures], ["待っている", { n: 1 }, LATER, null, 0]);
     }));
   it.effect("一度に大量に消えたら、カーソルを進めずにユーザーに確かめる", () =>
@@ -59,8 +59,8 @@ describe(specOf(Spec.succeed), () => {
       const held = yield* confirming();
       assert.deepStrictEqual([held.status, held.cursor], ["ユーザー待ち", null]);
     }));
-  it.effect(specOf(Spec.succeed, "Source だけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(succeed(yield* running(), app, "ふつう", null, LATER)), "Source だけ"); }));
-  it.effect(specOf(Spec.succeed, "取り込んでいるときだけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(succeed(yield* waiting(), source, "ふつう", null, LATER)), "取り込んでいるときだけ"); }));
+  it.effect(specOf(Spec.succeed, "Source だけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(succeed(yield* running(), app, "ふつう", null, LATER, NOW)), "Source だけ"); }));
+  it.effect(specOf(Spec.succeed, "取り込んでいるときだけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(succeed(yield* waiting(), source, "ふつう", null, LATER, NOW)), "取り込んでいるときだけ"); }));
 });
 
 describe(specOf(Spec.fail), () => {
@@ -72,7 +72,7 @@ describe(specOf(Spec.fail), () => {
   it.effect("Source が理由のコードを言ったら残し、取り込めたら消す", () =>
     Effect.gen(function* () {
       const failed = yield* fail(yield* running(), source, "Source のエラー", LATER, "missing_argument");
-      const recovered = yield* succeed(yield* start(failed, app, LATER), source, "ふつう", null, LATER);
+      const recovered = yield* succeed(yield* start(failed, app, LATER), source, "ふつう", null, LATER, LATER);
       assert.deepStrictEqual([failed.errorCode, recovered.errorCode], ["missing_argument", null]);
     }));
   it.effect("コードを言わなかった失敗は、前の失敗のコードを持ち越さない", () =>
@@ -98,7 +98,7 @@ describe(specOf(Spec.resetCursor), () => {
   it.effect("捨てたあとの初めの取り込みで突き合わせることを覚えておき、取り込めたら忘れる", () =>
     Effect.gen(function* () {
       const reset = yield* resetCursor(yield* running(), source, NOW);
-      const next = yield* succeed(yield* start(reset, app, NOW), source, "ふつう", { n: 1 }, LATER);
+      const next = yield* succeed(yield* start(reset, app, NOW), source, "ふつう", { n: 1 }, LATER, NOW);
       assert.deepStrictEqual([reset.reconcile, next.reconcile], [true, false]);
     }));
   it.effect(specOf(Spec.resetCursor, "Source だけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(resetCursor(yield* running(), app, NOW)), "Source だけ"); }));
@@ -108,11 +108,11 @@ describe(specOf(Spec.resetCursor), () => {
 describe(specOf(Spec.confirmRemoval), () => {
   it.effect("確かめて反映したら、カーソルを進める", () =>
     Effect.gen(function* () {
-      const confirmed = yield* confirmRemoval(yield* confirming(), user, LATER);
+      const confirmed = yield* confirmRemoval(yield* confirming(), user, LATER, LATER);
       assert.deepStrictEqual([confirmed.status, confirmed.cursor, confirmed.pending], ["待っている", { n: 1 }, null]);
     }));
-  it.effect(specOf(Spec.confirmRemoval, "ユーザーだけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(confirmRemoval(yield* confirming(), app, LATER)), "ユーザーだけ"); }));
-  it.effect(specOf(Spec.confirmRemoval, "ユーザー待ちのときだけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(confirmRemoval(yield* waiting(), user, LATER)), "ユーザー待ちのときだけ"); }));
+  it.effect(specOf(Spec.confirmRemoval, "ユーザーだけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(confirmRemoval(yield* confirming(), app, LATER, LATER)), "ユーザーだけ"); }));
+  it.effect(specOf(Spec.confirmRemoval, "ユーザー待ちのときだけ"), () => Effect.gen(function* () { assert.strictEqual(yield* denied(confirmRemoval(yield* waiting(), user, LATER, LATER)), "ユーザー待ちのときだけ"); }));
 });
 
 describe(specOf(Spec.rejectRemoval), () => {
@@ -199,3 +199,35 @@ describe("判断表「取り込めないことを知らせるか」", () => {
 });
 
 export type { Sync };
+
+describe("最後に取り込めた時刻（spec の lastSucceededAt）", () => {
+  it.effect(specOf(Spec.succeed) + "：取り込めたら、最後に取り込めた時刻を進める", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* waiting()).lastSucceededAt, null);
+      const done = yield* succeed(yield* running(), source, "ふつう", { n: 1 }, LATER, NOW);
+      assert.strictEqual(done.lastSucceededAt, NOW);
+    }));
+
+  it.effect(specOf(Spec.succeed) + "：一度に大量に消えたら、確かめるまで最後に取り込めた時刻を進めない", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* confirming()).lastSucceededAt, null);
+    }));
+
+  it.effect(specOf(Spec.fail) + "：取り込めなかったら、最後に取り込めた時刻はそのまま", () =>
+    Effect.gen(function* () {
+      const done = yield* succeed(yield* running(), source, "ふつう", { n: 1 }, LATER, NOW);
+      const failed = yield* fail(yield* start(done, app, LATER), source, "ネットワーク", LATER);
+      assert.strictEqual(failed.lastSucceededAt, NOW);
+    }));
+
+  it.effect(specOf(Spec.confirmRemoval) + "：大量に消えたのを確かめて反映したら、最後に取り込めた時刻を進める", () =>
+    Effect.gen(function* () {
+      const confirmed = yield* confirmRemoval(yield* confirming(), user, LATER, LATER);
+      assert.strictEqual(confirmed.lastSucceededAt, LATER);
+    }));
+
+  it("最後に取り込めた時刻を持つ前に保存した記録は、まだ取り込めていないとして読む", () => {
+    const old = Schema.decodeUnknownSync(SyncSchema)({ id: "github-work", cursor: null, nextRunAt: NOW, failures: 0, lastError: null });
+    assert.strictEqual(old.lastSucceededAt, null);
+  });
+});

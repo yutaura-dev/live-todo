@@ -50,11 +50,20 @@ export const handleQuery = (raw: unknown) =>
   Effect.gen(function* () {
     const service = yield* TaskService;
     const settings = yield* AiSettingsService;
+    const runner = yield* SyncRunner;
     return yield* decodeQuery(raw).pipe(
       Effect.matchEffect({
         onFailure: () => Effect.succeed({ ok: false, reason: "読み出しの形が正しくありません" } as const),
         onSuccess: (query): Effect.Effect<Reply<unknown>> =>
-          query._tag === "Board" ? service.board() : query._tag === "Task" ? service.task(query.id) : Effect.map(settings.view(), (value) => ({ ok: true, value }) as const),
+          query._tag === "Board"
+            ? service.board()
+            : query._tag === "Task"
+              ? service.task(query.id)
+              : query._tag === "SyncRuns"
+                ? Effect.gen(function* () {
+                    return { ok: true, value: (yield* runner.runs()).map(({ id: _id, ...run }) => run) } as const;
+                  }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as const)))
+                : Effect.map(settings.view(), (value) => ({ ok: true, value }) as const),
       }),
     );
   });
@@ -84,7 +93,8 @@ const inboxView = Effect.gen(function* () {
   const proposals = yield* ProposalService;
   const accounts = yield* AccountService;
   const writes = yield* WriteService;
-  return { proposals: yield* proposals.list(), undecided: yield* proposals.undecided(), accounts: yield* accounts.list(), writes: yield* writes.list(), autonomy: yield* writes.autonomy() } as InboxView;
+  const sync = yield* (yield* SyncRunner).status();
+  return { proposals: yield* proposals.list(), undecided: yield* proposals.undecided(), accounts: yield* accounts.list(), writes: yield* writes.list(), autonomy: yield* writes.autonomy(), sync } as InboxView;
 });
 
 /** 取り込みを 1 回回し、変わった Task を画面に知らせる（起動したとき・決まった間隔で・ユーザーが頼んだとき） */
@@ -199,6 +209,8 @@ export const handleInbox = (raw: unknown) =>
                   ? yield* (yield* SyncRunner).confirmRemoval(command.id)
                 : command._tag === "RejectRemoval"
                   ? yield* (yield* SyncRunner).rejectRemoval(command.id)
+                : command._tag === "SetSyncInterval"
+                  ? yield* (yield* SyncRunner).setInterval(command.source, command.minutes)
                   : command._tag === "RequestWrite"
                     ? yield* writes.requestFromItem(command.taskId, command.itemId)
                     : command._tag === "ApproveWrite"
