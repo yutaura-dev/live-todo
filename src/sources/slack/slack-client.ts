@@ -6,6 +6,8 @@ export class SlackRequestError extends Schema.TaggedError<SlackRequestError>()("
   error: Schema.optional(Schema.String),
   /** 断ったメソッド（files.list など。取り込みは複数のメソッドを呼ぶので、どこで断られたかを追えるように） */
   method: Schema.optional(Schema.String),
+  /** 応答の形が違ったとき、どの項目か（messages.matches.user のように。値は持たない） */
+  path: Schema.optional(Schema.String),
   kind: Schema.optional(Schema.Literals(["接続", "応答の形"])),
 }) {}
 

@@ -80,7 +80,11 @@ export const toSlackFetchError = (error: SlackClientError | SlackCursorUnreadabl
   if (error._tag === "SlackRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
   if (error.error !== undefined && SLACK_SESSION_ERRORS.has(error.error)) return new SourceFetchError({ reason: "トークンが通らない" });
   if (error.kind === "接続") return new SourceFetchError({ reason: "ネットワーク" });
-  if (error.kind === "応答の形") return new SourceFetchError({ reason: "想定外の応答" });
+  if (error.kind === "応答の形") {
+    const method = codeOf(error.method);
+    const path = codeOf(error.path);
+    return new SourceFetchError(method === undefined ? { reason: "想定外の応答" } : { reason: "想定外の応答", code: path === undefined ? method : `${method}:${path}` });
+  }
   const code = codeOf(error.error);
   const method = codeOf(error.method);
   if (code === undefined) return new SourceFetchError({ reason: "Source のエラー" });

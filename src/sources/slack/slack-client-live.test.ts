@@ -184,6 +184,22 @@ describe("SlackClientLive", () => {
       );
     }));
 
+  it.effect("ボットのメッセージのように user・text・チャンネル名が null の検索結果も、なしとして読む（null で取り込み全体を止めない）", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(() => ({
+        body: { ok: true, messages: { total: 1, paging: { pages: 1 }, matches: [{ channel: { id: "C1", name: null, is_im: null, is_mpim: null }, ts: "2.0", text: null, user: null, permalink: null }] } },
+      }));
+      const result = yield* withClient(layer, (client) => client.searchMessages("q"));
+      assert.deepStrictEqual(result.matches, [{ channel: "C1", channelName: "", isDirect: false, ts: "2.0", threadTs: undefined, user: undefined, text: "" }]);
+    }));
+
+  it.effect("会話のメッセージの user・text が null でも、なしとして読む", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(() => ({ body: { ok: true, messages: [{ ts: "1.0", text: null, user: null }] } }));
+      const lines = yield* withClient(layer, (client) => client.conversation("C1", { latestTs: "1.0" }));
+      assert.deepStrictEqual(lines, [{ ts: "1.0", user: undefined, text: "" }]);
+    }));
+
   it.effect("自分が入っているユーザーグループを、ハンドルつきで返す", () =>
     Effect.gen(function* () {
       const { requests, layer } = fakeSlack(() => ({
@@ -247,6 +263,13 @@ describe("SlackClientLive の失敗の種類（取り込みの失敗を見分け
       assert.deepStrictEqual([error._tag, error._tag === "SlackRequestError" ? error.kind : null], ["SlackRequestError", "接続"]);
       assert.notInclude(error.message, TOKEN);
       assert.notInclude(error.message, COOKIE);
+    }));
+
+  it.effect("応答の形が想定と違えば、どのメソッドの、どの項目が違ったかを持つ（値は持たない）", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(() => ({ body: { ok: true, messages: { total: 1, matches: [{ ts: "2.0", text: "秘密の本文" }] } } }));
+      const error = yield* withClient(layer, (client) => client.searchMessages("q")).pipe(Effect.flip);
+      assert.deepStrictEqual(error._tag === "SlackRequestError" ? [error.kind, error.method, error.path] : null, ["応答の形", "search.messages", "messages.matches.channel"]);
     }));
 
   it.effect("応答の形が想定と違えば、応答の形の失敗にする", () =>
