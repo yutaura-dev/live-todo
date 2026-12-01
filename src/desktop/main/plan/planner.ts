@@ -75,7 +75,7 @@ const howOf = (how: HowDraft, effortOf: (item: ItemDraft) => Effort): How => {
     case "human":
       return { type: "human", place: how.place };
     case "claude":
-      return { type: "claude", tools: how.tools, trigger: how.trigger, subjectUri: how.subjectUri };
+      return { type: "claude", trigger: how.trigger, subjectUri: how.subjectUri };
     case "condition":
       return { type: "condition", subjectUri: how.subjectUri, name: how.name, label: how.label, afterStart: how.afterStart, expectedWait: how.expectedWait };
     case "write":
@@ -123,7 +123,7 @@ export function keepOwnEffects(tree: DraftTree, own: ReadonlySet<string>): Draft
         const allowed = own.has(entry.how.subjectUri) && CONDITIONS.some((condition) => condition.name === (entry.how as { name: string }).name);
         return [allowed ? entry : { ...entry, how: { type: "human" } }];
       }
-      // 直す対象も同じ線で絞る。関係のないリポジトリを直させないため（対象を外した直す Action Item は、頼んでも始まらない）
+      // 追う元の項目も同じ線で絞る（関係のない対象が片付いたことで、作業をやめさせないため）
       if (entry.how.type === "claude") return [entry.how.subjectUri == null || own.has(entry.how.subjectUri) ? entry : { ...entry, how: { ...entry.how, subjectUri: null } }];
       if (entry.how.type !== "decision") return [entry];
       return [
@@ -243,7 +243,7 @@ export const catalogOf = (factUris: ReadonlyArray<string>) =>
   factUris.some((uri) => uri.startsWith("github://")) ? { operations: [...WRITE_OPERATIONS], conditions: [...CONDITIONS] } : { operations: [], conditions: [] };
 
 const summaryOfHow = (how: HowDraft) =>
-  how.type === "human" ? "人がやる" : how.type === "claude" ? `Claude Code が${how.tools === "直す" ? "直す" : "調べる"}` : how.type === "write" ? "外へ書き込む" : how.type === "condition" ? "待つ" : "分かれ道";
+  how.type === "human" ? "人がやる" : how.type === "claude" ? "Claude Code に任せる" : how.type === "write" ? "外へ書き込む" : how.type === "condition" ? "待つ" : "分かれ道";
 
 /** 計画を立て（Generation）、Action Item を進め、完了条件をすべて満たしたら Task を終える */
 export class Planner extends Context.Service<

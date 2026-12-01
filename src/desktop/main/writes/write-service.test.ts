@@ -540,9 +540,9 @@ describe("WriteService（承認がなければ書き込まない）", () => {
         assert.deepStrictEqual(
           (yield* service.autonomy()).map((group) => [group.account?.id ?? null, group.rows.map((row) => [row.operation, row.limit])]),
           [
-            ["github-work", [["github.merge", "外への書き込み（下書き）"], ["github.push", null]]],
+            ["github-work", [["github.merge", "外への書き込み（下書き）"], ["github.push", null], ["github.pull_request.draft", null]]],
             ["gmail-me", []],
-            [null, [["claude-code.read", null], ["claude-code.fix", null]]],
+            [null, [["claude-code.fix", null]]],
           ],
         );
       }).pipe(Effect.provide(layer));
@@ -605,7 +605,7 @@ describe("アカウントごとの自動でやってよい範囲（autonomy-poli
       const service = yield* WriteService;
       assert.deepStrictEqual(yield* service.autoRun(), []);
       assert.deepStrictEqual(executed, []);
-      assert.deepStrictEqual((yield* service.autonomy())[0]?.rows.map((row) => row.limit), [null, null]);
+      assert.deepStrictEqual((yield* service.autonomy())[0]?.rows.map((row) => row.limit), [null, null, null]);
     }).pipe(Effect.provide(layer));
   });
 

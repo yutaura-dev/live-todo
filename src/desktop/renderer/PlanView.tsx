@@ -20,7 +20,7 @@ export function dueOfDate(value: string): DueDate | null {
 const TURN_LABELS = { 番が来ている: "今できる", 番待ち: "番待ち", 済んだ: "済んだ", やらない: "やらない" } as const;
 const STATE_CLASS = { 番が来ている: "now", 番待ち: "waiting", 済んだ: "done", やらない: "skipped" } as const;
 /** 自分で済ませたときのボタン。Claude Code に任せられる項目は、任せずに自分でやったことが分かる言葉にする */
-const doneLabelOf = (row: PlanRow) => (row.how !== "claude" ? "済んだ" : row.agentTools === "直す" ? "自分で直した" : "自分で確認した");
+const doneLabelOf = (row: PlanRow) => (row.how !== "claude" ? "済んだ" : "自分でやった");
 const HOW_LABELS = { human: null, claude: "Claude Code", condition: "待つ", write: "書き込み", decision: null } as const;
 
 /**

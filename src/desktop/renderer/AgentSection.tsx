@@ -1,16 +1,15 @@
 import { useState } from "react";
 import { Button, Pill } from "../../design/components.js";
-import type { AgentRunView, FactView } from "../shared/api.js";
+import type { AgentRunView } from "../shared/api.js";
+import { Markdown } from "./Markdown.js";
 
 const STATUS_TONE = { 待ち行列: "outline", やっている: "ruri", 判断中: "ruri", 終わった: "seiji", 止まった: "bengara", 取り消した: "outline" } as const;
 
-/** Task について Claude Code に頼んだ作業（agent-run.spec）。答えは Task の言葉にもなるが、元の答えもここで読める */
+/** Task について Claude Code に依頼した作業（agent-run.spec）。答えは Task の言葉にもなるが、元の答え（Markdown）もここで読める */
 export function AgentSection(props: {
   runs: ReadonlyArray<AgentRunView>;
   open: boolean;
-  pulls: ReadonlyArray<FactView>;
   onAsk: (request: string) => void;
-  onFix: (factId: string, request: string) => void;
   onStop: (runId: string) => void;
   onCancel: (runId: string) => void;
 }) {
@@ -26,47 +25,30 @@ export function AgentSection(props: {
           ))}
         </ol>
       )}
-      {props.open && <Composer pulls={props.pulls} onAsk={props.onAsk} onFix={props.onFix} />}
+      {props.open && <Composer onAsk={props.onAsk} />}
     </section>
   );
 }
 
-const ANSWER_ONLY = "answer";
-
 /**
- * 頼む入力は 1 つにし、やってよいこと（調べて答えるだけ・どの PR を直すか）をえらばせる。
- * PR ごとに入力を並べると、事実に PR が多い Task で何の欄か分からなくなるため。
- * 渡す道具は作業を始める前に決まる（agent-run.spec）ので、AI に頼んだ言葉から決めさせず、ユーザーがえらぶ。
+ * 依頼は 1 つの欄だけ（ADR-0027）。調べる・直す・PR にするのどれでも同じ道具を渡すので、やってよいことを選ばせない。
+ * 外への書き込み（push・PR を作る）は、作業のあとに承認を待つ書き込みとして計画に足される
  */
-function Composer(props: { pulls: ReadonlyArray<FactView>; onAsk: (request: string) => void; onFix: (factId: string, request: string) => void }) {
+function Composer(props: { onAsk: (request: string) => void }) {
   const [request, setRequest] = useState("");
-  const [scope, setScope] = useState(ANSWER_ONLY);
-  const target = props.pulls.find((pull) => pull.id === scope);
   const send = () => {
-    if (target === undefined) props.onAsk(request.trim());
-    else props.onFix(target.id, request.trim());
+    props.onAsk(request.trim());
     setRequest("");
   };
   return (
     <div className="ui-stack-4">
       <label className="ui-field">
-        Claude Code に頼むこと
+        Claude Code に依頼すること
         <textarea className="ui-input" rows={2} value={request} onChange={(event) => setRequest(event.target.value)} />
       </label>
-      {props.pulls.length > 0 && (
-        <fieldset className="ui-agent-scope">
-          <legend className="ui-sub">やってよいこと</legend>
-          {[{ id: ANSWER_ONLY, label: "調べて答えるだけ" }, ...props.pulls.map((pull) => ({ id: pull.id, label: `「${pull.title}」を直す` }))].map((option) => (
-            <label key={option.id} className="ui-agent-scope-option">
-              <input type="radio" name="agent-scope" value={option.id} checked={scope === option.id} onChange={() => setScope(option.id)} />
-              {option.label}
-            </label>
-          ))}
-        </fieldset>
-      )}
-      <p className="ui-sub">{target === undefined ? "調べて答えるだけで、ファイルを直したり外へ書き込んだりはしません" : "PR のブランチを手元に取り出して直し、手元で commit します。push はしません"}</p>
+      <p className="ui-sub">作業場所で調べる・直す・確かめるまでします。push や PR を作るのは、あなたが承認してからです</p>
       <Button size="sm" tone="primary" className="ui-self-start" disabled={request.trim() === ""} onClick={send}>
-        頼む
+        依頼する
       </Button>
     </div>
   );
@@ -84,7 +66,7 @@ function AgentRunRow(props: { run: AgentRunView; onStop: (runId: string) => void
         {run.stopReason && <span className="ui-sub">{run.stopReason}</span>}
       </div>
       {active && run.progress.length > 0 && <p className="ui-sub">{run.progress.at(-1)}</p>}
-      {run.result && <p>{run.result}</p>}
+      {run.result && <Markdown text={run.result} />}
       {run.status === "待ち行列" && (
         <Button size="sm" tone="quiet" className="ui-self-start" onClick={() => props.onCancel(run.id)}>
           取り消す

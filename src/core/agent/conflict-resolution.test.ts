@@ -7,6 +7,7 @@ import {
   gitEnv,
   gitPushEnv,
   trustedCommitCommands,
+  trustedCommitBySha,
   HARDENED_GIT_ARGS,
   hasConflictMarkers,
   isSafeRef,
@@ -183,5 +184,23 @@ describe("workspaceDirOf（作業場所の置き場所）", () => {
 
   it("作業を名指ししなければ、Task ごとに 1 つ（コンフリクトを直す作業はこれまでどおり）", () => {
     assert.strictEqual(workspaceDirOf("/w", 7, "conflict"), "/w/task-7/conflict");
+  });
+});
+
+describe("trustedCommitBySha（ブランチが進んでも、取り出したときの commit から作る）", () => {
+  const options = { repository: "acme/app", trustedGitDir: "/w/t1/repos/acme/app-trusted.git", workTree: "/w/t1/repos/acme/app", headSha: "b".repeat(40), message: "直す" };
+
+  it("取り出したときの commit を名指しで取り直し、その上に AI の作業ツリーを commit する（デフォルトブランチが進んでいても作れる）", () => {
+    const commands = trustedCommitBySha(options);
+
+    assert.deepStrictEqual([...commands.init[1]].slice(-3), ["init", "--bare", "/w/t1/repos/acme/app-trusted.git"]);
+    assert.deepStrictEqual([...commands.fetch[1]].slice(-4), ["--depth", "1", "https://github.com/acme/app.git", "b".repeat(40)]);
+    assert.include(commands.fetch[1].join(" "), "credential.https://github.com.helper=!gh auth git-credential");
+    assert.deepStrictEqual(commands.setHead[1].slice(-3), ["update-ref", "HEAD", "b".repeat(40)]);
+    for (const [, args] of [commands.fetch, commands.setHead, commands.readTree, commands.add, commands.commit]) {
+      assert.strictEqual(args[0], "--git-dir=/w/t1/repos/acme/app-trusted.git");
+      assert.include(args.join(" "), "core.hooksPath=/dev/null");
+    }
+    assert.deepStrictEqual(commands.readTree[1].slice(-2), ["read-tree", "b".repeat(40)]);
   });
 });

@@ -2,22 +2,17 @@ import { ensure } from "@yutaura/live-spec";
 
 /**
  * Agent Run（AI に任せた作業 1 回）。Agent Thread の中にあり、Agent Thread を通してだけ扱う。
- * Agent（AI Settings で選んだ Claude Code・Codex など）が、複雑な作業・調査をする（ADR-0022）。作業: 質問に答える・Action Item をやる・依存の更新を調べる・PR を直す・コンフリクトを直す。計画を考えるのは Agent ではなく Generation（Agent の作業にしない）。
- * 始め方は 2 つ: ユーザーが直接頼む（質問・PR を直す など）か、計画の Action Item（Claude Code が果たす）から始める（番が来たら自動で・ボタンで。どちらにするかは計画の中で決める。自動で始めるのは、渡す道具の段が自動でやってよい範囲に入るときだけ（読むだけ = 調べる、直す = ローカルの書き込み。ADR-0023）。先回り（Pre-work）はこれで表す）。AI が自分で作業を始めることはしない。
- * Agent は Task を直接変えない。成果（回答・報告・差分）は、Task に「AI の作業の成果」として届き、Generation が Task の言葉に置き換える。外への書き込みが要るなら、Generation が計画に書き込みで果たされる Action Item を足し、ユーザーが確かめて承認する（Write。自動でやってよい範囲に入る書き込みは、確かめずに書き込む）。
- * Agent は外に書き込まない（ADR-0012・0013）。書き込みは、許可しないコマンド・渡さない認証情報・sandbox の 3 つを重ねて止める。
+ * Agent（AI Settings で選んだ Claude Code・Codex など）が、複雑な作業・調査をする（ADR-0022）。計画を考えるのは Agent ではなく Generation（Agent の作業にしない）。
+ * 頼み方は「依頼する」1 つだけ（ADR-0027）。調べるだけ・PR を直す・コンフリクトを直す、のように作業の種類で道具を分けない。どの作業にも同じ道具を渡す: Task の作業場所のファイルを読む・書く、sandbox の中の Bash（テスト・パッケージのインストール・git など）、Web、アプリが代わりに GitHub を読む道具（API を読む・リポジトリを作業場所に取り出す）。
+ * 始め方は 2 つ: ユーザーが依頼する（自由な言葉で）か、計画の Action Item（Claude Code が果たす）から始める（番が来たら自動で・ボタンで。どちらにするかは計画の中で決める。自動で始めるのは、Claude Code の作業が自動でやってよい範囲に入るときだけ（ローカルの書き込み。ADR-0023））。AI が自分で作業を始めることはしない。
+ * Agent は外に書き込めない（ADR-0027）。Bash には認証情報を渡さず（GitHub のトークンもない）、sandbox で書ける場所を作業場所とパッケージのキャッシュに閉じ込める。GitHub を読むのはアプリが代わりに行い、読むことしかしない。
+ * Agent は Task を直接変えない。成果（回答・差分）は、Task に「AI の作業の成果」として届き、Generation が Task の言葉に置き換える。取り出したリポジトリを変えていたら、アプリが手元で commit し、push する（PR のブランチなら）・新しいブランチに push して PR を作る（それ以外なら）書き込みの Action Item を計画に足す。ユーザーが確かめて承認する（Write。自動でやってよい範囲に入る書き込みは、確かめずに書き込む）。
  * merge を承認して走る処理は、merge 自体が目的なので Agent Run ではない（追う項目が片付いても知らせない。ADR-0016）。
  */
 /** 止まった・取り消した理由（StopReason）は状態に持たず、作業の記録に残す（ユーザーが止めたのか、やらなくなって止まったのかは記録で分かる。理由ごとに状態を分けると、状態遷移図が読めなくなるため） */
 export type AgentRun = {
   /** 作業の段階 */
   status: Status;
-  /**
-   * 渡す道具
-   * - 読むだけ: ファイルを読む・探す、Web の検索とページ、gws と gh の読むだけのコマンド。編集の道具は渡さない（ADR-0013）。会社の事実を持つ Task でも Web を渡す（ユーザーが決めた。URL や検索語に本文を載せうることは承知のうえで、使う AI を会社が許可したものに限ることで守る）
-   * - 直す: 作業場所のファイルを読む・書く、Bash（sandbox の中。書けるのは作業場所とパッケージのキャッシュ、通信は npm・yarn のレジストリだけ）。外の API の認証情報も、Web・gws・gh も渡さない（ADR-0012）。読むだけの上に重ねない
-   */
-  tools: Tools;
   /** 作業を見分ける ID */
   id: string;
   /** 何の作業か（頼んだ言葉。見せるための値で、できることは渡す道具・どう始まったか・追う項目があるかで決まるので、作業の種類そのものは状態に持たない） */
@@ -36,8 +31,8 @@ export type AgentRun = {
   result: string | null;
 };
 
-export type Kind = "質問に答える" | "Action Item をやる（読むだけ）" | "Action Item をやる（直す）" | "依存の更新を調べる" | "PR を直す" | "コンフリクトを直す";
-export type Tools = "読むだけ" | "直す";
+/** どう始まったか */
+export type From = "依頼" | "Action Item";
 export type StopReason =
   | "ユーザーが止めた"
   | "追う項目が片付いたのでやめた"
@@ -66,8 +61,6 @@ export const Status = {
 } as const;
 export type Status = (typeof Status)[keyof typeof Status];
 
-const FIXES: Kind[] = ["PR を直す", "コンフリクトを直す", "Action Item をやる（直す）"];
-const FROM_ITEM: Kind[] = ["Action Item をやる（読むだけ）", "Action Item をやる（直す）"];
 
 type Actor = { kind: "user" } | { kind: "agent" } | { kind: "app" };
 
@@ -79,23 +72,22 @@ export const actors: Record<string, Actor> = {
 };
 
 /**
- * 作業を頼む・Action Item から始める
+ * 依頼する・Action Item から始める
  *
- * 直す道具（Edit・Write・Bash）を渡すのは、PR を直す・コンフリクトを直す・直す Action Item をやるときだけ。それ以外は読むだけ。
+ * どちらでも渡す道具は同じ（作業の種類で分けない）。
  */
-export function initial(actor: Actor, kind: Kind, task: "開いている" | "開いていない"): AgentRun {
+export function initial(actor: Actor, from: From, task: "開いている" | "開いていない"): AgentRun {
   ensure(actor.kind === "user" || actor.kind === "app", "ユーザーか、Action Item から始めるアプリだけ");
-  ensure(actor.kind === "user" || FROM_ITEM.includes(kind), "アプリが始めるのは、Action Item をやる作業だけ");
+  ensure(actor.kind === "user" || from === "Action Item", "アプリが始めるのは、Action Item をやる作業だけ");
   ensure(task === "開いている", "Task がやること のときだけ（完了待ち・終わった Task には頼まない）");
   return {
     status: "待ち行列",
-    tools: FIXES.includes(kind) ? "直す" : "読むだけ",
     id: "ar1",
-    request: "PR #42 を直す",
-    actionItemId: FROM_ITEM.includes(kind) ? "a2" : null,
+    request: "DLv2 の分岐を消して PR にする",
+    actionItemId: from === "Action Item" ? "a2" : null,
     sessionId: "s1",
-    trigger: FROM_ITEM.includes(kind) ? "Action Item から" : "ユーザーが頼んだ",
-    subjectFingerprint: kind === "質問に答える" ? null : "abc1234",
+    trigger: from === "Action Item" ? "Action Item から" : "ユーザーが頼んだ",
+    subjectFingerprint: from === "Action Item" ? "abc1234" : null,
     notified: false,
     result: null,
   };
@@ -114,7 +106,7 @@ export function start(run: AgentRun, actor: Actor, thread: "続けられる" | "
 /**
  * やり遂げた
  *
- * 回答・報告・差分を残す。外への書き込みが要るなら、Write を頼む
+ * 回答・差分を残す。取り出したリポジトリを変えていたら、アプリが手元で commit し、push・PR を作る書き込みの Action Item を足す（Write）
  */
 export function succeed(run: AgentRun, actor: Actor): AgentRun {
   ensure(actor.kind === "agent", "AI だけ");
@@ -181,13 +173,9 @@ export function cancel(run: AgentRun, actor: Actor, _reason: "ユーザーが取
 
 export const inputs = {
   initial: {
-    質問: ["質問に答える", "開いている"],
-    "PR を直す": ["PR を直す", "開いている"],
-    コンフリクト: ["コンフリクトを直す", "開いている"],
-    "Action Item（読むだけ）": ["Action Item をやる（読むだけ）", "開いている"],
-    "Action Item（直す）": ["Action Item をやる（直す）", "開いている"],
-    依存の更新: ["依存の更新を調べる", "開いている"],
-    "Task が閉じた": ["質問に答える", "開いていない"],
+    依頼: ["依頼", "開いている"],
+    "Action Item": ["Action Item", "開いている"],
+    "Task が閉じた": ["依頼", "開いていない"],
   },
   fail: { うまくいかなかった: ["うまくいかなかった"], アプリを閉じた: ["アプリを閉じた"], 作業場所が消えた: ["作業場所が消えた"] },
   start: { 続けられる: ["続けられる", "開いている", "ほかに動いている作業はない"], 続けられない: ["続けられない", "開いている", "ほかに動いている作業はない"], "Task が閉じた": ["続けられる", "開いていない", "ほかに動いている作業はない"] , ほかが動いている: ["続けられる", "開いている", "ほかに動いている作業がある"] },
@@ -200,7 +188,6 @@ const FINISHED: Status[] = ["終わった", "止まった", "取り消した"];
 
 export const invariants = {
   "終わった作業は、もう変わらない": (before: AgentRun, after: AgentRun) => !FINISHED.includes(before.status) || before.status === after.status,
-  "渡す道具は、作ったあと変わらない": (before: AgentRun, after: AgentRun) => before.tools === after.tools,
   "終わったときだけ、結果がある": (run: AgentRun) => (run.status === "終わった") === (run.result !== null),
 };
 
@@ -218,57 +205,54 @@ export const links = [
 
 export const scenarios = {
   "やらなくなった Action Item の作業は、アプリがやめる（理由はやらなくなった）": [
-    { do: initial, by: "アプリ", input: "Action Item（読むだけ）" },
+    { do: initial, by: "アプリ", input: "Action Item" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: withdraw, by: "ユーザー", input: "やらなくなった", denied: "アプリだけ" },
     { do: withdraw, by: "アプリ", input: "やらなくなった", expect: { status: "止まった" } },
     { do: withdraw, by: "アプリ", input: "やらなくなった", denied: "終わっていないときだけ" },
   ],
   "待ち行列のうちにやらなくなったら、取り消す": [
-    { do: initial, by: "アプリ", input: "Action Item（読むだけ）" },
+    { do: initial, by: "アプリ", input: "Action Item" },
     { do: withdraw, by: "アプリ", input: "やらなくなった", expect: { status: "取り消した" } },
   ],
-  "質問を頼み、Claude Code が調べて答える": [
-    { do: initial, by: "ユーザー", input: "質問", expect: { status: "待ち行列", tools: "読むだけ", trigger: "ユーザーが頼んだ" } },
+  "依頼すると、Claude Code が作業して答える": [
+    { do: initial, by: "ユーザー", input: "依頼", expect: { status: "待ち行列", trigger: "ユーザーが頼んだ" } },
     { do: start, by: "アプリ", input: "続けられる", expect: { status: "やっている" } },
     { do: succeed, by: "AI", expect: { status: "終わった" } },
     { do: stop, by: "ユーザー", denied: "やっている・判断中のときだけ" },
   ],
-  "PR を直すときは、直す道具を渡す": [{ do: initial, by: "ユーザー", input: "PR を直す", expect: { tools: "直す" } }],
-  "コンフリクトを直すときも、直す道具を渡す": [{ do: initial, by: "ユーザー", input: "コンフリクト", expect: { tools: "直す" } }],
-  "Action Item から始める（番が来たら自動で・ボタンで）": [{ do: initial, by: "アプリ", input: "Action Item（読むだけ）", expect: { trigger: "Action Item から", tools: "読むだけ" } }],
-  "直す Action Item には、直す道具を渡す": [{ do: initial, by: "アプリ", input: "Action Item（直す）", expect: { tools: "直す" } }],
+  "Action Item から始める（番が来たら自動で・ボタンで）": [{ do: initial, by: "アプリ", input: "Action Item", expect: { trigger: "Action Item から" } }],
   "完了待ち・終わった Task には、作業を頼まない": [
     { do: initial, by: "ユーザー", input: "Task が閉じた", denied: "Task がやること のときだけ（完了待ち・終わった Task には頼まない）" },
   ],
   "Task が終わったあとは、作業を始めない": [
-    { do: initial, by: "ユーザー", input: "質問" },
+    { do: initial, by: "ユーザー", input: "依頼" },
     { do: start, by: "アプリ", input: "Task が閉じた", denied: "Task がやること のときだけ（完了待ち・終わった Task では始めない）" },
   ],
   "ユーザーが自分で済ませたら、アプリが作業をやめる": [
-    { do: initial, by: "アプリ", input: "Action Item（読むだけ）" },
+    { do: initial, by: "アプリ", input: "Action Item" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: withdraw, by: "アプリ", input: "済ませた", expect: { status: "止まった" } },
   ],
   "同じ Task で同時に動く作業は 1 つまで": [
-    { do: initial, by: "ユーザー", input: "質問" },
+    { do: initial, by: "ユーザー", input: "依頼" },
     { do: start, by: "アプリ", input: "ほかが動いている", denied: "この Task で、ほかに動いている作業がないときだけ（同時に動くのは 1 つまで）" },
   ],
   "続けられない会話では、作業を始めない": [
-    { do: initial, by: "ユーザー", input: "質問" },
+    { do: initial, by: "ユーザー", input: "依頼" },
     { do: start, by: "アプリ", input: "続けられない", denied: "会話を続けられるときだけ（続けられないなら、先に新しい会話を始める）" },
   ],
-  "元の項目がない作業（質問）には、追う項目が片付いた知らせを送らない": [
-    { do: initial, by: "ユーザー", input: "質問" },
+  "元の項目がない作業（依頼）には、追う項目が片付いた知らせを送らない": [
+    { do: initial, by: "ユーザー", input: "依頼" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: interrupt, by: "アプリ", denied: "追う元の項目がある作業だけ" },
   ],
   "アプリが始めるのは、Action Item をやる作業だけ（AI が自分で作業を始めない）": [
-    { do: initial, by: "アプリ", input: "PR を直す", denied: "アプリが始めるのは、Action Item をやる作業だけ" },
+    { do: initial, by: "アプリ", input: "依頼", denied: "アプリが始めるのは、Action Item をやる作業だけ" },
   ],
-  "AI は自分で作業を始めない": [{ do: initial, by: "AI", input: "質問", denied: "ユーザーか、Action Item から始めるアプリだけ" }],
+  "AI は自分で作業を始めない": [{ do: initial, by: "AI", input: "依頼", denied: "ユーザーか、Action Item から始めるアプリだけ" }],
   "作業中に PR が merge されたら、Claude Code がやめるか続けるかを判断する（続ける）": [
-    { do: initial, by: "ユーザー", input: "PR を直す" },
+    { do: initial, by: "アプリ", input: "Action Item" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: interrupt, by: "アプリ", expect: { status: "判断中", notified: true } },
     { do: decide, by: "AI", input: "続ける", expect: { status: "やっている" } },
@@ -276,46 +260,46 @@ export const scenarios = {
     { do: succeed, by: "AI", expect: { status: "終わった" } },
   ],
   "作業中に PR が merge されたら、Claude Code がやめるか続けるかを判断する（やめる）": [
-    { do: initial, by: "ユーザー", input: "PR を直す" },
+    { do: initial, by: "アプリ", input: "Action Item" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: interrupt, by: "アプリ" },
     { do: decide, by: "AI", input: "やめる", expect: { status: "止まった" } },
   ],
   "判断中にアプリを閉じたら、止まったことにする": [
-    { do: initial, by: "ユーザー", input: "PR を直す" },
+    { do: initial, by: "アプリ", input: "Action Item" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: interrupt, by: "アプリ" },
     { do: fail, by: "アプリ", input: "アプリを閉じた", expect: { status: "止まった" } },
   ],
   "判断の答えが返らなければ、うまくいかなかったのと同じに扱う": [
-    { do: initial, by: "ユーザー", input: "PR を直す" },
+    { do: initial, by: "アプリ", input: "Action Item" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: interrupt, by: "アプリ" },
     { do: decide, by: "AI", input: "答えが返らない", expect: { status: "止まった" } },
   ],
   "待ち行列のうちに追う項目が片付いたら、判断させずに取り消す": [
-    { do: initial, by: "アプリ", input: "Action Item（読むだけ）" },
+    { do: initial, by: "アプリ", input: "Action Item" },
     { do: cancel, by: "AI", input: "片付いた", denied: "アプリかユーザーだけ" },
     { do: cancel, by: "アプリ", input: "片付いた", expect: { status: "取り消した" } },
     { do: start, by: "アプリ", input: "続けられる", denied: "待ち行列のときだけ" },
   ],
   "ユーザーが止める": [
-    { do: initial, by: "ユーザー", input: "質問" },
+    { do: initial, by: "ユーザー", input: "依頼" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: stop, by: "AI", denied: "ユーザーだけ" },
     { do: stop, by: "ユーザー", expect: { status: "止まった" } },
     { do: succeed, by: "AI", denied: "やっているときだけ" },
   ],
   "アプリを閉じたら、止まったことにする": [
-    { do: initial, by: "ユーザー", input: "質問" },
+    { do: initial, by: "ユーザー", input: "依頼" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: fail, by: "アプリ", input: "アプリを閉じた", expect: { status: "止まった" } },
   ],
   "作業を進めるのは決まった人だけ": [
-    { do: initial, by: "AI", input: "Action Item（読むだけ）", denied: "ユーザーか、Action Item から始めるアプリだけ" },
+    { do: initial, by: "AI", input: "Action Item", denied: "ユーザーか、Action Item から始めるアプリだけ" },
   ],
   "作業の段階を進めるのは決まった人だけ": [
-    { do: initial, by: "ユーザー", input: "PR を直す" },
+    { do: initial, by: "アプリ", input: "Action Item" },
     { do: start, by: "AI", input: "続けられる", denied: "アプリだけ" },
     { do: start, by: "アプリ", input: "続けられる" },
     { do: succeed, by: "アプリ", denied: "AI だけ" },
@@ -327,7 +311,7 @@ export const scenarios = {
     { do: interrupt, by: "アプリ", denied: "やっているときだけ" },
   ],
   "やり遂げられるのは、やっているときだけ": [
-    { do: initial, by: "ユーザー", input: "質問" },
+    { do: initial, by: "ユーザー", input: "依頼" },
     { do: succeed, by: "AI", denied: "やっているときだけ" },
     { do: fail, by: "AI", input: "うまくいかなかった", denied: "やっている・判断中のときだけ" },
   ],

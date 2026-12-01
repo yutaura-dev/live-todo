@@ -41,8 +41,6 @@ export const PlanRow = Schema.Struct({
   turn: Schema.NullOr(Schema.Literals(["番が来ている", "番待ち", "済んだ", "やらない"])),
   completes: Schema.Boolean,
   how: Schema.NullOr(Schema.Literals(["human", "claude", "condition", "write", "decision"])),
-  /** Claude Code に任せる Action Item が、読むだけか直すか（自分でやったときのボタンの言葉を変える）。ほかの Action Item は null */
-  agentTools: Schema.NullOr(Schema.Literals(["読むだけ", "直す"])),
   options: Schema.Array(Schema.String),
   chosen: Schema.NullOr(Schema.Number),
   added: Schema.Boolean,
@@ -87,7 +85,6 @@ export const AgentRunView = Schema.Struct({
   id: Schema.String,
   request: Schema.String,
   status: Schema.Literals(["待ち行列", "やっている", "判断中", "終わった", "止まった", "取り消した"]),
-  tools: Schema.Literals(["読むだけ", "直す"]),
   trigger: Schema.Literals(["ユーザーが頼んだ", "Action Item から"]),
   actionItemId: Schema.NullOr(Schema.String),
   result: Schema.NullOr(Schema.String),
@@ -328,9 +325,8 @@ export const InboxCommand = Schema.Union([
   /** shown: 押したときに画面が見せていたチェックリスト（見せたあとに変わっていたら、書き込まずに見せ直す） */
   Schema.TaggedStruct("ConfirmCompletion", { taskId: Id, shown: Schema.Array(Schema.Struct({ id: Id, checked: Schema.Boolean, target: Schema.String, operation: Schema.String })) }),
   Schema.TaggedStruct("EffectAction", { taskId: Id, effectId: Id, action: Schema.Literals(["check", "uncheck", "retry"]) }),
+  /** Claude Code に依頼する（調べる・直す・PR にするのどれでも。ADR-0027） */
   Schema.TaggedStruct("AskAgent", { taskId: Id, request: AgentRequestText }),
-  /** Task の事実の PR を直すよう頼む（作業場所で直して手元で commit する。push はしない） */
-  Schema.TaggedStruct("FixPullRequest", { taskId: Id, factId: Id, request: AgentRequestText }),
   Schema.TaggedStruct("RequestAgent", { taskId: Id, itemId: Id }),
   Schema.TaggedStruct("StopAgent", { id: Id }),
   Schema.TaggedStruct("CancelAgent", { id: Id }),

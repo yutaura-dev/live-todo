@@ -9,7 +9,6 @@ export const agentRunViewOf = (run: AgentRun): AgentRunView => ({
   id: run.id,
   request: run.request,
   status: run.status,
-  tools: run.tools,
   trigger: run.trigger,
   actionItemId: run.actionItemId,
   result: run.result,

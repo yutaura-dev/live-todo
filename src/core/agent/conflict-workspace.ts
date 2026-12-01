@@ -6,6 +6,7 @@ import {
   gitEnv,
   gitPushEnv,
   trustedCommitCommands,
+  trustedCommitBySha,
   hasConflictMarkers,
   isSafeRef,
   trustedGitArgs,
@@ -49,11 +50,13 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
   commit(
     cwd: string,
     conflicted: ReadonlyArray<string>,
-    options?: { anyChanges?: boolean; message?: string; repository?: string; headRef?: string; headSha?: string },
+    options?: { anyChanges?: boolean; message?: string; repository?: string; headRef?: string; headSha?: string; bySha?: boolean },
   ): Effect.Effect<{ commitSha: string; diff: string; changed?: ReadonlyArray<{ path: string; binary: boolean; verified: boolean }> }, ConflictWorkspaceError>;
   /** ユーザーが承認したあとだけ呼ぶ。PR のブランチが直し始めたときから動いていたら push しない（force はしない） */
   /** commitSha: 承認画面で見せた commit。その commit を名指しで push する */
   push(cwd: string, repository: string, headRef: string, expectedHeadSha: string, commitSha: string, token: string): Effect.Effect<void, ConflictWorkspaceError>;
+  /** ユーザーが承認したあとだけ呼ぶ。承認した commit を、まだない新しいブランチに push する（PR を作るため。あるブランチは上書きしない） */
+  pushNewBranch(cwd: string, repository: string, branch: string, expectedParentSha: string, commitSha: string, token: string): Effect.Effect<void, ConflictWorkspaceError>;
 }>()("live-todo/core/agent/ConflictWorkspace") {
   static readonly layer = (root: string) =>
     Layer.effect(
@@ -123,7 +126,7 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
         const commit = Effect.fn("ConflictWorkspace.commit")(function* (
           cwd: string,
           conflicted: ReadonlyArray<string>,
-          options?: { anyChanges?: boolean; message?: string; repository?: string; headRef?: string; headSha?: string },
+          options?: { anyChanges?: boolean; message?: string; repository?: string; headRef?: string; headSha?: string; bySha?: boolean },
         ) {
           if (options?.anyChanges === true) {
             if (options.repository === undefined || options.headRef === undefined || options.headSha === undefined) {
@@ -131,6 +134,12 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
             }
             const trustedGitDir = trustedGitDirOf(cwd);
             yield* fs.remove(trustedGitDir, { recursive: true }).pipe(Effect.ignore);
+            if (options.bySha === true) {
+              const bySha = trustedCommitBySha({ repository: options.repository, trustedGitDir, workTree: cwd, headSha: options.headSha, message: options.message ?? "修正" });
+              yield* text(bySha.init[0], bySha.init[1], "取り出したときの commit を取り直せない", baseEnv);
+              yield* text(bySha.fetch[0], bySha.fetch[1], "取り出したときの commit を取り直せない", baseEnv);
+              yield* text(bySha.setHead[0], bySha.setHead[1], "取り出したときの commit を取り直せない", baseEnv);
+            }
             const commands = trustedCommitCommands({
               repository: options.repository,
               trustedGitDir,
@@ -139,7 +148,7 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
               headSha: options.headSha,
               message: options.message ?? "修正",
             });
-            yield* text(commands.clone[0], commands.clone[1], "PR のブランチを取り直せない", baseEnv);
+            if (options.bySha !== true) yield* text(commands.clone[0], commands.clone[1], "PR のブランチを取り直せない", baseEnv);
             yield* text(commands.readTree[0], commands.readTree[1], "PR のブランチを読み込めない", baseEnv);
             yield* text(commands.add[0], commands.add[1], "変更を登録できない", baseEnv);
             const staged = yield* git(cwd, ["diff", "--cached", "--name-only"], "変更を読めない");
@@ -199,7 +208,21 @@ export class ConflictWorkspace extends Context.Service<ConflictWorkspace, {
           if (code !== 0) return yield* new ConflictWorkspaceError({ message: `push できない（終了コード ${code}）。トークンに PR のブランチへ書き込む権限があるか確かめてください` });
         });
 
-        return ConflictWorkspace.of({ prepare, commit, push });
+        const pushNewBranch = Effect.fn("ConflictWorkspace.pushNewBranch")(function* (cwd: string, repository: string, branch: string, expectedParentSha: string, commitSha: string, token: string) {
+          if (!isSafeRef(branch)) return yield* new ConflictWorkspaceError({ message: "ブランチ名に使えない文字がある" });
+          const parent = (yield* git(cwd, ["rev-parse", `${commitSha}^1`], "承認した commit が見つからない。もう一度頼んでください")).trim();
+          if (parent !== expectedParentSha) return yield* new ConflictWorkspaceError({ message: "承認した commit が、取り出したときの commit から作られていない" });
+          const url = `https://github.com/${repository}.git`;
+          const env = { ...baseEnv, ...gitPushEnv(token) };
+          const remote = (yield* git(cwd, ["ls-remote", url, `refs/heads/${branch}`], "ブランチを確かめられない", env)).trim();
+          if (remote !== "") return yield* new ConflictWorkspaceError({ message: `${branch} はもうあるので、上書きしない` });
+          const code = yield* spawner
+            .exitCode(ChildProcess.make("git", trustedGitArgs(yield* gitDirFor(cwd), cwd, ["push", "--no-verify", url, `${commitSha}:refs/heads/${branch}`]), { env, extendEnv: false }))
+            .pipe(Effect.mapError(fail("push できない")));
+          if (code !== 0) return yield* new ConflictWorkspaceError({ message: `push できない（終了コード ${code}）。トークンにリポジトリへ書き込む権限があるか確かめてください` });
+        });
+
+        return ConflictWorkspace.of({ prepare, commit, push, pushNewBranch });
       }),
     );
 }

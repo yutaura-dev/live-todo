@@ -63,3 +63,41 @@ describe("TaskPanel の履歴", () => {
     assert.match(cells[0] ?? "", /11\/28/);
   });
 });
+
+describe("TaskPanel の Claude Code の答え", () => {
+  const withAnswer = (result: string): TaskView => ({
+    ...task,
+    agentRuns: [{ id: "r1", request: "分岐を消して", status: "終わった", trigger: "ユーザーが頼んだ", actionItemId: null, result, stopReason: null, progress: [], createdAt: "2026-11-28T09:00:00.000Z" }],
+  });
+
+  it("答えを Markdown として、見出し・箇条書き・コードの形で表示する", () => {
+    const { container } = render(<TaskPanel task={withAnswer("## わかったこと\n\n- `schoolbook_series.rb` を直す\n\n```ruby\nrevision = 2025\n```")} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+
+    screen.getByRole("heading", { name: "わかったこと" });
+    assert.strictEqual(container.querySelector("li code")?.textContent, "schoolbook_series.rb");
+    assert.strictEqual(container.querySelector("pre code")?.textContent, "revision = 2025\n");
+  });
+
+  it("答えの中の HTML は要素にしない（PR の本文などから仕込まれた script を動かさない）", () => {
+    const { container } = render(<TaskPanel task={withAnswer("<script>alert(1)</script><b>太字</b>")} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+
+    assert.isNull(container.querySelector("script"));
+    assert.isNull(container.querySelector("b"));
+  });
+
+  it("答えの中の画像は読み込まず、代わりの文字だけを出す（開いたことを外部に知られないため）", () => {
+    const { container } = render(<TaskPanel task={withAnswer("![図](https://evil.example/track.png)")} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+
+    assert.isNull(container.querySelector(".ui-markdown img"));
+    assert.notInclude(container.innerHTML, "evil.example");
+    screen.getByText("[画像: 図]");
+  });
+
+  it("答えの中のリンクは画面を移らず、新しいウィンドウとして開こうとする（開いてよいかは main が決める）", () => {
+    render(<TaskPanel task={withAnswer("[PR](https://github.com/acme/app/pull/1)")} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+
+    const link = screen.getByRole("link", { name: "PR" });
+    assert.strictEqual(link.getAttribute("target"), "_blank");
+    assert.strictEqual(link.getAttribute("rel"), "noreferrer");
+  });
+});
