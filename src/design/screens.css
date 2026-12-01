@@ -199,7 +199,10 @@
   font-weight: var(--fw-bold);
 }
 
+/* スクロールする列は position: relative にして、中の絶対配置の要素（読み上げ用に隠した文字など）の位置の基準にする。
+   基準がないと画面全体を基準に一覧の奥へ置かれ、ページごとスクロールしてナビ・一覧・詳細がまとめて上にずれるため */
 .ui-main {
+  position: relative;
   min-inline-size: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
@@ -213,6 +216,7 @@
 }
 
 .ui-inspector {
+  position: relative;
   min-inline-size: 0;
   overflow-y: auto;
   border-inline-start: 1px solid var(--c-rule);
