@@ -2,7 +2,7 @@ import { DateTime, Effect, Option, Schema } from "effect";
 import { SlackClient, type SlackCanvas, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
 import { type InboxKind, inboxItemsFrom, type SlackInboxItem } from "../../../sources/slack/slack-inbox.js";
 import { makeSlackSavedBinding, type SlackSavedCursor, type SlackSavedItem, SlackSavedCursorSchema } from "../../../sources/slack/slack-saved.js";
-import { mentionedIds, readableSlackText, slackTitleLine } from "../../../sources/slack/slack-text.js";
+import { mentionedIds, mentionsGroup, readableSlackText, slackTitleLine } from "../../../sources/slack/slack-text.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 
 const STATES: Record<SlackSavedItem["todoState"], string> = { to_do: "To-do", saved: "Saved", completed: "完了にした" };
@@ -241,7 +241,8 @@ export const fetchSlackInbox = (origin: string, workspace: string, cursor: Inbox
     const within = (query: string) => searchAll(`${query} after:${since}`);
     const sources = {
       mentions: yield* within(`<@${me.userId}>`),
-      groupMentions: (yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`))).flat(),
+      // 検索の結果をそのまま使わない理由: <!subteam^ID> での検索は、そのグループへのメンションのない投稿まで返した（ADR-0010）
+      groupMentions: (yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`).pipe(Effect.map((matches) => matches.filter((match) => mentionsGroup(match.text, group.id)))))).flat(),
       dms: yield* within("to:me"),
       mine: yield* within("from:me"),
       threads: yield* within("is:thread"),

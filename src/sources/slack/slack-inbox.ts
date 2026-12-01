@@ -4,7 +4,7 @@ import type { SourceAdapter } from "../../core/sync/source-adapter.js";
 import type { SourceChange } from "../../core/sync/source-change.js";
 import type { SourceBinding } from "../../core/sync/sync-source.js";
 import { SlackClient, type SlackClientError, type SlackSearchMatch } from "./slack-client.js";
-import { mentionedIds, slackTitleLine } from "./slack-text.js";
+import { mentionedIds, mentionsGroup, slackTitleLine } from "./slack-text.js";
 
 export type InboxKind = "mention" | "group_mention" | "dm" | "thread_reply";
 
@@ -160,7 +160,8 @@ export const makeSlackInboxBinding = Effect.fnUntraced(function* (options: { acc
 
         const sources: InboxSources = {
           mentions: yield* within(`<@${me.userId}>`),
-          groupMentions: (yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`))).flat(),
+          // 検索の結果をそのまま使わない理由: <!subteam^ID> での検索は、そのグループへのメンションのない投稿まで返した（ADR-0010）
+          groupMentions: (yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`).pipe(Effect.map((matches) => matches.filter((match) => mentionsGroup(match.text, group.id)))))).flat(),
           dms: yield* within("to:me"),
           mine: yield* within("from:me"),
           threads: yield* within("is:thread"),
