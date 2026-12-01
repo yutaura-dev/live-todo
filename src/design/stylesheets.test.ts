@@ -53,3 +53,16 @@ describe("長い語の折り返し", () => {
     assert.match(declarationsOf(screens, ".ui-fact-text"), /overflow-wrap:\s*anywhere/);
   });
 });
+
+describe("分かれ道の選択肢の幅", () => {
+  // 選択肢の名前は Generation が書く文で長くなる。ボタンは折り返さない（.ui-button の nowrap）ので、そのままだと選択肢の枠ごと右の panel の外へ押し広げる
+  it("選択肢を選ぶボタンは、長い名前を折り返す", () => {
+    const screens = readFileSync("src/design/screens.css", "utf8");
+    assert.match(declarationsOf(screens, ".ui-option-choose"), /white-space:\s*normal/);
+  });
+
+  it("選択肢の枠は、中身の幅に押し広げられず panel の幅に収まる", () => {
+    const screens = readFileSync("src/design/screens.css", "utf8");
+    assert.match(declarationsOf(screens, ".ui-option"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  });
+});
