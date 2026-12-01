@@ -38,6 +38,9 @@ export const factMaterialOf = (item: SourceItem): FactMaterial => ({ ...factCont
 /** 自分で To-do・Saved にした事実か（アプリが書いた行で見分ける。どの Source でも、自分で残したものは同じに扱う） */
 export const isSelfSaved = (item: SourceItem) => item.latest.fact.trusted.some((line) => line.key === "あなたが残した" && line.value === "あり");
 
+/** 自分で残した To-do・Saved を、もう完了にしたか（routing.spec: 完了にしたものからは新しい Task を作らない） */
+export const isCompletedSaved = (item: SourceItem) => isSelfSaved(item) && item.latest.fact.trusted.some((line) => line.key === "状態" && line.value === "完了にした");
+
 const NEARBY_HOURS = 1;
 const NEARBY_LIMIT = 10;
 

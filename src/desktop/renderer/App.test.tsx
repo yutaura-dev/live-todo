@@ -52,6 +52,7 @@ const platforms: { [use in keyof AiSettingsView["uses"]]: AiSettingsView["uses"]
 const settingsWith = (status: AiSettingsView["status"], problem: AiSettingsView["problem"] = null): AiSettingsView => ({
   status,
   problem,
+  profile: "",
   uses: {
     decisions: { selected: status === "初期設定中" ? null : { platform: "openai-decisions", model: "gpt-6-luna" }, platforms: platforms.decisions },
     generation: { selected: status === "初期設定中" ? null : { platform: "anthropic", model: "claude-sonnet-5-5" }, platforms: platforms.generation },

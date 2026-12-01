@@ -76,7 +76,9 @@ export const handleAiCommand = (raw: unknown) =>
       Effect.matchEffect({
         onFailure: () => Effect.succeed({ ok: false, reason: "操作の形が正しくありません" } as const),
         onSuccess: (command) =>
-          settings.configure(command.use, {
+          command._tag === "DescribeYourself"
+            ? settings.describeYourself(command.text)
+            : settings.configure(command.use, {
             platform: command.platform,
             ...(command.model === undefined ? {} : { model: command.model }),
             ...(command.apiKey === undefined ? {} : { apiKey: Redacted.make(command.apiKey) }),

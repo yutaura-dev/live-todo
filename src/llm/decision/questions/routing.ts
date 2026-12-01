@@ -12,14 +12,14 @@ const TRUST = "入力のうち appLines は live-todo が書いた信頼でき�
 /** 判定 1 の手前: この事実は、自分に何か作業を求めているか。低ければ、事実として持つだけにして Generation（作業の切り出し）を呼ばない */
 export const factRequestsWorkQuestion = defineQuestion({
   purpose: "routing.fact-requests-work",
-  version: 2,
+  version: 4,
   input: Schema.Struct({ fact: FactContent }),
   decisions: () => ({
     requestsWork: Decision.probability({
-      instructions: `この事実（Source Item）は、ユーザー本人に何かの作業（返信・レビュー・作業・判断・手続き）を求めているか。${TRUST}`,
+      instructions: `この事実（Source Item）は、ユーザー本人に何かの作業（返信・レビュー・作業・判断・手続き）を求めているか。アプリが書いた行に「あなたの〜での名前」「あなたのメールアドレス」「あなたについて」があれば、それがユーザー本人で、名指し・宛先・担当がほかの人なら、ほかの人への依頼として読む。${TRUST}`,
       criteria: {
         true: "ユーザー本人が何かをする必要がある（明示の依頼文がなくても、招待への返事・PR の取り込み・申請の承認のように、本人の対応を待っているものを含む）",
-        false: "知らせ・共有だけ、ほかの人への依頼、すでに済んでいる",
+        false: "知らせ・共有だけ、ほかの人への依頼（本人は cc・Cc・念のための共有）、すでに済んでいる",
       },
     }),
   }),
@@ -73,12 +73,12 @@ export const workOutlivesTaskQuestion = defineQuestion({
 /** 判定 3: どの Task の計画にも入らない作業ごとに、自分が新しく行動する必要があるか。識別子（URL・スレッド）は渡さない */
 export const workNeedsNewActionQuestion = defineQuestion({
   purpose: "routing.work-needs-new-action",
-  version: 2,
+  version: 3,
   input: Schema.Struct({ work: Work, fact: FactContent }),
   decisions: () => ({
     needsAction: Decision.probability({
-      instructions: `この作業（work）のために、ユーザー本人が新しく行動する必要があるか（fact はその作業が出てきた事実）。作業の書き方ではなく、事実から、その作業が本人に向けられているか（全員あての依頼でも、本人が条件に当てはまるなら向けられている）・本人がしないと進まないかで決める。${TRUST}`,
-      criteria: { true: "本人が行動しないと進まない", false: "本人の行動は要らない（知らせだけ・ほかの人の作業・もう済んだ）" },
+      instructions: `この作業（work）のために、ユーザー本人が新しく行動する必要があるか（fact はその作業が出てきた事実）。作業の書き方ではなく、事実から、その作業が本人に向けられているか（全員あての依頼でも、本人が条件に当てはまるなら向けられている）・本人がしないと進まないかで決める。アプリが書いた行に「あなたの〜での名前」「あなたのメールアドレス」「あなたについて」があれば、それがユーザー本人で、名指し・宛先・担当がほかの人なら、ほかの人の作業として読む。${TRUST}`,
+      criteria: { true: "本人が行動しないと進まない", false: "本人の行動は要らない（知らせだけ・ほかの人の作業（本人は cc・Cc・念のための共有）・もう済んだ）" },
     }),
   }),
 });

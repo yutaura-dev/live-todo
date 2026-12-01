@@ -14,6 +14,7 @@ describe("AiSettingsStore（AI 設定を 1 つ保存する）", () => {
         status: "初期設定中" as const,
         uses: { decisions: { platform: "azure-openai", model: "my-deployment" }, generation: null, agent: null },
         problem: null,
+        profile: "移行チームのリードではない",
       };
       yield* store.save(settings);
       assert.deepStrictEqual(yield* store.load(), settings);

@@ -13,6 +13,7 @@ import { slackLoginLive } from "./sources/slack-login-live.js";
 import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, opensExternally, recurringOnce, routeOnce, syncOnce } from "./ipc.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { SyncRunner } from "./sources/sync-runner.js";
+import { AccountService } from "./sources/account-service.js";
 import { WriteProvider } from "./writes/write-provider.js";
 import { ConditionChecker } from "./watch/condition-checker.js";
 import { InvolvedProvider } from "./watch/involved.js";
@@ -174,6 +175,12 @@ app.whenReady().then(async () => {
     Effect.gen(function* () {
       yield* (yield* SyncRunner).recover();
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("取り込みの後始末ができなかった", cause))),
+  );
+  // 表示名を持つ前に足した Slack に、表示名を覚えさせる（AI に、事実の中の誰が自分かを渡すため。routing.spec）。取れなくても止めない
+  runtime.runFork(
+    Effect.gen(function* () {
+      yield* (yield* AccountService).fillSlackNames();
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("Slack の表示名を取れなかった", cause))),
   );
   runtime.runFork(
     Effect.gen(function* () {

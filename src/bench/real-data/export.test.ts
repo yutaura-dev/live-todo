@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { makeAnonymizer } from "./anonymize.js";
-import { callIndexOf, caseFromDecisionInput } from "./export.js";
+import { callIndexOf, caseFromDecisionInput, factCaseFrom } from "./export.js";
 
 const kept = {
   id: "s1",
@@ -24,6 +24,26 @@ describe("caseFromDecisionInput（手元に残した判定の材料から、ベ�
   it("置き換え漏れの固有名が残るなら、ケースにしない", () => {
     const made = caseFromDecisionInput(kept, { call: 0, id: "bel-real-91", expected: "紐づけない", split: "dev", rationale: "x" }, makeAnonymizer({ replace: [], people: [], self: [], sensitive: ["ops-room"] }));
     assert.deepStrictEqual(made, { ok: false, leaks: ["ops-room"] });
+  });
+});
+
+describe("factCaseFrom（呼び出しに残った事実の材料から、事実だけを聞く問いのケースを作る）", () => {
+  const extract = {
+    ...kept,
+    calls: [{ role: "Generation", purpose: "routing.extract-work", version: 4, fields: { fact: "f" }, answers: { output: { _tag: "Answered", probabilities: {} } }, output: null }],
+  };
+
+  it("事実の材料（識別子は落とす）に、あなたの名前の行を足して、指した問いのケースにする。足した行の名前も匿名化する", () => {
+    const made = factCaseFrom(extract, { call: 0, as: "routing.fact-requests-work", youLines: ["あなたの Slack での名前: @hanako-s"], id: "req-real-01", expected: "事実として持つだけ", split: "dev", rationale: "cc" }, makeAnonymizer({ replace: [["#ops-room", "#ops"]], people: ["hanako-s"], self: [] }));
+    assert.strictEqual(made.ok, true);
+    if (!made.ok) return;
+    assert.strictEqual(made.value.benchmark, "routing.fact-requests-work");
+    assert.deepStrictEqual(made.value.case.input, { fact: { source: "slack", kind: "Slack の会話", title: "#ops: member-a", appLines: ["あなたの Slack での名前: @member-a"], external: [] } });
+  });
+
+  it("事実の材料を持たない呼び出しからは作らない", () => {
+    const made = factCaseFrom({ ...kept, calls: [{ ...extract.calls[0]!, fields: {} }] }, { call: 0, as: "routing.fact-requests-work", youLines: [], id: "x", expected: "x", split: "dev", rationale: "x" }, makeAnonymizer({ replace: [], people: [], self: [] }));
+    assert.deepStrictEqual(made, { ok: false, leaks: [] });
   });
 });
 

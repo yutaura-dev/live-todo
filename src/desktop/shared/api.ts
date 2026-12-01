@@ -398,6 +398,8 @@ export const AiSettingsView = Schema.Struct({
   status: Schema.Literals(["初期設定中", "使える", "使えない"]),
   problem: Schema.NullOr(Schema.Struct({ use: Schema.Literals(["Decisions", "Generation", "Agent"]), reason: Schema.String })),
   uses: Schema.Struct({ decisions: AiUseView, generation: AiUseView, agent: AiUseView }),
+  /** あなたについて（AI に渡す材料に添える。ai-settings.spec の describeYourself） */
+  profile: Schema.String,
 });
 export type AiSettingsView = typeof AiSettingsView.Type;
 
@@ -405,13 +407,17 @@ export type AiSettingsView = typeof AiSettingsView.Type;
  * model: 候補から選んだか入れたモデル名（Azure ではデプロイメント名）。
  * apiKey・endpoint: 画面で入れた認証情報（main に渡したら、確かめて通ったときだけ預かる。入れていなければ預かっているもので確かめる）
  */
-export const AiCommand = Schema.TaggedStruct("ConfigureAi", {
-  use: Schema.Literals(["decisions", "generation", "agent"]),
-  platform: Id,
-  model: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
-  apiKey: Schema.optional(SecretText),
-  endpoint: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-});
+export const AiCommand = Schema.Union([
+  Schema.TaggedStruct("ConfigureAi", {
+    use: Schema.Literals(["decisions", "generation", "agent"]),
+    platform: Id,
+    model: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
+    apiKey: Schema.optional(SecretText),
+    endpoint: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+  }),
+  /** あなたについてを書き直す（500 字を超えたら main が断る。ここでは大きすぎるものだけ弾く） */
+  Schema.TaggedStruct("DescribeYourself", { text: Schema.String.check(Schema.isMaxLength(5000)) }),
+]);
 export type AiCommand = typeof AiCommand.Type;
 
 /**

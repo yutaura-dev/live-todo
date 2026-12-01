@@ -19,6 +19,8 @@ export const AiSettings = Schema.Struct({
   status: Schema.Literals(["初期設定中", "使える", "使えない"]),
   uses: Schema.Struct({ decisions: Schema.NullOr(Choice), generation: Schema.NullOr(Choice), agent: Schema.NullOr(Choice) }),
   problem: Schema.NullOr(AiProblem),
+  /** あなたについて（ユーザーが書いた。AI に渡す材料に添える）。持つ前に保存した設定は空として読む */
+  profile: Schema.optionalKey(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
 });
 export type AiSettings = typeof AiSettings.Type;
 
@@ -28,7 +30,19 @@ export class AiSettingsDenied extends Schema.TaggedError<AiSettingsDenied>()("Ai
 
 const guard = (operation: string) => (holds: boolean, reason: string) => (holds ? Effect.void : Effect.fail(new AiSettingsDenied({ operation, reason })));
 
-export const initialSettings: AiSettings = { status: "初期設定中", uses: { decisions: null, generation: null, agent: null }, problem: null };
+export const initialSettings: AiSettings = { status: "初期設定中", uses: { decisions: null, generation: null, agent: null }, problem: null, profile: "" };
+
+/** あなたについての上限（AI に毎回渡すので。ai-settings.spec の describeYourself） */
+export const PROFILE_MAX_CHARS = 500;
+
+/** あなたについてを書く・書き直す（前後の空白は落とす。空にすれば渡さない） */
+export const describeYourself = Effect.fn("AiSettings.describeYourself")(function* (settings: AiSettings, actor: AiSettingsActor, text: string) {
+  const ensure = guard("describeYourself");
+  const profile = text.trim();
+  yield* ensure(actor.kind === "user", "ユーザーだけ");
+  yield* ensure(profile.length <= PROFILE_MAX_CHARS, "500 字以内のときだけ（AI に毎回渡すので）");
+  return { ...settings, profile };
+});
 
 export type AiModel = "選んだ・入れた" | "要らない" | "ない";
 export type AiCredential = "預かっている" | "いま入れた" | "要らない" | "ない" | "Azure 以外のエンドポイント" | "預けられない";
@@ -57,7 +71,7 @@ export const configure = Effect.fn("AiSettings.configure")(function* (
   if (!complete) return { ...settings, uses };
   // 通らなかった使い道が残っているのに使えるに戻すと、次に呼ぶまで黙って動いてしまう
   if (settings.status === "使えない" && settings.problem !== null && USE_KEY[settings.problem.use] !== use) return { ...settings, uses };
-  return { status: "使える" as const, uses, problem: null };
+  return { ...settings, status: "使える" as const, uses, problem: null };
 });
 
 /** 認証が通らなかった（呼んだら断られた）。直すまで、アプリ全体を使えない */

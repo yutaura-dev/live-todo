@@ -192,6 +192,16 @@ describe("AiSettingsService（AI 設定を確かめて保存し、使える AI �
     }).pipe(Effect.provide(layerWith())));
 });
 
+describe(specOf(Spec.describeYourself) + "（あなたについてを保存して、画面に見せる）", () => {
+  it.effect("書いたあなたについてを保存し、画面に返す。500 字を超えたら保存しない", () =>
+    Effect.gen(function* () {
+      const service = yield* AiSettingsService;
+      const saved = yield* service.describeYourself("移行チームのリードではない");
+      const tooLong = yield* service.describeYourself("あ".repeat(501));
+      assert.deepStrictEqual([saved.ok ? saved.value.profile : saved, tooLong.ok, (yield* service.view()).profile], ["移行チームのリードではない", false, "移行チームのリードではない"]);
+    }).pipe(Effect.provide(layerWith())));
+});
+
 describe(specOf(Spec.configure) + "（API キーを画面で受け取り、預かる）", () => {
   it.effect(specOf(Spec.configure, "認証情報を預かっているか、いま入れたときだけ（認証情報の要らない AI は除く）"), () => {
     const calls: Array<Call> = [];
