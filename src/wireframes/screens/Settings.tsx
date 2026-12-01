@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Box, Button, Mark, SourceMarks } from "../parts.js";
 import { AppFrame, ScreenHead, type View } from "./AppFrame.js";
+import { AiCostsSection } from "./AiCosts.js";
 
 /**
  * AI の使い道（specs/ai-settings.spec.ts）。3 つの違いは役割で、確かさの段ではない。
@@ -128,7 +129,7 @@ const RECURRING = [
   { title: "週報を書く", rule: "毎週金曜日・当日に作る・期日なし", next: "止めている（11 月 21 日の週まで作った）", status: "止めている" as const },
 ];
 
-const SECTIONS = ["AI", "自動でやってよい範囲", "アカウント", "定期の Task"] as const;
+const SECTIONS = ["AI", "AI の費用", "自動でやってよい範囲", "アカウント", "定期の Task"] as const;
 
 /**
  * 設定。1 つの長い画面に並べ、左の目次で飛ぶ。
@@ -239,6 +240,7 @@ export function Settings(props: { roles?: AiRole[]; annotate?: boolean; onNaviga
 
           {!setup && (
             <>
+              <AiCostsSection marks={false} heading={<M n={9} />} />
               <AutonomyPolicy mark={<M n={3} />} />
               <Accounts mark={<M n={4} />} troubleMark={<M n={5} />} />
               <section id="wf-settings-定期の Task" className="wf-section" aria-labelledby="wf-s-recurring">
@@ -466,6 +468,7 @@ export const SETTINGS_NOTES = [
   { n: 6, text: "困っているアカウントの数を目次に出す。長い画面を下までスクロールしなくても、直すものがあると分かるように" },
   { n: 7, text: "決まりごとに、次にいつ何を作るかを出す（決まりの文だけでは、次の回がいつかを頭で数えないと分からない）。足す・直すは［定期の Task］のダイアログ" },
   { n: 8, text: "AI に渡すあなたの情報（ai-settings.spec の describeYourself）。アカウントごとの名前は、つないだときに分かったものを自動で渡すので、見せるだけ。役割・担当は自分で書く（cc で名前が挙がっただけなのに担当と読み違える、などを防ぐ）。AI に毎回渡すので 500 字まで" },
+  { n: 9, text: "AI にかかった費用の概算（Decisions と Generation。Agent は含まない）。AI の設定のすぐ下に置き、どの AI を選ぶかを費用と見比べて決められるようにする。中身の出し分けは「設定/AI の費用」" },
 ];
 
 export const SETUP_NOTES = [

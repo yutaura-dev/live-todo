@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
 import { ScreenHead } from "../../design/AppShell.js";
 import { Button, Icon, Pill, Problem, Spinner } from "../../design/components.js";
-import type { AccountCommand, AccountReply, AccountView, AiCommand, AiPlatformView, AiSettingsView, AutonomyView, InboxCommand, Reply } from "../shared/api.js";
+import type { AccountCommand, AccountReply, AccountView, AiCommand, AiCostPeriod, AiCostView, AiPlatformView, AiSettingsView, AutonomyView, InboxCommand, Reply } from "../shared/api.js";
 import { Accounts, needsAttention } from "./Accounts.js";
+import { AiCosts } from "./AiCosts.js";
 import { Autonomy } from "./Autonomy.js";
 
 const ROLES = [
@@ -11,7 +12,7 @@ const ROLES = [
   { use: "agent", name: "Agent", description: "調査や修正などの込み入った作業" },
 ] as const;
 
-const SECTIONS = ["AI", "自動でやってよい範囲", "アカウント"] as const;
+const SECTIONS = ["AI", "AI の費用", "自動でやってよい範囲", "アカウント"] as const;
 
 type UseView = AiSettingsView["uses"]["decisions"];
 const credentialOf = (view: UseView, platformId: string | undefined) => view.platforms.find((platform) => platform.id === platformId)?.credential ?? null;
@@ -27,6 +28,8 @@ export function Settings(props: {
   autonomy?: ReadonlyArray<AutonomyView>;
   onInbox: (command: InboxCommand) => Promise<string | null>;
   onAccount: (command: AccountCommand) => Promise<Reply<AccountReply>>;
+  /** AI の費用を読む（渡さなければ、費用の節を出さない） */
+  onCosts?: (period: AiCostPeriod) => Promise<Reply<AiCostView>>;
 }) {
   const { settings } = props;
   const aiSection = useRef<HTMLElement>(null);
@@ -115,6 +118,7 @@ export function Settings(props: {
           </section>
           {!setup && (
             <>
+              {props.onCosts !== undefined && <AiCosts load={props.onCosts} />}
               <Autonomy rows={props.autonomy ?? []} onInbox={props.onInbox} />
               <Accounts accounts={props.accounts} onCommand={props.onInbox} onAccount={props.onAccount} />
             </>

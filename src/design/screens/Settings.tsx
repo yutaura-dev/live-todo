@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AppShell, ScreenHead, type View } from "../AppShell.js";
 import { Button, Icon, Menu, Pill, Problem, SourceMarks, Spinner } from "../components.js";
+import { AI_COST_CASES, AiCostsBody } from "./AiCosts.js";
 
 /**
  * AI の使い道（specs/ai-settings.spec.ts）。3 つの違いは役割で、確かさの段ではない。
@@ -108,7 +109,7 @@ const ACCOUNTS: AccountRow[] = [
   { source: "notion", label: "会社の Notion", who: "acme", status: "外した", detail: "11 月 20 日に外した。取り込んだ事実と Task は残っています" },
 ];
 
-const SECTIONS = ["AI", "自動でやってよい範囲", "アカウント"] as const;
+const SECTIONS = ["AI", "AI の費用", "自動でやってよい範囲", "アカウント"] as const;
 
 /**
  * 設定。1 つの長い画面に並べ、左の目次で飛ぶ。
@@ -120,6 +121,7 @@ export function Settings(props: { roles?: AiRole[]; onNavigate?: (view: View) =>
   const ready = roles.filter((role) => role.choice !== null && role.check === undefined).length;
   const broken = roles.find((role) => role.problem !== null);
   const setup = ready < roles.length && broken === undefined;
+  const [costPeriod, setCostPeriod] = useState(AI_COST_CASES.ふだん.period);
   const troubles = ACCOUNTS.filter((account) => account.status === "つなぎ直しが要る" || account.trouble !== undefined).length;
   return (
     <AppShell current="設定" locked={setup || broken !== undefined} {...(props.onNavigate ? { onNavigate: props.onNavigate } : {})}>
@@ -187,6 +189,7 @@ export function Settings(props: { roles?: AiRole[]; onNavigate?: (view: View) =>
           </section>
           {!setup && (
             <>
+              <AiCostsBody id="ui-settings-AI の費用" period={costPeriod} onPeriod={setCostPeriod} data={AI_COST_CASES.ふだん.data} />
               <AutonomyPolicy />
               <Accounts />
             </>

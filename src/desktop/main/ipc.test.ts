@@ -49,6 +49,23 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       assert.deepStrictEqual(yield* handleQuery({ _tag: "Task" }), { ok: false, reason: "読み出しの形が正しくありません" });
     }).pipe(Effect.provide(layer)));
 
+  it.effect("AI の費用は、期間を確かめてから、その期間の内訳を返す（Decisions と Generation だけ）", () =>
+    Effect.gen(function* () {
+      const reply = yield* handleQuery({ _tag: "AiCosts", period: "今月" });
+      assert.deepStrictEqual(reply.ok ? (reply.value as { from: string; to: string; uses: Array<{ use: string }> }) : reply, {
+        period: "今月",
+        from: "2026-11-01",
+        to: "2026-11-28",
+        totalUsd: 0,
+        excludesUnpriced: false,
+        uses: [
+          { use: "Decisions", calls: 0, usd: 0, excludesUnpriced: false, rows: [] },
+          { use: "Generation", calls: 0, usd: 0, excludesUnpriced: false, rows: [] },
+        ],
+      } as never);
+      assert.deepStrictEqual(yield* handleQuery({ _tag: "AiCosts", period: "去年" }), { ok: false, reason: "読み出しの形が正しくありません" });
+    }).pipe(Effect.provide(layer)));
+
   it.effect("AI 設定の操作も、形を確かめる", () =>
     Effect.gen(function* () {
       const openai = { _tag: "ConfigureAi", use: "decisions", platform: "openai-decisions", model: "gpt-6-luna" };

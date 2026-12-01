@@ -148,6 +148,7 @@ function fakeApi(
     aiSettings: async () => ({ ok: true, value: ai.settings ?? settingsWith("使える") }),
     inbox: async () => ({ ok: true, value: inbox }),
     syncRuns: async () => ({ ok: true, value: runs }),
+    aiCosts: async () => ({ ok: false, reason: "テストでは費用を読まない" }),
     inboxCommand: async (command) => {
       inboxSent.push(command);
       return { ok: true, value: inbox };

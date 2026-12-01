@@ -1,5 +1,5 @@
 import { Effect, Redacted, Schema } from "effect";
-import { AccountCommand, type AccountReply, AiCommand, Command, InboxCommand, type InboxView, Query, RecurringCommand, type RecurringScreen, type Reply } from "../shared/api.js";
+import { AccountCommand, type AccountReply, AiCommand, type AiCostView, Command, InboxCommand, type InboxView, Query, RecurringCommand, type RecurringScreen, type Reply } from "../shared/api.js";
 import { RecurringService } from "./recurring/recurring-service.js";
 import { ProposalService } from "./proposals/proposal-service.js";
 import { AccountService, accounts } from "./sources/account-service.js";
@@ -10,6 +10,8 @@ import { TaskService } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { WatchService } from "./watch/watch-service.js";
 import { AiServices } from "./ai/ai-services.js";
+import { AiUsageLog } from "./ai/ai-usage-log.js";
+import { purposeLabel } from "./ai/purpose-labels.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
 import { isAllowedExternalUrl } from "./external-links.js";
 
@@ -51,6 +53,7 @@ export const handleQuery = (raw: unknown) =>
     const service = yield* TaskService;
     const settings = yield* AiSettingsService;
     const runner = yield* SyncRunner;
+    const usage = yield* AiUsageLog;
     return yield* decodeQuery(raw).pipe(
       Effect.matchEffect({
         onFailure: () => Effect.succeed({ ok: false, reason: "読み出しの形が正しくありません" } as const),
@@ -63,7 +66,13 @@ export const handleQuery = (raw: unknown) =>
                 ? Effect.gen(function* () {
                     return { ok: true, value: (yield* runner.runs()).map(({ id: _id, ...run }) => run) } as const;
                   }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as const)))
-                : Effect.map(settings.view(), (value) => ({ ok: true, value }) as const),
+                : query._tag === "AiCosts"
+                  ? Effect.gen(function* () {
+                      const costs = yield* usage.costs(query.period);
+                      const uses = costs.uses.map((use) => ({ ...use, rows: use.rows.map((row) => ({ ...row, label: purposeLabel(row.purpose) })) }));
+                      return { ok: true, value: { period: query.period, ...costs, uses } satisfies AiCostView } as const;
+                    })
+                  : Effect.map(settings.view(), (value) => ({ ok: true, value }) as const),
       }),
     );
   });

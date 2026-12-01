@@ -6,6 +6,7 @@ import { AiSettingsStore } from "../../store/ai-settings-store.js";
 import { DocumentStore } from "../../store/document-store.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
 import { AiServices } from "./ai/ai-services.js";
+import { AiUsageLog } from "./ai/ai-usage-log.js";
 import { AiSettingsService } from "./ai/ai-settings-service.js";
 import type { AiConnector } from "./ai/connector.js";
 import { AiEndpoints } from "./ai/endpoints.js";
@@ -61,7 +62,9 @@ export const desktopLayer = (options: {
 }) => {
   const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, AiSettingsStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provide(options.database));
   const vault = (options.vault ?? (() => SecretVault.memory()))(stores);
-  const ai = AiServices.live;
+  // 使用量の記録は、数える側（AiServices）と画面に見せる側（ipc）で同じものを使う
+  const usage = AiUsageLog.layer.pipe(Layer.provide(Layer.mergeAll(stores, options.calendar)));
+  const ai = AiServices.live.pipe(Layer.provide(usage));
   const endpoints = AiEndpoints.layer.pipe(Layer.provide(stores));
   const connector = options.connector.pipe(Layer.provide(Layer.mergeAll(vault, endpoints)));
   const settings = AiSettingsService.layer.pipe(Layer.provide(Layer.mergeAll(stores, ai, connector, vault, endpoints)));
@@ -89,6 +92,8 @@ export const desktopLayer = (options: {
     vault,
     // 取り込みの回が AI 設定が使えるかを見るので、つないだ AI も出す
     ai,
+    // 設定の画面の「AI の費用」で読む
+    usage,
     TaskService.layer.pipe(Layer.provide(base)),
     settings,
     ProposalService.layer.pipe(Layer.provide(base)),

@@ -4,6 +4,7 @@ import { TaskActivity } from "../../domain/task/activity.js";
 import { Closure, Completion, TaskStatus } from "../../domain/task/task.js";
 import { PrioritizationStatus } from "../../domain/priority/prioritization.js";
 import { Aspect, PriorityLevel } from "../../llm/shared/vocabulary.js";
+import { AiCostPeriod } from "../../domain/ai-usage/ai-usage.js";
 
 // renderer と main の間でやりとりする形。renderer はこれだけを知り、DB・秘密情報・AI には触れない（ADR-0002）
 
@@ -168,7 +169,7 @@ export const Command = Schema.Union([
 ]);
 export type Command = typeof Command.Type;
 
-export const Query = Schema.Union([Schema.TaggedStruct("Board", {}), Schema.TaggedStruct("Task", { id: Id }), Schema.TaggedStruct("AiSettings", {}), Schema.TaggedStruct("SyncRuns", {})]);
+export const Query = Schema.Union([Schema.TaggedStruct("Board", {}), Schema.TaggedStruct("Task", { id: Id }), Schema.TaggedStruct("AiSettings", {}), Schema.TaggedStruct("SyncRuns", {}), Schema.TaggedStruct("AiCosts", { period: AiCostPeriod })]);
 export type Query = typeof Query.Type;
 
 
@@ -409,6 +410,37 @@ export const AiSettingsView = Schema.Struct({
 });
 export type AiSettingsView = typeof AiSettingsView.Type;
 
+export { AiCostPeriod };
+
+/** AI の費用の内訳の 1 行（期間の中の、用途・プラットフォーム・モデルごと。ai-usage.value）。usd は単価表にないモデルなら null（0 にしない） */
+const AiCostRowView = Schema.Struct({
+  use: Schema.Literals(["Decisions", "Generation"]),
+  purpose: Schema.String,
+  /** 何に使ったか（用途の ID を言葉にしたもの） */
+  label: Schema.String,
+  platform: Schema.String,
+  model: Schema.String,
+  calls: Schema.Number,
+  uncountedCalls: Schema.Number,
+  inputTokens: Schema.Number,
+  outputTokens: Schema.Number,
+  cacheReadTokens: Schema.Number,
+  cacheWriteTokens: Schema.Number,
+  usd: Schema.NullOr(Schema.Number),
+});
+export type AiCostRowView = typeof AiCostRowView.Type;
+
+/** AI の費用（Decisions と Generation の概算。Agent は含まない）。excludesUnpriced: 単価が分からないものを合計から除いたか */
+export const AiCostView = Schema.Struct({
+  period: AiCostPeriod,
+  from: Schema.String,
+  to: Schema.String,
+  totalUsd: Schema.Number,
+  excludesUnpriced: Schema.Boolean,
+  uses: Schema.Array(Schema.Struct({ use: Schema.Literals(["Decisions", "Generation"]), calls: Schema.Number, usd: Schema.Number, excludesUnpriced: Schema.Boolean, rows: Schema.Array(AiCostRowView) })),
+});
+export type AiCostView = typeof AiCostView.Type;
+
 /**
  * model: 候補から選んだか入れたモデル名（Azure ではデプロイメント名）。
  * apiKey・endpoint: 画面で入れた認証情報（main に渡したら、確かめて通ったときだけ預かる。入れていなければ預かっているもので確かめる）
@@ -473,6 +505,8 @@ export interface LiveTodoApi {
   task(id: string): Promise<Reply<TaskView>>;
   aiSettings(): Promise<Reply<AiSettingsView>>;
   configureAi(command: AiCommand): Promise<Reply<AiSettingsView>>;
+  /** AI の費用（期間ごとの概算と内訳） */
+  aiCosts(period: AiCostPeriod): Promise<Reply<AiCostView>>;
   inbox(): Promise<Reply<InboxView>>;
   inboxCommand(command: InboxCommand): Promise<Reply<InboxView>>;
   account(command: AccountCommand): Promise<Reply<AccountReply>>;

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, assert, describe, it } from "vitest";
-import type { AccountCommand, AccountReply, AccountView, AiCommand, AiSettingsView, AutonomyView, InboxCommand, Reply } from "../shared/api.js";
+import type { AccountCommand, AccountReply, AccountView, AiCommand, AiCostView, AiSettingsView, AutonomyView, InboxCommand, Reply } from "../shared/api.js";
 import { Settings } from "./Settings.js";
 
 afterEach(cleanup);
@@ -520,5 +520,68 @@ describe("アカウントをつなぎ直す・範囲を変える・外す", () =
     assert.strictEqual(document.activeElement, dialog.getByRole("button", { name: "外さない" }));
     fireEvent.click(dialog.getByRole("button", { name: "外す" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "RemoveAccount", id: "github-work" }]));
+  });
+});
+
+describe("AI の費用", () => {
+  const view = (period: AiCostView["period"]): AiCostView => ({
+    period,
+    from: "2026-11-01",
+    to: "2026-11-30",
+    totalUsd: 1.2345,
+    excludesUnpriced: true,
+    uses: [
+      { use: "Decisions", calls: 1840, usd: 0.22, excludesUnpriced: false, rows: [{ use: "Decisions", purpose: "routing.fact-belongs-to-task", label: "事実がどの Task のものか（振り分け）", platform: "openai-decisions", model: "gpt-6-luna", calls: 1840, uncountedCalls: 0, inputTokens: 2_210_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 0.22 }] },
+      {
+        use: "Generation",
+        calls: 45,
+        usd: 1.0145,
+        excludesUnpriced: true,
+        rows: [
+          { use: "Generation", purpose: "plan.draft", label: "計画を立てる", platform: "anthropic", model: "claude-sonnet-5-5", calls: 42, uncountedCalls: 2, inputTokens: 180_000, outputTokens: 61_000, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 1.0145 },
+          { use: "Generation", purpose: "task.draft", label: "Task の題と状況を書く", platform: "azure-openai", model: "my-deploy", calls: 3, uncountedCalls: 0, inputTokens: 4000, outputTokens: 900, cacheReadTokens: 0, cacheWriteTokens: 0, usd: null },
+        ],
+      },
+    ],
+  });
+  const renderWithCosts = (asked: Array<string>) =>
+    render(
+      <Settings
+        settings={ai("使える")}
+        onConfigure={async () => null}
+        accounts={[]}
+        onInbox={async () => null}
+        onAccount={async () => ({ ok: false, reason: "" })}
+        onCosts={async (period) => (asked.push(period), { ok: true, value: view(period) })}
+      />,
+    );
+
+  it("今月の合計と、使い道・用途・モデルごとの内訳を出す（単価が分からないものは金額を出さず、合計から除いたと添える）", async () => {
+    const asked: Array<string> = [];
+    renderWithCosts(asked);
+    const section = await screen.findByRole("region", { name: "AI の費用" });
+
+    await waitFor(() => within(section).getByText("$1.23"));
+    assert.deepStrictEqual(asked, ["今月"]);
+    within(section).getByText("単価が分からないものを除く");
+    within(section).getByText("事実がどの Task のものか（振り分け）");
+    within(section).getByText("単価が分からない");
+    within(section).getByText("数えられなかった 2 回を除く");
+  });
+
+  it("期間を選ぶと、その期間で読み直す", async () => {
+    const asked: Array<string> = [];
+    renderWithCosts(asked);
+    const section = await screen.findByRole("region", { name: "AI の費用" });
+    fireEvent.click(within(section).getByRole("button", { name: "先月" }));
+
+    await waitFor(() => assert.deepStrictEqual(asked, ["今月", "先月"]));
+    assert.strictEqual(within(section).getByRole("button", { name: "先月" }).getAttribute("aria-pressed"), "true");
+  });
+
+  it("初期設定中は出さない（ほかの設定と同じく、AI がそろってから開ける）", () => {
+    render(<Settings settings={ai("初期設定中")} onConfigure={async () => null} accounts={[]} onInbox={async () => null} onAccount={async () => ({ ok: false, reason: "" })} onCosts={async () => ({ ok: false, reason: "" })} />);
+
+    assert.isNull(screen.queryByRole("region", { name: "AI の費用" }));
   });
 });

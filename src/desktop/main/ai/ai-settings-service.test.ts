@@ -11,6 +11,7 @@ import { AiSettingsStore } from "../../../store/ai-settings-store.js";
 import { AiSettingsService } from "./ai-settings-service.js";
 import { AiConnector, type Connected } from "./connector.js";
 import { AiServices } from "./ai-services.js";
+import { AiUsageLog } from "./ai-usage-log.js";
 import { AiEndpoints } from "./endpoints.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { SecretCipher, SecretVault } from "../secrets/secret-vault.js";
@@ -57,7 +58,7 @@ const fakeConnector = (failing: ReadonlySet<string> = new Set(), calls: Array<Ca
 
 const layerWith = (failing?: ReadonlySet<string>, options: { calls?: Array<Call>; vault?: Layer.Layer<SecretVault>; endpoints?: Layer.Layer<AiEndpoints> } = {}) =>
   AiSettingsService.layer.pipe(
-    Layer.provideMerge(AiServices.live),
+    Layer.provideMerge(AiServices.live.pipe(Layer.provide(AiUsageLog.discard))),
     Layer.provide(fakeConnector(failing, options.calls)),
     Layer.provideMerge(options.vault ?? storedKeys()),
     Layer.provideMerge(options.endpoints ?? AiEndpoints.memory()),
@@ -127,20 +128,20 @@ describe("AiSettingsService（AI 設定を確かめて保存し、使える AI �
 
   it.effect("起動したときにつなげなかった使い道があれば、保存してある設定が使えるでも AI を渡さない（fail closed）", () =>
     Effect.gen(function* () {
-      yield* configureAll.pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector()), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
+      yield* configureAll.pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live.pipe(Layer.provide(AiUsageLog.discard))), Layer.provide(fakeConnector()), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
       const restarted = yield* Effect.gen(function* () {
         const ai = yield* AiServices;
         return { active: yield* ai.active, decisions: Option.isSome(yield* ai.decisions) };
-      }).pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector(new Set(["generation"]))), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
+      }).pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live.pipe(Layer.provide(AiUsageLog.discard))), Layer.provide(fakeConnector(new Set(["generation"]))), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
       assert.deepStrictEqual(restarted, { active: false, decisions: false });
     }).pipe(Effect.provide(AiSettingsStore.layer.pipe(Layer.provide(StoreDatabase.layer({ filename: ":memory:" }))))));
 
   it.effect("起動したときにつなげなかった使い道があれば、使えないにして、どの使い道でなぜかを画面に出す", () =>
     Effect.gen(function* () {
-      yield* configureAll.pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector()), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
+      yield* configureAll.pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live.pipe(Layer.provide(AiUsageLog.discard))), Layer.provide(fakeConnector()), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
       const view = yield* Effect.gen(function* () {
         return yield* (yield* AiSettingsService).view();
-      }).pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector(new Set(["generation"]))), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
+      }).pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live.pipe(Layer.provide(AiUsageLog.discard))), Layer.provide(fakeConnector(new Set(["generation"]))), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
       assert.deepStrictEqual({ status: view.status, problem: view.problem }, { status: "使えない", problem: { use: "Generation", reason: "API キーが切れた" } });
     }).pipe(Effect.provide(AiSettingsStore.layer.pipe(Layer.provide(StoreDatabase.layer({ filename: ":memory:" }))))));
 
@@ -169,8 +170,8 @@ describe("AiSettingsService（AI 設定を確かめて保存し、使える AI �
   it.effect("起動したときにつなげなかった使い道を直すまでは、ほかの使い道を設定し直しても AI を渡さない", () => {
     const failing = new Set(["generation"]);
     return Effect.gen(function* () {
-      yield* configureAll.pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector()), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
-      const restarted = AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live), Layer.provide(fakeConnector(failing)), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()));
+      yield* configureAll.pipe(Effect.provide(AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live.pipe(Layer.provide(AiUsageLog.discard))), Layer.provide(fakeConnector()), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()))));
+      const restarted = AiSettingsService.layer.pipe(Layer.provideMerge(AiServices.live.pipe(Layer.provide(AiUsageLog.discard))), Layer.provide(fakeConnector(failing)), Layer.provide(storedKeys()), Layer.provide(AiEndpoints.memory()));
       const result = yield* Effect.gen(function* () {
         const service = yield* AiSettingsService;
         const ai = yield* AiServices;

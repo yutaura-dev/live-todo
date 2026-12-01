@@ -95,7 +95,7 @@ export class AiSettingsService extends Context.Service<
         const choice = saved.uses[use];
         if (choice === null) continue;
         const result = yield* connector.connect(use, choice, { verify: false });
-        if (result.ok) yield* ai.install(use, result.connected);
+        if (result.ok) yield* ai.install(use, result.connected, choice);
         // 起動したときにつなげないのは、預かったキーがない・復号できないとき
         else broken.set(use, { use: USE_OF[use], reason: "API キーが切れた" });
       }
@@ -142,7 +142,7 @@ export class AiSettingsService extends Context.Service<
             const choice = saved.uses[other];
             if (choice === null || platformOf(other, choice.platform)?.credential?.id !== credentialId) continue;
             const result = yield* connector.connect(other, choice, { verify: false });
-            if (result.ok) yield* ai.install(other, result.connected);
+            if (result.ok) yield* ai.install(other, result.connected, choice);
           }
         });
 
@@ -176,7 +176,7 @@ export class AiSettingsService extends Context.Service<
           broken.delete(use);
           const next = yield* keepBroken(yield* configure(yield* store.load(), { kind: "user" }, use, choice, model, state, "通った").pipe(Effect.orDie));
           yield* store.save(next);
-          yield* ai.install(use, result.connected);
+          yield* ai.install(use, result.connected, choice);
           if (credential !== null && state === "いま入れた") yield* reconnectSharing(use, credential.id);
           yield* ai.setActive(next.status === "使える");
           return { ok: true, value: yield* viewOf(vault, endpoints, next) } as const;
