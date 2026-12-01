@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { addFact, TaskProposal, propose } from "../../../domain/proposal/task-proposal.js";
 import { createTask, linkTo, placeWork, Routing, route, startRouting } from "../../../domain/routing/routing.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
@@ -42,6 +42,8 @@ const BROKEN_RESPONSE_LIMIT = 3;
 
 const agent = { kind: "agent" } as const;
 const sync = { kind: "sync" } as const;
+/** 1 つの事実について、判定 1 を同時に聞く Task の数（事実も並べて振り分けるので、掛け合わせて AI の流量制限に当たらない程度にする） */
+const BELONGS_CONCURRENCY = 4;
 
 /** 振り分けで決めたこと（AI を呼び終えてから、まとめて書く） */
 type Plan = {
@@ -101,6 +103,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const items = yield* SourceItemStore;
       const improvement = yield* ImprovementLog;
       yield* clearKeptInputsInStore.pipe(Effect.provideService(DocumentStore, docs));
+      const writing = yield* Semaphore.make(1);
 
       const materialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts));
       // 判定 1 だけには、Task が持つ事実の開く先も渡す（別の PR・別のスレッドを、同じ件と取り違えないため。routing.spec: 識別子は判定 1 の材料）
@@ -144,18 +147,23 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           const nearby = selfSaved ? { nearby: yield* nearbyFactsOf(items, item) } : {};
 
           // 判定 1: 開いている Task ごとに、緩めに紐づける（識別子が一致するものは、もう持っている）
-          for (const task of open) {
-            if (task.sourceItemIds.includes(item.id)) {
-              plan.links.push(task);
-              continue;
-            }
-            const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: yield* linkMaterialOf(task) });
-            noted(result as never);
-            const band = routingBand(factBelongsToTaskQuestion, result.answers.belongs);
-            const decided = linkTo({ 識別子: "一致しない", 関係するかの確率: band === "中間" ? "中くらい" : band });
-            if (decided === "紐づける") plan.links.push(task);
-            if (decided === "判断できなかった") return { ...plan, undecided: true };
-          }
+          // Task ごとに並べて聞く（開いている Task の数だけ待ち時間が延びるため）。
+          // 1 回でまとめて聞かないのは、並んだ中で一番近い Task に紐づけてしまい、精度が落ちたため（src/bench/README.md の記録）
+          const belongs = yield* Effect.forEach(
+            open,
+            (task) =>
+              task.sourceItemIds.includes(item.id)
+                ? Effect.succeed("紐づける" as const)
+                : Effect.gen(function* () {
+                    const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: yield* linkMaterialOf(task) });
+                    noted(result as never);
+                    const band = routingBand(factBelongsToTaskQuestion, result.answers.belongs);
+                    return linkTo({ 識別子: "一致しない", 関係するかの確率: band === "中間" ? "中くらい" : band });
+                  }),
+            { concurrency: BELONGS_CONCURRENCY },
+          );
+          if (belongs.includes("判断できなかった")) return { ...plan, undecided: true };
+          plan.links.push(...open.filter((_, index) => belongs[index] === "紐づける"));
 
           // もう完了にした To-do・Saved は、既存の Task の事実にするだけで、作業を切り出さず新しい Task も作らない（routing.spec の判定 3）
           if (isCompletedSaved(item)) return plan;
@@ -378,7 +386,8 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             yield* improvement.append({ type: "decision-input", ...kept });
           }
           if (broken > 0) yield* brokenResponses.save({ id: item.id, count: 0 });
-          return yield* apply(item, routing, plan);
+          // 書き込みは 1 件ずつにする（AI を待つのは並べてよいが、提案を読んでから足すあいだに別の事実が同じ提案へ足すと、片方の事実が消える）
+          return yield* writing.withPermits(1)(apply(item, routing, plan));
         });
 
       return Router.of({ route: (item) => routeItem(item).pipe(Effect.provideService(DocumentStore, docs)) });

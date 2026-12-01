@@ -152,6 +152,30 @@ describe("Router（届いた事実を振り分ける）", () => {
       ),
     ));
 
+  it.effect("開いている Task ごとの判定 1 は並べて聞く（Task の数だけ待ち時間が延びないように）", () => {
+    const flight = { now: 0, max: 0 };
+    const { layer } = layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () =>
+          Effect.gen(function* () {
+            flight.max = Math.max(flight.max, ++flight.now);
+            yield* Effect.sleep("1 second");
+            flight.now--;
+            return { belongs: probability(0.1) };
+          }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }),
+      },
+    });
+    return Effect.gen(function* () {
+      const store = yield* TaskStore;
+      for (const id of ["t1", "t2", "t3", "t4"]) yield* store.save(yield* create({ id, title: `Task ${id}`, actor: { kind: "user" }, origin: "手で足した" }));
+      const fiber = yield* Effect.forkChild((yield* Router).route(yield* arrive));
+      for (let i = 0; i < 5; i++) yield* TestClock.adjust("1 second");
+      const routed = yield* Fiber.join(fiber);
+      assert.deepStrictEqual([flight.max, routed.status], [4, "対象外"]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("AI 設定がまだなら、AI を呼ばずに未振り分けのまま置く", () =>
     Effect.gen(function* () {
       yield* (yield* Router).route(yield* arrive);
@@ -695,6 +719,18 @@ describe(specOf(RoutingSpec.route) + "（別の事実から出た提案と同じ
       assert.isTrue(all.some(([id, status, facts]) => id !== "p0" && status === "提案中" && facts.includes("s1")));
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("並べて振り分けた 2 つの事実が同じ提案に足されても、どちらの事実も残る（書き込みを 1 件ずつにする）", () =>
+    Effect.gen(function* () {
+      yield* seededFrom({ kind: "新しい Task", targetTaskId: null });
+      const first = yield* arrive;
+      const { capturedAt: _capturedAt, ...snapshot } = first.latest;
+      const second = yield* capture({ id: "s2", uri: "github://me@github.com/acme/app/pull/43", url: null, stream: "通知", snapshot }, { kind: "sync" });
+      yield* (yield* SourceItemStore).save(second, { accountId: "github-work", externalId: "pr43" });
+      const router = yield* Router;
+      yield* Effect.all([router.route(first), router.route(second)], { concurrency: "unbounded" });
+      assert.deepStrictEqual(Option.map(yield* proposals.find("p0"), (p) => [...p.sourceItemIds].sort()), Option.some(["s0", "s1", "s2"]));
+    }).pipe(Effect.provide(newTaskLayer(() => ({ sameCase: probability(0.9) })).layer)));
 
   it.effect("同じ件だと確信が高ければ、新しい提案は作らず、その提案に事実と判定の記録を足す", () => {
     const { decisions, layer } = newTaskLayer(() => ({ sameCase: probability(0.9) }));
