@@ -18,6 +18,21 @@ const unclosedBraces = (css: string) => {
   return depth;
 };
 
+/** そのセレクタだけを持つルールの中身（コメントは除く） */
+const ruleBody = (css: string, selector: string) => {
+  const code = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return code.match(new RegExp(`(?:^|[}\\s])${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
+};
+
+describe("長い語の折り返し", () => {
+  // 事実の題は Slack の本文の書き出しのことがあり、URL のような切れ目のない語が入る。折り返さないと、横の「外す」の列に重なる
+  it("事実の題と説明は、切れ目のない長い語でも列の中で折り返す", () => {
+    const css = readFileSync("src/design/screens.css", "utf8");
+    assert.match(ruleBody(css, ".ui-fact-text"), /overflow-wrap:\s*anywhere/);
+  });
+});
+
 describe("スタイルシートの括弧", () => {
   // } が 1 つ抜けても、ブラウザは CSS Nesting として読み、そのあとのルールを入れ子にしてしまう（エラーにならず、黙って効かなくなる）
   it("どのスタイルシートも、開いた括弧をすべて閉じている", () => {
