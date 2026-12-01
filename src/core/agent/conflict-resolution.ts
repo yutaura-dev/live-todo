@@ -118,6 +118,23 @@ export function trustedCommitCommands(options: { repository: string; trustedGitD
   };
 }
 
+/**
+ * 取り出したときの commit（headSha）を名指しで取り直して commit するコマンド。trustedCommitCommands はブランチの先頭を取るので、
+ * デフォルトブランチのように作業中にも進むブランチでは、取り出したときの commit が取れずに失敗する（GitHub は commit を名指しで取らせる）
+ */
+export function trustedCommitBySha(options: { repository: string; trustedGitDir: string; workTree: string; headSha: string; message: string }) {
+  const trusted = (args: ReadonlyArray<string>) => trustedGitArgs(options.trustedGitDir, options.workTree, args);
+  return {
+    init: ["git", ["-c", "init.templateDir=", "init", "--bare", options.trustedGitDir]] as const,
+    fetch: ["git", trusted([...WITH_GH_CREDENTIAL, "fetch", "--no-tags", "--depth", "1", githubUrl(options.repository), options.headSha])] as const,
+    // HEAD を取り出したときの commit にして、commit の親にする（push の前に親を確かめる）
+    setHead: ["git", trusted(["update-ref", "HEAD", options.headSha])] as const,
+    readTree: ["git", trusted(["read-tree", options.headSha])] as const,
+    add: ["git", trusted(["add", "-A"])] as const,
+    commit: ["git", trusted(["-c", "user.name=live-todo", "-c", "user.email=live-todo@localhost", "commit", "--no-verify", "-m", options.message])] as const,
+  };
+}
+
 /** アプリが git を動かす環境。PATH と HOME（gh の認証に要る）だけを引き継ぎ、秘密情報やトークンは渡さない */
 export function gitEnv(env: Record<string, string | undefined>): Record<string, string> {
   return {
@@ -125,6 +142,7 @@ export function gitEnv(env: Record<string, string | undefined>): Record<string, 
     ...(env["HOME"] === undefined ? {} : { HOME: env["HOME"] }),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
+    GIT_NO_REPLACE_OBJECTS: "1",
   };
 }
 

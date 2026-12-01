@@ -1,8 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import * as Spec from "../../../specs/agent-run.spec.ts";
-import { type AgentRun, cancel, decide, fail, interrupt, requestRun, start, stop, succeed, withdraw } from "./agent-run.js";
+import { AgentRun, cancel, decide, fail, interrupt, requestRun, start, stop, succeed, withdraw } from "./agent-run.js";
 
 const user = { kind: "user" } as const;
 const agent = { kind: "agent" } as const;
@@ -11,39 +11,46 @@ const reasonOf = <A, E extends { readonly reason: string }>(effect: Effect.Effec
 const base = { id: "ar1", taskId: "t1", request: "PR #42 を直す", actionItemId: null, subjectFingerprint: "abc1234" };
 const question = { ...base, request: "なぜ CI が落ちている？", subjectFingerprint: null };
 const ready = { thread: "続けられる", task: "開いている", others: "ほかに動いている作業はない" } as const;
-const queued = requestRun(user, "PR を直す", "開いている", base);
+const queued = requestRun(app, "Action Item", "開いている", { ...base, actionItemId: "a2" });
 const running = Effect.flatMap(queued, (run) => start(run, app, ready));
 const deciding = Effect.flatMap(running, (run) => interrupt(run, app));
 
-describe("作業を頼む・Action Item から始める（spec の initial）", () => {
-  it.effect("ユーザーが質問を頼むと、読むだけの道具で待ち行列に入る", () =>
+describe("依頼する・Action Item から始める（spec の initial）", () => {
+  it.effect("ユーザーが依頼すると、待ち行列に入る（作業の種類も道具の段も持たない）", () =>
     Effect.gen(function* () {
-      const run = yield* requestRun(user, "質問に答える", "開いている", question);
-      assert.deepStrictEqual({ status: run.status, tools: run.tools, trigger: run.trigger }, { status: "待ち行列", tools: "読むだけ", trigger: "ユーザーが頼んだ" });
+      const run = yield* requestRun(user, "依頼", "開いている", question);
+      assert.deepStrictEqual({ status: run.status, trigger: run.trigger, requestedBy: run.requestedBy }, { status: "待ち行列", trigger: "ユーザーが頼んだ", requestedBy: "ユーザー" });
+      assert.isUndefined(run.tools);
+      assert.isUndefined(run.kind);
     }));
 
-  it.effect("PR を直す・コンフリクトを直す・直す Action Item には、直す道具を渡す", () =>
+  it.effect("Action Item から始めた作業は、どう始まったかを残す", () =>
     Effect.gen(function* () {
-      const fix = yield* requestRun(user, "PR を直す", "開いている", base);
-      const conflict = yield* requestRun(user, "コンフリクトを直す", "開いている", base);
-      const item = yield* requestRun(app, "Action Item をやる（直す）", "開いている", { ...base, actionItemId: "a2" });
-      assert.deepStrictEqual([fix.tools, conflict.tools, item.tools, item.trigger], ["直す", "直す", "直す", "Action Item から"]);
+      const item = yield* requestRun(app, "Action Item", "開いている", { ...base, actionItemId: "a2" });
+      assert.deepStrictEqual([item.trigger, item.requestedBy], ["Action Item から", "アプリ"]);
+    }));
+
+  it.effect("前の版で保存した作業（作業の種類・道具の段を持つ）も読める", () =>
+    Effect.gen(function* () {
+      const old = { ...(yield* requestRun(user, "依頼", "開いている", question)), kind: "PR を直す", tools: "直す" };
+      const decoded = yield* Schema.decodeUnknownEffect(AgentRun)(old);
+      assert.strictEqual(decoded.request, question.request);
     }));
 
   // 作る操作（initial）の条件は specOf で結べないので、名前だけで書く
   it.effect("頼めるのは、ユーザーか、Action Item から始めるアプリだけ（AI は自分で作業を始めない）", () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* reasonOf(requestRun(agent, "質問に答える", "開いている", question)), "ユーザーか、Action Item から始めるアプリだけ");
+      assert.strictEqual(yield* reasonOf(requestRun(agent, "依頼", "開いている", question)), "ユーザーか、Action Item から始めるアプリだけ");
     }));
 
   it.effect("アプリが始めるのは、Action Item をやる作業だけ", () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* reasonOf(requestRun(app, "PR を直す", "開いている", base)), "アプリが始めるのは、Action Item をやる作業だけ");
+      assert.strictEqual(yield* reasonOf(requestRun(app, "依頼", "開いている", base)), "アプリが始めるのは、Action Item をやる作業だけ");
     }));
 
   it.effect("完了待ち・終わった Task には、作業を頼まない", () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* reasonOf(requestRun(user, "質問に答える", "開いていない", question)), "Task がやること のときだけ（完了待ち・終わった Task には頼まない）");
+      assert.strictEqual(yield* reasonOf(requestRun(user, "依頼", "開いていない", question)), "Task がやること のときだけ（完了待ち・終わった Task には頼まない）");
     }));
 });
 
@@ -163,7 +170,7 @@ describe(specOf(Spec.interrupt), () => {
 
   it.effect(specOf(Spec.interrupt, "追う元の項目がある作業だけ"), () =>
     Effect.gen(function* () {
-      const asked = yield* requestRun(user, "質問に答える", "開いている", question);
+      const asked = yield* requestRun(user, "依頼", "開いている", question);
       const run = yield* start(asked, app, ready);
       assert.strictEqual(yield* reasonOf(interrupt(run, app)), "追う元の項目がある作業だけ");
     }));

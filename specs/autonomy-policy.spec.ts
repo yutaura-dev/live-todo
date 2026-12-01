@@ -9,9 +9,9 @@ import { ensure } from "@yutaura/live-spec";
  * 2. ローカルの書き込み: worktree 内のファイル変更（パッケージのインストールを含む。ADR-0012 の sandbox が、書ける場所を worktree とパッケージのキャッシュに閉じ込める）
  * 3. 外への書き込み（下書き）: 外に書き込むが下書きにとどまるもの（draft の PR を作る・Gmail の下書きを作る）
  * 4. 外への書き込み（本番）: 外に本当に書き込むもの（issue にコメントする・PR を ready にする・メールを送る）
- * Agent の作業は 1 回の中で多くの操作をするので、渡す道具で段を決める。操作の名前は agent.read（読むだけ = 調べる）・agent.fix（直す = ローカルの書き込み）。
+ * Agent の作業は 1 回の中で多くの操作をするので、1 つの操作として段を決める。どの作業にも同じ道具を渡し、作業場所のファイルを書き換えられるので、操作 agent.fix（Claude Code に依頼する）は「ローカルの書き込み」（ADR-0027）。外への書き込みは Agent にはできず、Write の操作として別に決める。
  * ユーザーは操作ごとに上限を決める（issue へのコメントは本番まで、PR は下書きまで など）。決めていない操作は、ローカルの書き込みまでを自動でやる（外への書き込みは、その操作の上限を決めたときだけ自動にする。新しく足された操作が、知らないうちに外に書き込まないように）。
- * 書き込む先がアカウントに属する操作（GitHub の merge・push など）は、アカウント×操作ごとに上限を持つ（会社の GitHub は merge まで自動、私用の GitHub は承認を待つ など）。アカウントに属さない操作（Claude Code の作業 agent.read・agent.fix）は、今までどおり操作ごとに持つ（アカウントを持たない）。
+ * 書き込む先がアカウントに属する操作（GitHub の merge・push など）は、アカウント×操作ごとに上限を持つ（会社の GitHub は merge まで自動、私用の GitHub は承認を待つ など）。アカウントに属さない操作（Claude Code の作業 agent.fix）は、今までどおり操作ごとに持つ（アカウントを持たない）。
  * 範囲の画面に並ぶのは、つないでいる（つなぎ直しが要るを含む）アカウントそれぞれの、その Source が持つ操作と、アカウントに属さない操作。アカウントを足すと並び、外すと消える。どの操作を持つかは Source の種類ごとに決める（今は GitHub だけが書き込みを持つ。書き込みを持たない Source のアカウントは、並ぶ操作がないと分かるように見せる）。
  * アカウントを外したら、そのアカウントの上限は捨てる。外したアカウントを足し直したら（前の ID に戻っても）、決めていない（ローカルの書き込みまで）から始まる（外したあとに、知らないうちに自動の書き込みが戻らないように）。
  * アカウントを持たない上限は、アカウントに属さない操作にだけ当てる。アカウントごとに持つ前に操作ごとに保存した、アカウントへの書き込みの操作の上限は、どのアカウントにも当てない（fail closed。決め直すまで自動ではしない）。保存してある範囲に読めない行があれば、黙って捨てずに壊れているとする。
@@ -58,12 +58,12 @@ export function initial(actor: Actor): AutonomyPolicy {
   return { limits: [] };
 }
 
-/** 範囲の画面で上限を決める操作の例（会社・私用の GitHub の merge と、アカウントに属さない Claude Code の直す作業） */
-type Which = "会社の GitHub の merge" | "私用の GitHub の merge" | "Claude Code に直させる";
+/** 範囲の画面で上限を決める操作の例（会社・私用の GitHub の merge と、アカウントに属さない Claude Code への依頼） */
+type Which = "会社の GitHub の merge" | "私用の GitHub の merge" | "Claude Code に依頼する";
 const KEYS: Record<Which, { account: string | null; operation: string; limit: Level }> = {
   "会社の GitHub の merge": { account: "github-work", operation: "github.merge", limit: "外への書き込み（本番）" },
   "私用の GitHub の merge": { account: "github-private", operation: "github.merge", limit: "外への書き込み（本番）" },
-  "Claude Code に直させる": { account: null, operation: "agent.fix", limit: "ローカルの書き込み" },
+  "Claude Code に依頼する": { account: null, operation: "agent.fix", limit: "ローカルの書き込み" },
 };
 const sameKey = (a: { account: string | null; operation: string }, b: { account: string | null; operation: string }) => a.account === b.account && a.operation === b.operation;
 
@@ -162,9 +162,9 @@ export const inputs = {
     外した会社の_GitHub_の_merge: ["会社の GitHub の merge", "外した", "その Source が持つ操作"],
     つないでいない会社の_GitHub_の_merge: ["会社の GitHub の merge", "つないでいない", "その Source が持つ操作"],
     Source_が持たない操作: ["会社の GitHub の merge", "つないでいる", "その Source が持たない操作"],
-    Claude_Code_に直させる: ["Claude Code に直させる", "アカウントに属さない操作", "その Source が持つ操作"],
+    Claude_Code_に依頼する: ["Claude Code に依頼する", "アカウントに属さない操作", "その Source が持つ操作"],
   },
-  clearOperationLimit: { 会社の_GitHub_の_merge: ["会社の GitHub の merge"], Claude_Code_に直させる: ["Claude Code に直させる"] },
+  clearOperationLimit: { 会社の_GitHub_の_merge: ["会社の GitHub の merge"], Claude_Code_に依頼する: ["Claude Code に依頼する"] },
   forgetAccount: { 会社の_GitHub: ["会社の GitHub"], 私用の_GitHub: ["私用の GitHub"] },
 };
 
@@ -175,14 +175,14 @@ export const scenarios = {
   "会社の GitHub だけ merge を自動にし、私用の GitHub は承認を待つ": [
     { do: initial, by: "アプリ" },
     { do: setOperationLimit, by: "ユーザー", input: "会社の_GitHub_の_merge", expect: { limits: [{ account: "github-work", operation: "github.merge", limit: "外への書き込み（本番）" }] } },
-    { do: setOperationLimit, by: "ユーザー", input: "Claude_Code_に直させる", expect: { limits: [{ account: "github-work", operation: "github.merge", limit: "外への書き込み（本番）" }, { account: null, operation: "agent.fix", limit: "ローカルの書き込み" }] } },
+    { do: setOperationLimit, by: "ユーザー", input: "Claude_Code_に依頼する", expect: { limits: [{ account: "github-work", operation: "github.merge", limit: "外への書き込み（本番）" }, { account: null, operation: "agent.fix", limit: "ローカルの書き込み" }] } },
     { do: clearOperationLimit, by: "ユーザー", input: "会社の_GitHub_の_merge", expect: { limits: [{ account: null, operation: "agent.fix", limit: "ローカルの書き込み" }] } },
   ],
   "アカウントを外したら、そのアカウントの上限を捨てる（ほかのアカウント・アカウントに属さない操作の上限は残す）": [
     { do: initial, by: "アプリ" },
     { do: setOperationLimit, by: "ユーザー", input: "会社の_GitHub_の_merge" },
     { do: setOperationLimit, by: "ユーザー", input: "私用の_GitHub_の_merge" },
-    { do: setOperationLimit, by: "ユーザー", input: "Claude_Code_に直させる" },
+    { do: setOperationLimit, by: "ユーザー", input: "Claude_Code_に依頼する" },
     { do: forgetAccount, by: "アプリ", input: "会社の_GitHub", expect: { limits: [{ account: "github-private", operation: "github.merge", limit: "外への書き込み（本番）" }, { account: null, operation: "agent.fix", limit: "ローカルの書き込み" }] } },
     { do: forgetAccount, by: "ユーザー", input: "私用の_GitHub", denied: "アプリだけ（アカウントを外したとき）" },
   ],

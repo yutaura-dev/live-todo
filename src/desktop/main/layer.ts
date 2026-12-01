@@ -26,6 +26,8 @@ import { TargetVersions } from "./writes/target-versions.js";
 import { TaskService, type TaskIds } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { FixWorkspace } from "./agent/fix-workspace.js";
+import { GitHubReaderLive } from "./agent/github-reader.js";
+import { FetchHttpClient } from "effect/http";
 import { RecurringService } from "./recurring/recurring-service.js";
 import type { AgentRunner } from "../../llm/agent/agent.js";
 import { ConditionChecker } from "./watch/condition-checker.js";
@@ -51,7 +53,7 @@ export const desktopLayer = (options: {
   involved?: (stores: Layer.Layer<DocumentStore>) => Layer.Layer<InvolvedProvider, never, SecretVault>;
   /** Slack のログイン画面。渡さなければ開けない（Slack は手で入れたセッションでつなぐ） */
   slackLogin?: Layer.Layer<SlackLogin>;
-  /** 直す作業の作業場所。渡さなければ用意できない（直す作業は始まらずに止まる） */
+  /** Claude Code の作業場所（リポジトリの取り出し・commit・push）。渡さなければ用意できない（取り出しと push は失敗する） */
   workspace?: Layer.Layer<FixWorkspace>;
   /** 判定を直すための記録の書き先（ADR-0026）。渡さなければ何も残さない（テスト用） */
   improvement?: Layer.Layer<never>;
@@ -89,6 +91,7 @@ export const desktopLayer = (options: {
     sync,
     WriteService.layer.pipe(Layer.provide(Layer.mergeAll(base, writer))),
     AgentService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.agent, options.workspace ?? FixWorkspace.none, involved))),
+    GitHubReaderLive.pipe(Layer.provide(Layer.mergeAll(stores, vault, options.workspace ?? FixWorkspace.none, FetchHttpClient.layer))),
     RecurringService.layer.pipe(Layer.provide(Layer.mergeAll(base, options.calendar))),
     WatchService.layer.pipe(
       Layer.provide(

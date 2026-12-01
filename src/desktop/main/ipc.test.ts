@@ -73,7 +73,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* handleInbox({ _tag: "AskAgent", taskId: "nope", request: "なぜ？" }), { ok: false, reason: "Task が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "AskAgent", taskId: "t1", request: "" }), { ok: false, reason: "操作の形が正しくありません" });
-      assert.deepStrictEqual(yield* handleInbox({ _tag: "FixPullRequest", taskId: "nope", factId: "s1", request: "直す" }), { ok: false, reason: "Task が見つかりません" });
+      assert.deepStrictEqual(yield* handleInbox({ _tag: "FixPullRequest", taskId: "t1", factId: "s1", request: "直す" }), { ok: false, reason: "操作の形が正しくありません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "RequestAgent", taskId: "nope", itemId: "a1" }), { ok: false, reason: "Task が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "StopAgent", id: "nope" }), { ok: false, reason: "作業が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "CancelAgent", id: "nope" }), { ok: false, reason: "作業が見つかりません" });

@@ -1,8 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { improvementLogLive } from "./improvement/improvement-log.js";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { app, BrowserWindow, ipcMain, shell } from "electron";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { Duration, Schedule } from "effect";
@@ -22,6 +22,9 @@ import { AgentService } from "./agent/agent-service.js";
 import { AiSettingsService } from "./ai/ai-settings-service.js";
 import { ClaudeCodeRunner } from "./agent/claude-code-runner.js";
 import { FixWorkspace } from "./agent/fix-workspace.js";
+import { handleMcp } from "./agent/mcp-endpoint.js";
+import { MCP_SERVER } from "./agent/claude-code-runner.js";
+import { startMcpServer } from "./agent/mcp-server.js";
 import { safeStorageCipher } from "./secrets/safe-storage.js";
 import { SecretVault } from "./secrets/secret-vault.js";
 import { desktopLayer } from "./layer.js";
@@ -53,8 +56,23 @@ const commandSucceeds = (command: string, args: ReadonlyArray<string>) =>
     execFile(command, [...args], { timeout: 10_000 }, (error) => resume(Effect.succeed(error === null)));
   });
 
-// 直す作業の作業場所（用意・commit）と、承認したあとの push で同じものを使う
+// Task の作業場所（取り出し・commit）と、承認したあとの push・PR で同じものを使う
 const fixWorkspace = FixWorkspace.live(join(app.getPath("userData"), "agent-work"));
+
+/**
+ * Claude Code に渡す MCP サーバー（GitHub を読む・リポジトリを取り出す。ADR-0027）。起動したあとに 127.0.0.1 で受け始めるので、受け始めるまでは渡さない。
+ * 接続の鍵は起動ごとに作り、アプリのデータ（sandbox から読めない場所）に置いた設定ファイルで渡す（引数に書くと ps で見えるため）
+ */
+const mcpKey = randomUUID();
+let mcpUrlOf: ((taskId: string) => string) | null = null;
+const mcpConfigDir = join(app.getPath("userData"), "agent-mcp");
+const mcpConfigOf = (taskId: string) => {
+  if (mcpUrlOf === null) return null;
+  mkdirSync(mcpConfigDir, { recursive: true, mode: 0o700 });
+  const path = join(mcpConfigDir, `${taskId}.json`);
+  writeFileSync(path, JSON.stringify({ mcpServers: { [MCP_SERVER]: { type: "http", url: mcpUrlOf(taskId), headers: { Authorization: `Bearer ${mcpKey}` } } } }), { mode: 0o600 });
+  return path;
+};
 
 const runtime = ManagedRuntime.make(
   desktopLayer({
@@ -79,15 +97,11 @@ const runtime = ManagedRuntime.make(
       env: process.env,
       // Claude Code の会話は作業場所に結び付くので、Task ごとに決まった場所で動かす
       workRoot: join(app.getPath("userData"), "agent-work"),
-      // アプリのソース（dev ではリポジトリの直下。開発用の .env.local もある）を、直す作業の Bash から読ませない
+      // アプリのソース（dev ではリポジトリの直下。開発用の .env.local もある）を、Claude Code の Bash から読ませない
       denyRead: [join(import.meta.dirname, "../..")],
       newSessionId: randomUUID,
       ensureDir: (path) => void mkdirSync(path, { recursive: true }),
-      writeExecutable: (path, content) => {
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, content, { mode: 0o755 });
-        chmodSync(path, 0o755);
-      },
+      mcpConfigOf,
       spawn: (command, args, options) => spawn(command, [...args], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "ignore"] }),
     }),
   }),
@@ -152,6 +166,11 @@ app.whenReady().then(async () => {
   ipcMain.handle(CHANNELS.inbox, (_event, raw: unknown) => runtime.runPromise(handleInbox(raw)));
   ipcMain.handle(CHANNELS.account, (_event, raw: unknown) => runtime.runPromise(handleAccount(raw)));
   ipcMain.handle(CHANNELS.recurring, (_event, raw: unknown) => runtime.runPromise(handleRecurring(raw)));
+  if (!smokeTest) {
+    const mcp = await startMcpServer({ key: mcpKey, handle: (taskId, body) => runtime.runPromise(handleMcp(taskId, body)) });
+    mcpUrlOf = mcp.urlOf;
+    app.on("will-quit", () => void mcp.close());
+  }
   await runtime.runPromise(
     Effect.gen(function* () {
       const service = yield* TaskService;

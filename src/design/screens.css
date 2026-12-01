@@ -2807,3 +2807,75 @@ details.ui-section > summary.ui-section-title {
 .ui-proposal-work {
   overflow-wrap: anywhere;
 }
+
+/* AI の答え（Markdown）。ドロワーを横にスクロールさせないため、長い行やコードは折り返す */
+.ui-markdown {
+  line-height: var(--lh-body);
+  overflow-wrap: anywhere;
+}
+
+.ui-markdown > :first-child {
+  margin-block-start: 0;
+}
+
+.ui-markdown > :last-child {
+  margin-block-end: 0;
+}
+
+.ui-markdown :is(h1, h2, h3, h4) {
+  margin: var(--sp-3) 0 var(--sp-1);
+  font-size: var(--fs-14);
+  font-weight: var(--fw-bold);
+}
+
+.ui-markdown :is(p, ul, ol, blockquote) {
+  margin-block: var(--sp-2);
+}
+
+.ui-markdown :is(ul, ol) {
+  padding-inline-start: 1.4em;
+}
+
+.ui-markdown code {
+  padding: 1px 4px;
+  background: var(--c-sunken);
+  border-radius: 3px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.ui-markdown pre {
+  margin-block: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--c-sunken);
+  border-radius: var(--r-control);
+}
+
+.ui-markdown pre code {
+  padding: 0;
+  background: none;
+}
+
+.ui-markdown table {
+  inline-size: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.ui-markdown :is(th, td) {
+  padding: 2px var(--sp-2);
+  border: 1px solid var(--c-rule);
+  text-align: start;
+}
+
+.ui-markdown blockquote {
+  padding-inline-start: var(--sp-3);
+  border-inline-start: 2px solid var(--c-rule);
+  color: var(--c-ink-sub);
+}
+
+.ui-markdown-image {
+  color: var(--c-ink-sub);
+}

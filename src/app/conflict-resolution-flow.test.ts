@@ -66,6 +66,7 @@ const doubles = (options: { claudeFails?: boolean; commitFails?: string; pushFai
             options.commitFails === undefined
               ? Effect.succeed({ commitSha: "b".repeat(40), diff: "diff --git a/a.json b/a.json" })
               : Effect.fail(new ConflictWorkspaceError({ message: options.commitFails })),
+          pushNewBranch: () => Effect.die("使わない"),
           push: (cwd, _repository, headRef, expectedHeadSha, commitSha, token) =>
             Effect.suspend(() => {
               pushes.push({ cwd, headRef, expectedHeadSha, commitSha, token });

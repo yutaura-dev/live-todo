@@ -1,6 +1,6 @@
 # ADR-0013: Claude Code には読むことを広く許し、書き込みだけを止める
 
-- **Status**: Accepted
+- **Status**: Accepted（作り直しのアプリで調べる作業に渡す道具（gh の読むだけのコマンド・`live-todo-clone`）は [ADR-0027](0027-one-request-for-claude-code.md) で置き換えた。GitHub はアプリの MCP サーバーを通して読む）
 - **Date**: 2026-11-26
 - **Deciders**: YutaUra
 

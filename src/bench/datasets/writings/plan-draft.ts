@@ -28,7 +28,8 @@ const wait = (text: string, minDays: number, maxDays: number, businessDays: bool
 
 const item = (title: string, how: How, o: { due?: Due; completes?: boolean } = {}): Item => ({ type: "item", title, due: o.due ?? null, completes: o.completes ?? false, how });
 const human = (place: { url: string; label: string } | null = null): How => ({ type: "human", place });
-const claude = (tools: "読むだけ" | "直す", subjectUri: string | null = null, trigger: "on_request" | "auto" = "on_request"): How => ({ type: "claude", tools, trigger, subjectUri });
+// 前の版では道具の段（読むだけ・直す）を持っていた。ケースの読みやすさのため引数は残し、出力には含めない（ADR-0027）
+const claude = (_tools: "読むだけ" | "直す", subjectUri: string | null = null, trigger: "on_request" | "auto" = "on_request"): How => ({ type: "claude", trigger, subjectUri });
 const cond = (subjectUri: string, name: string, label: string, o: { afterStart?: boolean; wait?: Wait } = {}): How => ({
   type: "condition",
   subjectUri,
