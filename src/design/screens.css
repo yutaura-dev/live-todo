@@ -1355,11 +1355,25 @@ details.ui-section > summary.ui-section-title {
 
 .ui-option {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-2);
   justify-items: start;
   padding: var(--sp-3);
   border: 1px solid var(--c-rule);
   border-radius: var(--r-control);
+}
+
+/*
+ * 選択肢を選ぶボタンは、選択肢の名前そのものを出す。名前は Generation が書く文で長くなるので、
+ * ほかのボタンと違って折り返す（.ui-button の nowrap のままだと、選択肢の枠ごと panel の外へはみ出す）。
+ * 折り返すと 2 行以上になるので、上下の余白を足して文字が枠に付かないようにする。
+ */
+.ui-option-choose {
+  max-inline-size: 100%;
+  padding-block: 6px;
+  white-space: normal;
+  text-align: start;
+  line-height: var(--lh-tight);
 }
 
 .ui-option--recommended {

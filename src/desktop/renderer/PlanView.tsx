@@ -90,7 +90,7 @@ function DecisionBody(props: { row: PlanRow; canChoose: boolean; canRechoose: bo
               <Button
                 size="sm"
                 tone={row.chosen === index ? "primary" : "secondary"}
-                className="ui-self-start"
+                className="ui-self-start ui-option-choose"
                 disabled={!(props.canChoose || (props.canRechoose && row.chosen !== index))}
                 onClick={() => (props.canChoose ? props.onChoose(index) : setRechoosing(index))}
               >
@@ -100,7 +100,7 @@ function DecisionBody(props: { row: PlanRow; canChoose: boolean; canRechoose: bo
                 <div className="ui-stack-4" role="alert">
                   <p className="ui-sub">選び直すと、前に選んだ枝のまだの項目はやらなくなります（AI が作業中なら止めます）。済んだ項目は残ります</p>
                   <div className="ui-row">
-                    <Button size="sm" tone="primary" onClick={() => (setRechoosing(null), props.onRechoose(index))}>
+                    <Button size="sm" tone="primary" className="ui-option-choose" onClick={() => (setRechoosing(null), props.onRechoose(index))}>
                       「{option.label}」に選び直す
                     </Button>
                     <Button size="sm" tone="quiet" onClick={() => setRechoosing(null)}>
