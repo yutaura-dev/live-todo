@@ -2946,3 +2946,87 @@ details.ui-section > summary.ui-section-title {
 .ui-markdown-image {
   color: var(--c-ink-sub);
 }
+
+/* AI の費用の内訳。Decisions と Generation の表を上下に並べて見比べるので、列の幅を固定してそろえ、数の列は右にそろえる */
+.ui-policy.ui-policy--costs {
+  table-layout: fixed;
+}
+
+.ui-policy.ui-policy--costs :is(th, td):first-child {
+  inline-size: 32%;
+}
+
+.ui-policy.ui-policy--costs :is(th, td):nth-child(2) {
+  inline-size: 16%;
+}
+
+.ui-policy.ui-policy--costs :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(5)) {
+  inline-size: 11%;
+}
+
+/* 金額の列は「単価が分からない」「数えられなかった N 回を除く」を折り返さずに出せる幅にする */
+.ui-policy.ui-policy--costs :is(th, td):last-child {
+  inline-size: 19%;
+}
+
+.ui-policy.ui-policy--costs :is(th, td):nth-child(n + 3) {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-costs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+/* 小計どうしは見比べるので同じ大きさにそろえ、合計だけを大きくする */
+.ui-costs-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr));
+  margin: 0;
+  border: 1px solid var(--c-rule);
+  border-radius: var(--r-card);
+  background: var(--c-sheet);
+  overflow: hidden;
+}
+
+.ui-costs-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-4) var(--sp-5);
+}
+
+.ui-costs-summary > div + div {
+  border-inline-start: 1px solid var(--c-rule);
+}
+
+.ui-costs-summary dd {
+  margin: 0;
+}
+
+.ui-costs-total dd.ui-num {
+  font-size: var(--fs-26);
+  font-weight: var(--fw-bold);
+  line-height: 1.2;
+}
+
+.ui-costs-use dd.ui-num:first-of-type {
+  font-size: var(--fs-20);
+  font-weight: var(--fw-bold);
+  line-height: 1.2;
+}
+
+.ui-costs-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.ui-costs-model {
+  color: var(--c-ink-sub);
+  font-size: var(--fs-12);
+}

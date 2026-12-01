@@ -1,0 +1,26 @@
+/* AI の費用の内訳。Decisions と Generation の表を上下に並べて見比べるので、列の幅を固定してそろえ、数の列は右にそろえる */
+.wf-policy.wf-policy--costs {
+  table-layout: fixed;
+}
+
+.wf-policy.wf-policy--costs :is(th, td):first-child {
+  inline-size: 32%;
+}
+
+.wf-policy.wf-policy--costs :is(th, td):nth-child(2) {
+  inline-size: 16%;
+}
+
+.wf-policy.wf-policy--costs :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(5)) {
+  inline-size: 11%;
+}
+
+/* 金額の列は「単価が分からない」「数えられなかった N 回を除く」を折り返さずに出せる幅にする */
+.wf-policy.wf-policy--costs :is(th, td):last-child {
+  inline-size: 19%;
+}
+
+.wf-policy.wf-policy--costs :is(th, td):nth-child(n + 3) {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
