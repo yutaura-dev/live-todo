@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach } from "vitest";
-import type { AiCommand, AiSettingsView, BoardCard, Command, InboxCommand, InboxView, LiveTodoApi, RecurringCommand, RecurringScreen, Reply, TaskView } from "../shared/api.js";
+import type { AiCommand, AiSettingsView, BoardCard, Command, InboxCommand, InboxView, LiveTodoApi, RecurringCommand, RecurringScreen, Reply, SyncRunView, SyncStatusView, SyncStreamView, TaskView } from "../shared/api.js";
 import { App } from "./App.js";
 import { dueOfDate } from "./PlanView.js";
 
@@ -90,7 +90,25 @@ const planRows: NonNullable<TaskView["plan"]> = [
   { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", agentTools: "読むだけ", options: [], chosen: null, added: false, decision: null, condition: null, due: null },
 ];
 
-const emptyInbox: InboxView = { proposals: [], undecided: [], accounts: [], writes: [], autonomy: [] };
+const emptySync: SyncStatusView = { now: new Date().toISOString(), routingPending: 0, intervals: [], streams: [] };
+const emptyInbox: InboxView = { proposals: [], undecided: [], accounts: [], writes: [], autonomy: [], sync: emptySync };
+const minutesFromNow = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+const syncStream = (over: Partial<SyncStreamView> = {}): SyncStreamView => ({
+  id: "github-work",
+  accountLabel: "会社の GitHub",
+  source: "github",
+  stream: "通知",
+  status: "待っている",
+  lastSucceededAt: minutesFromNow(-1),
+  nextRunAt: minutesFromNow(1),
+  failures: 0,
+  lastError: null,
+  intervalMinutes: 1,
+  accountProblem: null,
+  pendingRemoved: null,
+  ...over,
+});
+const withSync = (streams: SyncStreamView[], over: Partial<SyncStatusView> = {}): InboxView => ({ ...emptyInbox, sync: { ...emptySync, intervals: [{ source: "github", minutes: 1 }], streams, ...over } });
 const emptyRecurring: RecurringScreen = { rules: [], previews: [], pending: null };
 const invoiceRule: RecurringScreen["rules"][number] = {
   id: "rt1",
@@ -110,6 +128,7 @@ function fakeApi(
   ai: { settings?: AiSettingsView; configure?: (command: AiCommand) => Reply<AiSettingsView> } = {},
   inbox: InboxView = emptyInbox,
   recurring: RecurringScreen = emptyRecurring,
+  runs: SyncRunView[] = [],
 ) {
   const sent: Command[] = [];
   const recurringSent: RecurringCommand[] = [];
@@ -128,6 +147,7 @@ function fakeApi(
     onChanged: () => () => {},
     aiSettings: async () => ({ ok: true, value: ai.settings ?? settingsWith("使える") }),
     inbox: async () => ({ ok: true, value: inbox }),
+    syncRuns: async () => ({ ok: true, value: runs }),
     inboxCommand: async (command) => {
       inboxSent.push(command);
       return { ok: true, value: inbox };
@@ -413,6 +433,7 @@ describe("AI 設定", () => {
 });
 const fact = { id: "s1", source: "github", title: "Fix login", url: "https://github.com/acme/app/pull/42", lines: ["状態: 開いている"], present: true };
 const inboxWith: InboxView = {
+  sync: emptySync,
   proposals: [
     { id: "p1", status: "提案中", kind: "新しい Task", title: "PR #42 をレビューする", brief: "レビューを頼まれた", targetTaskId: null, targetTitle: null, facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
     { id: "p2", status: "見送った", kind: "既存の Task に足す", title: "CI を直す", brief: "x", targetTaskId: "t1", targetTitle: "請求書を送る", facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
@@ -460,19 +481,19 @@ describe("アカウント", () => {
   });
 
   it("sync.spec の判断表「取り込めないことを知らせるか」で知らせるときは、どの画面でも左のレールに取り込めていない印を出す", async () => {
-    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] }] };
+    const failing = withSync([syncStream({ failures: 3, lastError: "ネットワーク" })]);
     render(<App api={fakeApi(cards, undefined, {}, failing).api} />);
     assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
   });
 
   it("左のレールの取り込めていない印には、どのアカウントが、なぜ取り込めていないかを出す（設定を開かなくても、どこを直せばよいか分かるように）", async () => {
-    const failing: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] }] };
+    const failing = withSync([syncStream({ failures: 3, lastError: "ネットワーク" })]);
     render(<App api={fakeApi(cards, undefined, {}, failing).api} />);
     assert.match((await screen.findByRole("alert")).textContent ?? "", /会社の GitHub.*ネットワーク/);
   });
 
   it("つなぎ直しが要るアカウントがあるときも、左のレールに取り込めていない印を出す", async () => {
-    const expired: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つなぎ直しが要る", problem: "トークンが切れた", secret: "預かっている" }] };
+    const expired = withSync([syncStream({ status: "止めている", accountProblem: "トークンが切れた", lastError: "トークンが通らない" })]);
     render(<App api={fakeApi(cards, undefined, {}, expired).api} />);
     assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
   });
@@ -520,9 +541,10 @@ describe("アカウント", () => {
       assert.isNull(screen.queryByText(/「To-do・Saved」を/));
     });
 
-    it("To-do・Saved を取り込めていても、ほかの種類が知らせる状態なら、左のレールに取り込めていない印を出す", async () => {
-      render(<App api={fakeApi(cards, undefined, {}, slackWith({ failure: { reason: "回数の上限", failures: 3 } })).api} />);
-      assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込めていません/);
+    it("To-do・Saved を取り込めていても、ほかの種類が知らせる状態なら、左のレールに取り込めていない印を、どの種類か付けて出す", async () => {
+      const slack = (stream: string, over: Partial<SyncStreamView> = {}) => syncStream({ id: stream, accountLabel: "会社の Slack", source: "slack", stream, ...over });
+      render(<App api={fakeApi(cards, undefined, {}, withSync([slack("To-do・Saved"), slack("メンション・DM・返信", { failures: 3, lastError: "回数の上限" })])).api} />);
+      assert.match((await screen.findByRole("alert")).textContent ?? "", /会社の Slack の「メンション・DM・返信」を取り込めていません（回数の上限）/);
     });
 
     it("一度にたくさん消えた種類は、その種類の取り込みを指して、反映するか止めるかを選べる", async () => {
@@ -1062,5 +1084,57 @@ describe("Task を切り出す・まとめる", () => {
     fireEvent.change(within(section).getByRole("combobox", { name: "まとめ先" }), { target: { value: "t3" } });
     fireEvent.click(within(section).getByRole("button", { name: "まとめる" }));
     await waitFor(() => assert.deepInclude(sent, { _tag: "MergeInto", id: "t1", into: "t3" }));
+  });
+});
+
+describe("取り込みの様子（sync.spec）", () => {
+  it("取り込めているときも、左のレールにすべて取り込めた時刻を出し、押すと取り込みの様子の画面を開く", async () => {
+    render(<App api={fakeApi(cards, undefined, {}, withSync([syncStream()])).api} />);
+    const rail = await screen.findByRole("button", { name: /^\d{1,2}:\d{2} に取り込みました$/ });
+    fireEvent.click(rail);
+    assert.isNotNull(await screen.findByRole("heading", { level: 1, name: "取り込みの様子" }));
+  });
+
+  it("振り分けを待っている事実があれば、左のレールに数を出す", async () => {
+    render(<App api={fakeApi(cards, undefined, {}, withSync([syncStream()], { routingPending: 12 })).api} />);
+    assert.isNotNull(await screen.findByText("振り分け待ち 12 件"));
+  });
+
+  it("予定を 10 分過ぎても取り込みが始まらなければ、左のレールに止まっているかもしれないと出す（判断表「止まっていないか」）", async () => {
+    render(<App api={fakeApi(cards, undefined, {}, withSync([syncStream({ nextRunAt: minutesFromNow(-15) })])).api} />);
+    assert.match((await screen.findByRole("alert")).textContent ?? "", /取り込みが止まっているかもしれません/);
+  });
+
+  it("一度に大量に消えて確かめているあいだも、左のレールで知らせ、取り込みの様子の画面で反映するか選べる", async () => {
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, withSync([syncStream({ status: "ユーザー待ち", pendingRemoved: 182 })]));
+    render(<App api={api} />);
+    const alert = await screen.findByRole("alert");
+    assert.match(alert.textContent ?? "", /一度に大量に消えました/);
+    fireEvent.click(alert);
+    fireEvent.click(await screen.findByRole("button", { name: "消えたことにする" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent.at(-1), { _tag: "ConfirmRemoval", id: "github-work" }));
+  });
+
+  it("取り込みの様子の画面で、Source ごとに取りに行く間隔を選べる", async () => {
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, withSync([syncStream()]));
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /に取り込みました$/ }));
+    fireEvent.change(await screen.findByLabelText("GitHub を取りに行く間隔"), { target: { value: "3" } });
+    await waitFor(() => assert.deepStrictEqual(inboxSent.at(-1), { _tag: "SetSyncInterval", source: "github", minutes: 3 }));
+  });
+
+  it("取り込みの様子の画面は、取り込みの回の記録を時間の軸に並べる", async () => {
+    const runs: SyncRunView[] = [{ at: minutesFromNow(-1), syncId: "github-work", result: "取り込めた", reason: null, added: 0, changed: 2, removed: 0 }];
+    render(<App api={fakeApi(cards, undefined, {}, withSync([syncStream()]), emptyRecurring, runs).api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /に取り込みました$/ }));
+    assert.isNotNull(await screen.findByText("取り込めた・2 件変わった"));
+  });
+
+  it("取り込みの様子の画面から、予定を待たずに取り込める", async () => {
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, withSync([syncStream()]));
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /に取り込みました$/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "今すぐ取り込む" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent.at(-1), { _tag: "SyncNow" }));
   });
 });

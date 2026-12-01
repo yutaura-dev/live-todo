@@ -8,6 +8,7 @@ const api: LiveTodoApi = {
   board: () => ipcRenderer.invoke(CHANNELS.query, { _tag: "Board" }),
   task: (id) => ipcRenderer.invoke(CHANNELS.query, { _tag: "Task", id }),
   aiSettings: () => ipcRenderer.invoke(CHANNELS.query, { _tag: "AiSettings" }),
+  syncRuns: () => ipcRenderer.invoke(CHANNELS.query, { _tag: "SyncRuns" }),
   configureAi: (command) => ipcRenderer.invoke(CHANNELS.ai, command),
   inbox: () => ipcRenderer.invoke(CHANNELS.inbox, null),
   inboxCommand: (command) => ipcRenderer.invoke(CHANNELS.inbox, command),

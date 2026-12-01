@@ -8,7 +8,12 @@ import { ensure } from "@yutaura/live-spec";
  * 取り込みは読むだけなので、失敗しても次の回にやり直せばよい（二重に取り込んでも、同じ事実はアカウントと uri で 1 つにまとまる）。
  * アカウント×種類ごとに 1 つだけで、見分ける値（アカウント・種類）は作ったあと変わらない。
  * 初めの取り込み（つないだとき・カーソルを捨てたとき）は、開いているもの（未読・開いている PR・保存したもの）だけを取り、過去のものはまとめて取り込まない。Slack のメンション・DM・返信は、探す窓（直近 14 日）のうち直近 3 日に動いた会話だけを届け、それより前は見たことだけ覚える（ADR-0010）。
- * 取り込む間隔は Source ごとに決まった値で、失敗が続いたら倍ずつ延ばす（上限 30 分。判断表「次に取りに行くまで」）。3 回続けて取り込めなかったら、ボードに印を出して知らせる（続いた回数は取り込みの記録に残し、ここでは持たない）。
+ * 取り込む間隔は Source（GitHub・Slack・Gmail など）ごとにユーザーが選べる（値は SyncInterval。既定はどれも 1 分）。失敗が続いたら倍ずつ延ばす（上限 30 分。判断表「次に取りに行くまで」）。間隔を変えたら、待っている取り込みの次に取りに行く時刻を「最後に取り込めた時刻＋新しい間隔」に置き直す（ただし今より前にはしない）。間隔は取り込みの段階を変えない。3 回続けて取り込めなかったら、ボードに印を出して知らせる（続いた回数は取り込みの記録に残し、ここでは持たない）。
+ * 取り込みが始まらないまま、次に取りに行く時刻を 10 分過ぎたら、取り込みが止まっているかもしれないと知らせる（取り込みを回す仕組みそのものが止まった・取りに行ったまま返ってこない、は失敗として数えられないため。判断表「止まっていないか」）。過ぎた時間は、アプリが起きていた間だけを数える（スリープから戻った直後に知らせないため）。
+ * レールで知らせる困りごとは 1 つだけで、強い順に選ぶ（判断表「レールで知らせる困りごと」）。一度に大量に消えてユーザー待ちになったものも知らせる（確かめるまでその取り込みは進まないため）。
+ * 失敗していないときも、取り込みが進んでいることを見せる。どの画面でも左のレールに、つないでいるすべての取り込みが済んでいる時刻（いちばん古い「最後に取り込めた時刻」）と、取り込んで振り分けを待っている事実の数を出す（判断表「レールに出す取り込みの様子」）。いちばん新しい時刻にしないのは、1 つの種類だけ止まっていても新しい時刻が出て、進んでいるように見えるため。
+ * レールの様子を押すと、取り込みの様子の画面に移る（設定の画面とは分ける。設定は直す操作の場所で、ここは進んでいるかを確かめる場所）。終わった取り込みと、種類ごとの次に取りに行く時刻を、1 本の時間の軸に並べる。
+ * そのために、取り込みの回ごとの記録（SyncRun）を、取り込みとは別に手元に残す。変化がなかった回も残す（変化がなくても取りに行けていることを確かめたいため）。画面では変化がなかった回を薄い 1 行にまとめる。
  */
 export type Sync = {
   /** 取り込みの段階 */
@@ -22,6 +27,8 @@ export type Sync = {
   cursor: unknown;
   /** 次に取りに行く時刻 */
   nextRunAt: string;
+  /** 最後に取り込めた時刻（取り込めた・大量に消えたのを確かめて反映したときに進める。まだ一度も取り込めていなければ null） */
+  lastSucceededAt: string | null;
   /** 最後に失敗した理由（うまくいったら消す） */
   lastError: SyncError | "トークンが通らない" | null;
 };
@@ -57,7 +64,7 @@ const NOW = "2026-11-28T00:00:00Z";
 /** アカウントをつないだので、取り込みを始める（すぐ初めの取り込みをする） */
 export function initial(actor: Actor): Sync {
   ensure(actor.kind === "app", "アプリだけ");
-  return { status: "待っている", accountId: "gmail-private", stream: "受信箱", cursor: null, nextRunAt: NOW, lastError: null };
+  return { status: "待っている", accountId: "gmail-private", stream: "受信箱", cursor: null, nextRunAt: NOW, lastSucceededAt: null, lastError: null };
 }
 
 /** 次に取りに行く時刻が来たので、取り込む */
@@ -80,7 +87,7 @@ export function succeed(sync: Sync, actor: Actor, removal: "ふつう" | "一度
   ensure(actor.kind === "source", "Source だけ");
   ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
   if (removal === "一度に大量に消えた") return { ...sync, status: "ユーザー待ち" };
-  return { ...sync, status: "待っている", cursor: { historyId: "12345" }, nextRunAt: "2026-11-28T00:01:00Z", lastError: null };
+  return { ...sync, status: "待っている", cursor: { historyId: "12345" }, nextRunAt: "2026-11-28T00:01:00Z", lastSucceededAt: NOW, lastError: null };
 }
 
 /**
@@ -109,7 +116,7 @@ export function resetCursor(sync: Sync, actor: Actor): Sync {
 export function confirmRemoval(sync: Sync, actor: Actor): Sync {
   ensure(actor.kind === "user", "ユーザーだけ");
   ensure(sync.status === "ユーザー待ち", "ユーザー待ちのときだけ");
-  return { ...sync, status: "待っている", cursor: { historyId: "12345" }, nextRunAt: "2026-11-28T00:01:00Z", lastError: null };
+  return { ...sync, status: "待っている", cursor: { historyId: "12345" }, nextRunAt: "2026-11-28T00:01:00Z", lastSucceededAt: NOW, lastError: null };
 }
 
 /**
@@ -209,7 +216,81 @@ function notifyFailure(input: { 続けて失敗した回数: number; 理由: Syn
   return input.続けて失敗した回数 >= 3 ? "知らせる" : "知らせない";
 }
 
+/** 止まっていないか（止めている・ユーザー待ち・外したものは、ほかの知らせで分かるので数えない） */
+function stalled(input: { 段階: Status; 次に取りに行く時刻を過ぎてから: number }): "知らせる" | "知らせない" {
+  if (input.段階 === "止めている" || input.段階 === "ユーザー待ち" || input.段階 === "外した") return "知らせない";
+  return input.次に取りに行く時刻を過ぎてから >= 10 ? "知らせる" : "知らせない";
+}
+
+type Trouble = "AI を設定するまで止めている" | "つなぎ直しが要る" | "一度に大量に消えた" | "取り込めない" | "止まっているかもしれない" | "なし";
+
+/** レールで知らせる困りごと（当てはまるもののうち、いちばん強いもの。なしなら判断表「レールに出す取り込みの様子」を出す） */
+function railTrouble(input: { AIが使えない: boolean; つなぎ直しが要る: boolean; 大量に消えた: boolean; 取り込めない: boolean; 止まっている: boolean }): Trouble {
+  if (input.AIが使えない) return "AI を設定するまで止めている";
+  if (input.つなぎ直しが要る) return "つなぎ直しが要る";
+  if (input.大量に消えた) return "一度に大量に消えた";
+  if (input.取り込めない) return "取り込めない";
+  if (input.止まっている) return "止まっているかもしれない";
+  return "なし";
+}
+
+type RailInput = {
+  /** つないでいるアカウントの、取り込みの数 */
+  取り込みの数: number;
+  /** まだ一度も取り込めていない取り込みがあるか */
+  初めの取り込みを待つもの: "あり" | "なし";
+  /** つないでいるすべての取り込みのうち、いちばん古い「最後に取り込めた時刻」（画面では時刻だけ、今日でなければ日付も付ける） */
+  いちばん古い最後に取り込めた時刻: string;
+  /** 取り込んで、振り分けを待っている事実の数 */
+  振り分け待ち: number;
+};
+
+/**
+ * レールに出す取り込みの様子（知らせる失敗・つなぎ直しが要る・AI を設定するまで止めている、のどれもないとき）
+ *
+ * 振り分けは AI に届かないあいだ進まないので、待っている数も一緒に出す（取り込めているのに Task が増えないわけが分かるように）
+ */
+function railStatus(input: RailInput): string {
+  if (input.取り込みの数 === 0) return "アカウントをつなぐと取り込みを始めます";
+  const synced = input.初めの取り込みを待つもの === "あり" ? "初めの取り込みをしています" : `${input.いちばん古い最後に取り込めた時刻} に取り込みました`;
+  return input.振り分け待ち > 0 ? `${synced}・振り分け待ち ${input.振り分け待ち} 件` : synced;
+}
+
+const noTrouble = { AIが使えない: false, つなぎ直しが要る: false, 大量に消えた: false, 取り込めない: false, 止まっている: false };
+
 export const decisions = {
+  止まっていないか: {
+    decide: stalled,
+    cases: [
+      { input: { 段階: "待っている", 次に取りに行く時刻を過ぎてから: 1 }, expect: "知らせない" },
+      { input: { 段階: "待っている", 次に取りに行く時刻を過ぎてから: 10 }, expect: "知らせる" },
+      { input: { 段階: "取り込んでいる", 次に取りに行く時刻を過ぎてから: 9 }, expect: "知らせない" },
+      { input: { 段階: "取り込んでいる", 次に取りに行く時刻を過ぎてから: 25 }, expect: "知らせる" },
+      { input: { 段階: "ユーザー待ち", 次に取りに行く時刻を過ぎてから: 60 }, expect: "知らせない" },
+      { input: { 段階: "止めている", 次に取りに行く時刻を過ぎてから: 60 }, expect: "知らせない" },
+    ],
+  },
+  レールで知らせる困りごと: {
+    decide: railTrouble,
+    cases: [
+      { input: noTrouble, expect: "なし" },
+      { input: { ...noTrouble, AIが使えない: true, つなぎ直しが要る: true }, expect: "AI を設定するまで止めている" },
+      { input: { ...noTrouble, つなぎ直しが要る: true, 大量に消えた: true }, expect: "つなぎ直しが要る" },
+      { input: { ...noTrouble, 大量に消えた: true, 取り込めない: true }, expect: "一度に大量に消えた" },
+      { input: { ...noTrouble, 取り込めない: true, 止まっている: true }, expect: "取り込めない" },
+      { input: { ...noTrouble, 止まっている: true }, expect: "止まっているかもしれない" },
+    ],
+  },
+  レールに出す取り込みの様子: {
+    decide: railStatus,
+    cases: [
+      { input: { 取り込みの数: 0, 初めの取り込みを待つもの: "なし", いちばん古い最後に取り込めた時刻: "", 振り分け待ち: 0 }, expect: "アカウントをつなぐと取り込みを始めます" },
+      { input: { 取り込みの数: 3, 初めの取り込みを待つもの: "あり", いちばん古い最後に取り込めた時刻: "", 振り分け待ち: 0 }, expect: "初めの取り込みをしています" },
+      { input: { 取り込みの数: 3, 初めの取り込みを待つもの: "なし", いちばん古い最後に取り込めた時刻: "9:02", 振り分け待ち: 0 }, expect: "9:02 に取り込みました" },
+      { input: { 取り込みの数: 3, 初めの取り込みを待つもの: "なし", いちばん古い最後に取り込めた時刻: "11/30 18:40", 振り分け待ち: 0 }, expect: "11/30 18:40 に取り込みました" },
+      { input: { 取り込みの数: 3, 初めの取り込みを待つもの: "なし", いちばん古い最後に取り込めた時刻: "9:02", 振り分け待ち: 12 }, expect: "9:02 に取り込みました・振り分け待ち 12 件" },
+    ],
+  },
   次に取りに行くまで: {
     decide: nextInterval,
     cases: [
@@ -238,7 +319,9 @@ export const decisions = {
   },
 };
 
-export const questions = [];
+export const questions = [
+  { ask: "止まっているかもしれないとき、アプリの中から取り込みの仕組みを起こし直す操作（「今すぐ取り込む」とは別）が要るか？ 今は、動き出さなければアプリを開き直すよう案内するだけ", about: start },
+];
 
 export const scenarios = {
   "一度に大量に消えたら、反映を止めてユーザーに確かめる": [
@@ -261,7 +344,7 @@ export const scenarios = {
     { do: start, by: "アプリ", input: "まだ", denied: "次に取りに行く時刻を過ぎたときだけ" },
     { do: start, by: "アプリ", input: "時刻を過ぎた", expect: { status: "取り込んでいる" } },
     { do: start, by: "アプリ", input: "時刻を過ぎた", denied: "待っているときだけ" },
-    { do: succeed, by: "Source", input: "ふつう", expect: { status: "待っている", lastError: null } },
+    { do: succeed, by: "Source", input: "ふつう", expect: { status: "待っている", lastError: null, lastSucceededAt: "2026-11-28T00:00:00Z" } },
   ],
   "回数の上限なら、Source が言った時刻まで待つ": [
     { do: initial, by: "アプリ" },
@@ -271,7 +354,7 @@ export const scenarios = {
   "ネットワークが切れていたら、次の回にやり直す": [
     { do: initial, by: "アプリ" },
     { do: start, by: "アプリ", input: "時刻を過ぎた" },
-    { do: fail, by: "Source", input: "ネットワーク", expect: { status: "待っている", lastError: "ネットワーク" } },
+    { do: fail, by: "Source", input: "ネットワーク", expect: { status: "待っている", lastError: "ネットワーク", lastSucceededAt: null } },
     { do: start, by: "アプリ", input: "時刻を過ぎた" },
     { do: succeed, by: "Source", input: "ふつう", expect: { lastError: null } },
   ],

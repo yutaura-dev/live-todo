@@ -167,7 +167,7 @@ export const Command = Schema.Union([
 ]);
 export type Command = typeof Command.Type;
 
-export const Query = Schema.Union([Schema.TaggedStruct("Board", {}), Schema.TaggedStruct("Task", { id: Id }), Schema.TaggedStruct("AiSettings", {})]);
+export const Query = Schema.Union([Schema.TaggedStruct("Board", {}), Schema.TaggedStruct("Task", { id: Id }), Schema.TaggedStruct("AiSettings", {}), Schema.TaggedStruct("SyncRuns", {})]);
 export type Query = typeof Query.Type;
 
 
@@ -300,6 +300,8 @@ export const InboxCommand = Schema.Union([
   Schema.TaggedStruct("ConfirmRemoval", { id: Id }),
   Schema.TaggedStruct("RejectRemoval", { id: Id }),
   Schema.TaggedStruct("SyncNow", {}),
+  /** Source の取り込む間隔を選ぶ（sync-interval.value.ts。選べない値は main が断る） */
+  Schema.TaggedStruct("SetSyncInterval", { source: Id, minutes: Schema.Number }),
   Schema.TaggedStruct("RequestWrite", { taskId: Id, itemId: Id }),
   Schema.TaggedStruct("ApproveWrite", { id: Id }),
   Schema.TaggedStruct("CancelWrite", { id: Id }),
@@ -316,7 +318,47 @@ export const InboxCommand = Schema.Union([
 ]);
 export type InboxCommand = typeof InboxCommand.Type;
 
-export const InboxView = Schema.Struct({ proposals: Schema.Array(ProposalView), undecided: Schema.Array(FactView), accounts: Schema.Array(AccountView), writes: Schema.Array(WriteView), autonomy: Schema.Array(AutonomyView) });
+/** 取り込み 1 つ（アカウント×種類。sync.spec）。取り込みの様子の画面と、左のレールの様子に使う */
+export const SyncStreamView = Schema.Struct({
+  id: Schema.String,
+  accountLabel: Schema.String,
+  source: Schema.String,
+  stream: Schema.String,
+  status: Schema.Literals(["待っている", "取り込んでいる", "ユーザー待ち", "止めている", "外した"]),
+  lastSucceededAt: Schema.NullOr(Schema.String),
+  nextRunAt: Schema.String,
+  failures: Schema.Number,
+  lastError: Schema.NullOr(Schema.String),
+  intervalMinutes: Schema.Number,
+  /** アカウントがつなぎ直しが要るなら、その理由 */
+  accountProblem: Schema.NullOr(Schema.String),
+  /** 一度に大量に消えて確かめているなら、消えた数 */
+  pendingRemoved: Schema.NullOr(Schema.Number),
+});
+export type SyncStreamView = typeof SyncStreamView.Type;
+
+/** 取り込みの様子（now: main の時刻。routingPending: 取り込んで振り分けを待っている事実の数。intervals: つないでいる Source ごとの間隔） */
+export const SyncStatusView = Schema.Struct({
+  now: Schema.String,
+  routingPending: Schema.Number,
+  intervals: Schema.Array(Schema.Struct({ source: Schema.String, minutes: Schema.Number })),
+  streams: Schema.Array(SyncStreamView),
+});
+export type SyncStatusView = typeof SyncStatusView.Type;
+
+/** 取り込みの回の記録（specs/sync-run.value.ts） */
+export const SyncRunView = Schema.Struct({
+  at: Schema.String,
+  syncId: Schema.String,
+  result: Schema.Literals(["取り込めた", "取り込めなかった", "一度に大量に消えた"]),
+  reason: Schema.NullOr(Schema.String),
+  added: Schema.Number,
+  changed: Schema.Number,
+  removed: Schema.Number,
+});
+export type SyncRunView = typeof SyncRunView.Type;
+
+export const InboxView = Schema.Struct({ proposals: Schema.Array(ProposalView), undecided: Schema.Array(FactView), accounts: Schema.Array(AccountView), writes: Schema.Array(WriteView), autonomy: Schema.Array(AutonomyView), sync: SyncStatusView });
 export type InboxView = typeof InboxView.Type;
 
 /**
@@ -400,6 +442,8 @@ export interface LiveTodoApi {
   inbox(): Promise<Reply<InboxView>>;
   inboxCommand(command: InboxCommand): Promise<Reply<InboxView>>;
   account(command: AccountCommand): Promise<Reply<AccountReply>>;
+  /** 取り込みの回の記録（新しい順） */
+  syncRuns(): Promise<Reply<ReadonlyArray<SyncRunView>>>;
   /** 定期の Task の画面（null で今の姿を読む） */
   recurring(command: RecurringCommand | null): Promise<Reply<RecurringScreen>>;
   /** main 側で Task が変わったら呼ばれる。戻り値で購読をやめる */

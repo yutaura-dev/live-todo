@@ -16,6 +16,8 @@ export const Sync = Schema.Struct({
   stream: Schema.optionalKey(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed("通知"))),
   cursor: Schema.Unknown,
   nextRunAt: Schema.String,
+  /** 最後に取り込めた時刻（まだ一度も取り込めていなければ null。持つ前に保存した記録も null で読む） */
+  lastSucceededAt: Schema.optionalKey(Schema.NullOr(Schema.String)).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
   /** 続けて取り込めなかった回数（次に取りに行くまでを延ばすのと、知らせるかに使う） */
   failures: Schema.Number,
   lastError: Schema.NullOr(Schema.String),
@@ -31,7 +33,7 @@ export type SyncActor = { readonly kind: "app" } | { readonly kind: "source" } |
 /** アカウントをつないだので、取り込みを始める（すぐ初めの取り込みをする） */
 export const startSync = Effect.fn("Sync.initial")(function* (actor: SyncActor, accountId: string, stream: string, now: string, id: string = accountId) {
   yield* guard("sync", "initial")(actor.kind === "app", "アプリだけ");
-  return { id, accountId, status: "待っている", stream, cursor: null, nextRunAt: now, failures: 0, lastError: null, pending: null, reconcile: false } satisfies Sync as Sync;
+  return { id, accountId, status: "待っている", stream, cursor: null, nextRunAt: now, lastSucceededAt: null, failures: 0, lastError: null, pending: null, reconcile: false } satisfies Sync as Sync;
 });
 
 export const start = Effect.fn("Sync.start")(function* (sync: Sync, actor: SyncActor, now: string) {
@@ -43,12 +45,12 @@ export const start = Effect.fn("Sync.start")(function* (sync: Sync, actor: SyncA
 });
 
 /** 取り込めた。一度に大量に消えたなら、変化とカーソルを預かってユーザーに確かめる（カーソルは進めない） */
-export const succeed = Effect.fn("Sync.succeed")(function* (sync: Sync, actor: SyncActor, removal: "ふつう" | "一度に大量に消えた", cursor: unknown, nextRunAt: string, changes: unknown = null) {
+export const succeed = Effect.fn("Sync.succeed")(function* (sync: Sync, actor: SyncActor, removal: "ふつう" | "一度に大量に消えた", cursor: unknown, nextRunAt: string, now: string, changes: unknown = null) {
   const ensure = guard("sync", "succeed");
   yield* ensure(actor.kind === "source", "Source だけ");
   yield* ensure(sync.status === "取り込んでいる", "取り込んでいるときだけ");
   if (removal === "一度に大量に消えた") return { ...sync, status: "ユーザー待ち" as const, pending: { cursor, changes } };
-  return { ...sync, status: "待っている" as const, cursor, nextRunAt, failures: 0, lastError: null, reconcile: false };
+  return { ...sync, status: "待っている" as const, cursor, nextRunAt, lastSucceededAt: now, failures: 0, lastError: null, reconcile: false };
 });
 
 export const fail = Effect.fn("Sync.fail")(function* (sync: Sync, actor: SyncActor, error: SyncError, nextRunAt: string) {
@@ -65,11 +67,11 @@ export const resetCursor = Effect.fn("Sync.resetCursor")(function* (sync: Sync, 
   return { ...sync, status: "待っている" as const, cursor: null, nextRunAt: now, reconcile: true };
 });
 
-export const confirmRemoval = Effect.fn("Sync.confirmRemoval")(function* (sync: Sync, actor: SyncActor, nextRunAt: string) {
+export const confirmRemoval = Effect.fn("Sync.confirmRemoval")(function* (sync: Sync, actor: SyncActor, nextRunAt: string, now: string) {
   const ensure = guard("sync", "confirmRemoval");
   yield* ensure(actor.kind === "user", "ユーザーだけ");
   yield* ensure(sync.status === "ユーザー待ち", "ユーザー待ちのときだけ");
-  return { ...sync, status: "待っている" as const, cursor: sync.pending?.cursor ?? sync.cursor, nextRunAt, failures: 0, lastError: null, pending: null, reconcile: false };
+  return { ...sync, status: "待っている" as const, cursor: sync.pending?.cursor ?? sync.cursor, nextRunAt, lastSucceededAt: now, failures: 0, lastError: null, pending: null, reconcile: false };
 });
 
 /** 大量に消えたのは間違いだとする。そのまま次の回にやり直すと同じ消え方を確かめ続けるので、つなぎ直すまで止める */
@@ -128,3 +130,31 @@ export const notifyFailure = (failures: number, reason: SyncError | "トーク�
 
 /** 判断表「一度に大量に消えたか」（10 件以上で、あった件数の 5 割以上が一度に消えた） */
 export const massRemoval = (had: number, removed: number): "ふつう" | "一度に大量に消えた" => (removed >= 10 && removed * 2 >= had ? "一度に大量に消えた" : "ふつう");
+
+export type SyncStatus = typeof SyncStatus.Type;
+
+/** 次に取りに行く時刻を、何分過ぎても始まらなければ止まっているかもしれないとするか */
+export const STALL_MINUTES = 10;
+
+/** 判断表「止まっていないか」（止めている・ユーザー待ち・外したものは、ほかの知らせで分かるので数えない） */
+export const stalled = (status: SyncStatus, minutesLate: number): "知らせる" | "知らせない" =>
+  status === "止めている" || status === "ユーザー待ち" || status === "外した" ? "知らせない" : minutesLate >= STALL_MINUTES ? "知らせる" : "知らせない";
+
+export type RailTrouble = "AI を設定するまで止めている" | "つなぎ直しが要る" | "一度に大量に消えた" | "取り込めない" | "止まっているかもしれない" | "なし";
+
+/** 判断表「レールで知らせる困りごと」（当てはまるもののうち、いちばん強いもの） */
+export const railTrouble = (input: { AIが使えない: boolean; つなぎ直しが要る: boolean; 大量に消えた: boolean; 取り込めない: boolean; 止まっている: boolean }): RailTrouble => {
+  if (input.AIが使えない) return "AI を設定するまで止めている";
+  if (input.つなぎ直しが要る) return "つなぎ直しが要る";
+  if (input.大量に消えた) return "一度に大量に消えた";
+  if (input.取り込めない) return "取り込めない";
+  if (input.止まっている) return "止まっているかもしれない";
+  return "なし";
+};
+
+/** 判断表「レールに出す取り込みの様子」（oldest は画面の書き方にした時刻） */
+export const railStatus = (input: { streams: number; waitingFirst: boolean; oldest: string; routingPending: number }): string => {
+  if (input.streams === 0) return "アカウントをつなぐと取り込みを始めます";
+  const synced = input.waitingFirst ? "初めの取り込みをしています" : `${input.oldest} に取り込みました`;
+  return input.routingPending > 0 ? `${synced}・振り分け待ち ${input.routingPending} 件` : synced;
+};

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppShell, type SyncView, type View } from "../../design/AppShell.js";
+import { AppShell, type View } from "../../design/AppShell.js";
+import { railViewOf } from "../../design/sync-timeline.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { AiCommand, AiSettingsView, BoardCard, InboxCommand, InboxView, LiveTodoApi, RecurringCommand, RecurringScreen, TaskView } from "../shared/api.js";
 import { Recurring } from "./Recurring.js";
@@ -10,25 +11,11 @@ import { Kanban } from "./Kanban.js";
 import { Horizon } from "./Horizon.js";
 import { Settings } from "./Settings.js";
 import { type PanelCommand, TaskPanel } from "./TaskPanel.js";
+import { SyncStatus } from "./SyncStatus.js";
+import { useClock } from "./sync-clock.js";
 
 /** 最初の縦の一本: 手で足した Task とカンバン。ほかの画面は、それぞれの一本で足す */
 
-/**
- * 取り込めていないアカウントがあれば、どの画面でも左のレールに印を出す（sync.spec の判断表「取り込めないことを知らせるか」の結果は main が種類ごとの failure に入れる）。
- * 取り込みは種類ごとなので、どれか 1 つの種類が知らせる状態なら出す。種類が 2 つ以上あるアカウントは、どの種類かも書く
- */
-const syncViewOf = (accounts: InboxView["accounts"]): SyncView => {
-  for (const account of accounts) {
-    if (account.status === "つなぎ直しが要る") return { state: "problem", text: `${account.label} を取り込めていません（${account.problem ?? "理由が分からない"}）` };
-    if (account.status !== "つないでいる") continue;
-    const syncs = account.syncs ?? [];
-    const failing = syncs.find((sync) => sync.failure !== undefined);
-    if (failing?.failure === undefined) continue;
-    const what = syncs.length > 1 ? `${account.label} の「${failing.stream}」` : account.label;
-    return { state: "problem", text: `${what}を取り込めていません（${failing.failure.reason}）` };
-  }
-  return { state: "ok", text: "まだ取り込みはありません" };
-};
 export function App({ api }: { api: LiveTodoApi }) {
   const [view, setView] = useState<View>("見通し");
   const [cards, setCards] = useState<ReadonlyArray<BoardCard>>([]);
@@ -36,7 +23,8 @@ export function App({ api }: { api: LiveTodoApi }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [ai, setAi] = useState<AiSettingsView | null>(null);
-  const [inbox, setInbox] = useState<InboxView>({ proposals: [], undecided: [], accounts: [], writes: [], autonomy: [] });
+  const [inbox, setInbox] = useState<InboxView>({ proposals: [], undecided: [], accounts: [], writes: [], autonomy: [], sync: { now: "", routingPending: 0, intervals: [], streams: [] } });
+  const clock = useClock();
   const [recurring, setRecurring] = useState<RecurringScreen>({ rules: [], previews: [], pending: null });
   const locked = ai !== null && ai.status !== "使える";
   // 知らせを受けたときに開いている Task を読み直すため（reload を作り直さずに今の選択を読む）
@@ -155,7 +143,7 @@ export function App({ api }: { api: LiveTodoApi }) {
       current={locked ? "設定" : view}
       locked={locked}
       counts={{ 提案: inbox.proposals.filter((p) => p.status === "提案中").length + inbox.undecided.length, 承認: inbox.writes.length }}
-      sync={syncViewOf(inbox.accounts)}
+      sync={railViewOf({ streams: inbox.sync.streams, routingPending: inbox.sync.routingPending, now: clock.now, ...(clock.awakeSince === undefined ? {} : { awakeSince: clock.awakeSince }) })}
       onNavigate={setView}
       inspector={selected && <TaskPanel task={selected} problem={problem} others={cards.filter((card) => card.status === "やること" && card.id !== selected.id)} onCommand={(command) => void run(command)} onRequestWrite={(itemId) => void requestWrite(itemId)}
             onEffect={(effectId, action) => void sendForTask({ _tag: "EffectAction", taskId: selected.id, effectId, action })}
@@ -206,6 +194,8 @@ export function App({ api }: { api: LiveTodoApi }) {
             })
           }
         />
+      ) : view === "取り込みの様子" ? (
+        <SyncStatus api={api} sync={inbox.sync} now={clock.now} awakeSince={clock.awakeSince} onInbox={sendInbox} onOpenAccounts={() => setView("設定")} />
       ) : view === "定期" ? (
         <Recurring screen={recurring} send={sendRecurring} />
       ) : (

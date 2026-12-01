@@ -5,7 +5,8 @@ import "./tokens.css";
 import "./components.css";
 import "./screens.css";
 
-export type View = "見通し" | "提案" | "承認" | "カンバン" | "定期" | "設定";
+/** 取り込みの様子は、レールの項目には並べず、レールの下端の様子を押して開く（毎日開く画面ではなく、気になったときに確かめる画面なので） */
+export type View = "見通し" | "提案" | "承認" | "カンバン" | "定期" | "設定" | "取り込みの様子";
 
 const VIEWS: View[] = ["見通し", "提案", "承認", "カンバン", "定期", "設定"];
 
@@ -17,7 +18,8 @@ const DEFAULT_COUNTS: Counts = {
   承認: writeRequests.length + writeTroubles.length,
 };
 
-export type SyncView = { state: "ok" | "problem"; text: string };
+/** 取り込みの様子。sub は 2 行目（振り分け待ちの数）。困りごとがなくても出す（specs/sync.spec.ts の判断表「レールに出す取り込みの様子」） */
+export type SyncView = { state: "ok" | "problem"; text: string; sub?: string };
 
 /**
  * 画面の骨組み。左のレールで画面を切り替え、右に詳細（inspector）を並べる。
@@ -69,13 +71,20 @@ export function AppShell(props: {
         <div className="ui-rail-foot">
           {props.locked ? (
             <p className="ui-rail-status ui-rail-status--stopped">AI を設定するまで止めています</p>
-          ) : props.sync?.state === "problem" ? (
-            <p className="ui-rail-status ui-rail-status--problem" role="alert">
-              <Icon name="warn" size={14} />
-              {props.sync.text}
-            </p>
           ) : (
-            <p className="ui-rail-status ui-num">{props.sync?.text ?? "9:02 に取り込みました"}</p>
+            <button
+              type="button"
+              className={`ui-rail-sync${props.sync?.state === "problem" ? " ui-rail-sync--problem" : ""}`}
+              aria-current={props.current === "取り込みの様子" ? "page" : undefined}
+              {...(props.sync?.state === "problem" ? { role: "alert" } : {})}
+              onClick={() => props.onNavigate?.("取り込みの様子")}
+            >
+              <span className="ui-rail-sync-text ui-num">
+                {props.sync?.state === "problem" && <Icon name="warn" size={14} />}
+                {props.sync?.text ?? "9:02 に取り込みました"}
+              </span>
+              {props.sync?.sub && <span className="ui-rail-sync-sub ui-num">{props.sync.sub}</span>}
+            </button>
           )}
         </div>
       </nav>
