@@ -57,10 +57,10 @@ export function AttentionPill({ attention }: { attention: Attention }) {
 }
 
 /** アプリが AI で振り分け・計画づくりをしている（Claude Code の作業ではないので、AI 作業中とは言葉を分ける） */
-export function ProcessingPill({ kind }: { kind: "振り分け" | "計画" }) {
+export function ProcessingPill({ kind }: { kind: "振り分け" | "計画" | "下書き" }) {
   return (
     <Pill tone="seiji" live>
-      {kind === "計画" ? "計画を考え中" : "振り分け中"}
+      {kind === "計画" ? "計画を考え中" : kind === "下書き" ? "下書きを作成中" : "振り分け中"}
     </Pill>
   );
 }

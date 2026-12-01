@@ -1,7 +1,7 @@
 import { Context, Effect, Layer, Option } from "effect";
 
 /** アプリが AI で処理していること（Claude Code の作業は agent-run.spec で持つので、ここには入れない） */
-export type BusyKind = "振り分け" | "計画";
+export type BusyKind = "振り分け" | "計画" | "下書き";
 
 type Mark = (taskIds: ReadonlyArray<string>) => Effect.Effect<void>;
 
@@ -30,9 +30,9 @@ export class TaskBusy extends Context.Service<
       Effect.sync(() => {
         if (taskIds.length === 0) return;
         for (const id of taskIds) {
-          const entry = counts.get(id) ?? { 振り分け: 0, 計画: 0 };
+          const entry = counts.get(id) ?? { 振り分け: 0, 計画: 0, 下書き: 0 };
           entry[kind] += by;
-          if (entry.振り分け === 0 && entry.計画 === 0) counts.delete(id);
+          if (entry.振り分け === 0 && entry.計画 === 0 && entry.下書き === 0) counts.delete(id);
           else counts.set(id, entry);
         }
         changed();
@@ -53,7 +53,8 @@ export class TaskBusy extends Context.Service<
     return TaskBusy.of({
       during: (taskIds, kind, effect) => track(kind, (mark) => Effect.andThen(mark(taskIds), effect)),
       track,
-      current: Effect.sync(() => new Map([...counts].map(([id, entry]) => [id, entry.計画 > 0 ? "計画" : "振り分け"] as const))),
+      // 見せるのは 1 つだけ（計画・下書き・振り分けの順。ユーザーが頼んだものを先に見せる）
+      current: Effect.sync(() => new Map([...counts].map(([id, entry]) => [id, entry.計画 > 0 ? "計画" : entry.下書き > 0 ? "下書き" : "振り分け"] as const))),
       onChanged: (listener) => Effect.sync(() => void listeners.push(listener)),
     });
   });

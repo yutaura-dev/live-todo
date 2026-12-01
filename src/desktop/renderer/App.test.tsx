@@ -32,6 +32,7 @@ const view = (card: BoardCard): TaskView => ({
       ] : [],
   agentRuns: card.id === "t1" ? agentRunsOfT1 : [],
   recurringDraft: null,
+  processing: card.processing,
   history: [{ kind: "できた", by: "ユーザー", occurredAt: "2026-11-28T09:00:00.000Z", changes: [], cause: "手で足した" }],
   createdAt: "2026-11-28T09:00:00.000Z",
 });
@@ -526,6 +527,27 @@ describe("提案", () => {
     await waitFor(() => assert.deepStrictEqual(inboxSent.at(-1), { _tag: "DeclineProposal", id: "p1" }));
   });
 
+  it("提案を送っている間は、その提案のボタンを押せず「送っています」と見せ、何度押しても 1 回だけ送る", async () => {
+    const fake = fakeApi(cards, undefined, {}, inboxWith);
+    let answer: () => void = () => {};
+    const api: LiveTodoApi = {
+      ...fake.api,
+      inboxCommand: (command) => (command._tag === "AcceptProposal" ? new Promise((resolve) => (answer = () => resolve({ ok: true, value: inboxWith }))).then((reply) => (fake.inboxSent.push(command), reply as Reply<InboxView>)) : fake.api.inboxCommand(command)),
+    };
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /提案/ }));
+    const card = (await screen.findByRole("heading", { name: "PR #42 をレビューする" })).closest("article") as HTMLElement;
+    const accept = within(card).getByRole("button", { name: "Task にする" }) as HTMLButtonElement;
+    fireEvent.click(accept);
+    await waitFor(() => assert.isTrue(accept.disabled));
+    fireEvent.click(accept);
+    assert.isTrue((within(card).getByRole("button", { name: "見送る" }) as HTMLButtonElement).disabled);
+    assert.isNotNull(within(card).getByText("送っています"));
+    answer();
+    await waitFor(() => assert.strictEqual(fake.inboxSent.filter((command) => command._tag === "AcceptProposal").length, 1));
+    await waitFor(() => assert.isFalse(accept.disabled));
+  });
+
   it("提案の作業の中身を見せ、中にあるリンクは押せる（開けるかは main が決める）", async () => {
     render(<App api={fakeApi(cards, undefined, {}, inboxWith).api} />);
     fireEvent.click(await screen.findByRole("button", { name: /提案/ }));
@@ -779,6 +801,13 @@ describe("計画", () => {
     const plan = await openFirst(api);
     fireEvent.click(within(plan).getByRole("button", { name: "計画を立て直す" }));
     await waitFor(() => assert.deepStrictEqual(sent.at(-1), { _tag: "RevisePlan", id: "t1" }));
+  });
+
+  it("AI が計画を考えている間は、「計画を立て直す」を押せず、考えていると見せる（もう一度頼んで AI を二度呼ばないように）", async () => {
+    const thinking = cards.map((card) => (card.id === "t1" ? { ...card, processing: "計画" as const } : card));
+    const plan = await openFirst(fakeApi(thinking).api);
+    assert.isTrue((within(plan).getByRole("button", { name: "計画を立て直す" }) as HTMLButtonElement).disabled);
+    assert.isNotNull(within(plan).getByRole("status"));
   });
 });
 
@@ -1076,6 +1105,15 @@ describe("Task から定期の Task にする", () => {
     await waitFor(() => assert.isTrue(button.disabled));
     answer();
     await waitFor(() => assert.strictEqual(fake.recurringSent.filter((command) => command._tag === "DraftRecurringFromTask").length, 1));
+  });
+
+  it("AI が下書きを作っている Task では、「定期の Task にする」を押せず、書いていると見せる（後から作るので、応答が返ったあとも）", async () => {
+    const drafting = cards.map((card) => (card.id === "t1" ? { ...card, processing: "下書き" as const } : card));
+    render(<App api={fakeApi(drafting).api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /請求書を送る/ }));
+    const section = await screen.findByRole("region", { name: "定期の Task" });
+    assert.isTrue((within(section).getByRole("button", { name: "定期の Task にする" }) as HTMLButtonElement).disabled);
+    assert.isNotNull(within(section).getByRole("status"));
   });
 
   it("下書きを待っているあいだに別の Task を開いたら、答えが返っても元の Task に戻さず、見たことも送らない", async () => {

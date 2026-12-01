@@ -126,6 +126,8 @@ export function PlanView(props: {
   onRequestAgent?: (itemId: string) => void;
   /** 終わっていない Claude Code の作業がある Action Item（もう一度は頼めない） */
   busyItems?: ReadonlySet<string>;
+  /** AI が後から計画を考えている（その間は、もう一度は頼めない。頼むと AI を二度呼ぶ） */
+  planning?: boolean;
 }) {
   const { rows } = props;
   const items = rows?.filter((row) => row.kind === "item" || row.kind === "decision") ?? [];
@@ -226,9 +228,14 @@ export function PlanView(props: {
         </div>
       )}
       {props.open && (
-        <Button size="sm" tone="quiet" className="ui-self-start" onClick={() => props.onCommand({ _tag: "RevisePlan" })}>
+        <Button size="sm" tone="quiet" className="ui-self-start" disabled={props.planning === true} onClick={() => props.onCommand({ _tag: "RevisePlan" })}>
           {rows === null ? "計画を立てる" : "計画を立て直す"}
         </Button>
+      )}
+      {props.planning === true && (
+        <p className="ui-sub" role="status">
+          AI が計画を考えています
+        </p>
       )}
     </section>
   );

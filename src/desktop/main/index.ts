@@ -10,7 +10,7 @@ import { StoreDatabase } from "../../store/database.js";
 import { CHANNELS } from "../shared/api.js";
 import { liveConnector } from "./ai/connector-live.js";
 import { slackLoginLive } from "./sources/slack-login-live.js";
-import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, opensExternally, recurringOnce, routeOnce, syncOnce } from "./ipc.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, opensExternally, recurringOnce, routeOnce, settleAfterward, syncOnce } from "./ipc.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { SyncRunner } from "./sources/sync-runner.js";
 import { AccountService } from "./sources/account-service.js";
@@ -179,6 +179,7 @@ app.whenReady().then(async () => {
       // Claude Code の答え・途中経過はあとから届くので、届いたら画面に知らせる
       yield* (yield* AgentService).onChanged(broadcastChanged);
       yield* (yield* TaskBusy).onChanged(broadcastChanged);
+      yield* settleAfterward;
       // 認証が通らなくて AI 設定を使えないにしたら、画面を設定だけにするよう知らせる
       yield* (yield* AiSettingsService).onChanged(broadcastChanged);
     }),
