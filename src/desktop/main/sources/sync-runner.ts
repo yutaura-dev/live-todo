@@ -1,4 +1,4 @@
-import { Context, DateTime, Duration, Effect, Layer, Option, Schema } from "effect";
+import { Context, DateTime, Duration, Effect, Exit, Fiber, Layer, Option, Schema } from "effect";
 import { type Account, reject as rejectAccount } from "../../../domain/account/account.js";
 import {
   accountIdOf,
@@ -35,6 +35,8 @@ export { syncs };
 
 // 失敗が続いたときの上限（sync.spec の判断表「次に取りに行くまで」）。間隔そのものは Source ごとに選ぶ（sync-interval.value.ts）
 const MAX_BACKOFF = Duration.minutes(30);
+/** 1 回の取り込みの回が、終わらないアカウントを待つ長さ。過ぎたら、終わったアカウントの結果だけで回を返す */
+const ACCOUNT_WAIT = Duration.seconds(20);
 
 export const backoffAfter = (failures: number, interval: Duration.Duration = Duration.minutes(1)) => Duration.min(Duration.times(interval, 2 ** failures), MAX_BACKOFF);
 
@@ -238,6 +240,11 @@ export class SyncRunner extends Context.Service<
           return outcomes;
         });
 
+      // アカウントごとに別々に取り込む（sync.spec）。Slack の初めの取り込みのように長くかかるアカウントを、ほかのアカウントが待たないため。
+      // 取り込んでいるアカウントは、前の回が終わるまで次を始めない
+      const running = new Map<string, Fiber.Fiber<unknown>>();
+      const finished: Array<Exit.Exit<ReadonlyArray<SyncOutcome>, StoreCorrupted>> = [];
+
       const runOnce = () =>
         Effect.gen(function* () {
           const all = yield* accounts.all();
@@ -245,7 +252,26 @@ export class SyncRunner extends Context.Service<
           for (const account of all.filter((a) => a.status === "外した")) {
             for (const { record } of yield* syncsOf(account)) if (record !== undefined && record.status !== "外した") yield* syncs.save(yield* Effect.orDie(end(record, app)));
           }
-          return (yield* Effect.forEach(all.filter((a) => a.status === "つないでいる"), runAccount)).flat();
+          for (const account of all.filter((a) => a.status === "つないでいる")) {
+            if (running.has(account.id)) continue;
+            const fiber = yield* Effect.forkDetach(
+              runAccount(account).pipe(
+                Effect.exit,
+                Effect.tap((exit) => Effect.sync(() => finished.push(exit))),
+                Effect.ensuring(Effect.sync(() => running.delete(account.id))),
+              ),
+            );
+            running.set(account.id, fiber);
+          }
+          // 回は、すべてのアカウントが終わるか、少し待ったら返す（終わらないアカウントは続けて取り込み、その結果は次の回に返す）
+          yield* Effect.raceFirst(Effect.forEach([...running.values()], Fiber.await, { discard: true }), Effect.sleep(ACCOUNT_WAIT));
+          const exits = finished.splice(0);
+          const outcomes: SyncOutcome[] = [];
+          for (const exit of exits) {
+            if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
+            outcomes.push(...exit.value);
+          }
+          return outcomes;
         }).pipe(Effect.provideService(DocumentStore, docs));
 
       const recover = () =>
