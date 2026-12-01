@@ -394,3 +394,24 @@ describe(specOf(TaskSpec.attachFact) + "（事実が付いた・変わったら�
     }).pipe(Effect.provide(layer));
   });
 });
+
+describe("日時として読めない期日（前の版が受け取ってしまった、日時が空の期日）", () => {
+  const unreadable = { text: "作成から半年以内（作成日不明）", earliest: "", latest: "", precision: "月" as const };
+  const tenDays = () => ({ now: probability(0.05), today: probability(0.05), within3: probability(0.05), within10: probability(0.9), within30: probability(0.95) });
+
+  it.effect("Task の期日が読めなければ、期日なしとみなして Decisions が判定する（落ちずに優先度を決める）", () => {
+    const { layer } = withAi({ [priorityLevelQuestion.purpose]: tenDays });
+    return Effect.gen(function* () {
+      const task = yield* newTask(null);
+      yield* (yield* Prioritizer).refresh(yield* saved(yield* setDue(task, user, unreadable)));
+      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "10 日以内", reason: "判定した" });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("Action Item の期日が読めなければ、その期日はないものとみなし、読める期日で決める", () =>
+    Effect.gen(function* () {
+      const task = yield* newTask("2026-11-30T03:00:00.000Z");
+      yield* (yield* Prioritizer).refresh(yield* withPlan(task, [{ title: "削除する", effort: "easy", due: unreadable, completes: true, how: { type: "human" } }]));
+      assert.deepStrictEqual((yield* prioritizationOf).priority, { level: "3 日以内", reason: "期日まで 2 日" });
+    }).pipe(Effect.provide(withoutAi())));
+});

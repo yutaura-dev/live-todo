@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { addUsage, Generation } from "../generation.js";
 import { FactMaterial, TaskMaterial } from "../../shared/materials.js";
-import { DueDate, WaitEstimate } from "../../shared/vocabulary.js";
+import { type DueDate, ReadableDueDate, WaitEstimate } from "../../shared/vocabulary.js";
 import { defineWriting } from "../writing.js";
 import { Nearby, NEARBY_NOTE } from "./routing.js";
 
@@ -73,7 +73,7 @@ const HowDraft = Schema.Union([
   }),
 ]);
 
-export const ItemDraft = Schema.Struct({ type: Schema.Literal("item"), title: Schema.String, due: Schema.NullOr(DueDate), completes: Schema.Boolean, how: HowDraft });
+export const ItemDraft = Schema.Struct({ type: Schema.Literal("item"), title: Schema.String, due: Schema.NullOr(ReadableDueDate), completes: Schema.Boolean, how: HowDraft });
 export const CompletionEffectDraft = Schema.Struct({
   type: Schema.Literal("completionEffect"),
   title: Schema.String,
@@ -119,7 +119,7 @@ export const planWriting = defineWriting({
 /** 計画の手順 1 つ（木にする前の一覧。by は how の種類、catalogName は使う catalog の名前、waitsFor は先に済んでいないと始められない手順の番号） */
 export const PlanStep = Schema.Struct({
   title: Schema.String,
-  due: Schema.NullOr(DueDate),
+  due: Schema.NullOr(ReadableDueDate),
   completes: Schema.Boolean,
   by: Schema.Literals(["人", "Claude Code", "待つ条件", "書き込み", "分かれ道"]),
   catalogName: Schema.NullOr(Schema.String),

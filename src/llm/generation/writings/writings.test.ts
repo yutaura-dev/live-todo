@@ -5,9 +5,10 @@ import { Generation } from "../generation.js";
 import { generationTest } from "../test-double.js";
 import { checkPointDetails, pointDetailsWriting } from "./decision-point.js";
 import { allWritings } from "./index.js";
-import { PlanDraft } from "./plan.js";
+import { PlanDraft, PlanStep } from "./plan.js";
+import { deadlineWriting } from "./priority.js";
 import { recurringDraftWriting } from "./recurring.js";
-import { extractWorkWriting } from "./routing.js";
+import { extractWorkWriting, taskDraftWriting } from "./routing.js";
 
 describe("書き物の一覧", () => {
   it("書き物の ID はすべて違う", () => {
@@ -109,5 +110,25 @@ describe("定期の Task の下書き", () => {
     assert.isTrue(fits(draft({ type: "毎日" }, 0, 0)));
     assert.isFalse(fits(draft({ type: "毎日" }, -1, null)));
     assert.isFalse(fits(draft({ type: "毎日" }, 0, 1.5)));
+  });
+});
+
+describe("AI が書く期日（due-date.value: 日時として読めるものだけ持つ）", () => {
+  const readable = { text: "12 月 15 日まで", earliest: "2026-12-15T00:00:00+09:00", latest: "2026-12-15T23:59:59+09:00", precision: "日" };
+  const unreadable = { text: "作成から半年以内（作成日不明）", earliest: "", latest: "", precision: "月" };
+  const outputs: ReadonlyArray<readonly [string, Schema.Top, (due: unknown) => unknown]> = [
+    ["作業の切り出し", extractWorkWriting.output, (due) => ({ works: [{ title: "削除する", detail: "担当分を削除する", due }] })],
+    ["Task の下書き", taskDraftWriting.output, (due) => ({ title: "削除する", brief: "担当分を削除する", due })],
+    ["優先度の材料", deadlineWriting.output, (due) => ({ due, effort: null, wait: null, waitUnknown: false })],
+    ["計画の Action Item", PlanDraft, (due) => ({ type: "serial", items: [{ type: "item", title: "削除する", due, completes: true, how: { type: "human", place: null } }] })],
+    ["計画の手順", PlanStep, (due) => ({ title: "削除する", due, completes: true, by: "人", catalogName: null, waitsFor: [] })],
+  ];
+
+  it("日時として読める期日は受け取る", () => {
+    for (const [name, schema, outputWith] of outputs) assert.isTrue(Schema.is(schema)(outputWith(readable)), name);
+  });
+
+  it("日時に直せていない期日は受け取らない（書けなかったにして、読めない期日を Task に残さない）", () => {
+    for (const [name, schema, outputWith] of outputs) assert.isFalse(Schema.is(schema)(outputWith(unreadable)), name);
   });
 });
