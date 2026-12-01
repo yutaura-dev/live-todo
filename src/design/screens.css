@@ -2791,6 +2791,7 @@ details.ui-section > summary.ui-section-title {
 .ui-timeline-now-sub {
   color: var(--c-ink-sub);
   font-weight: var(--fw-regular);
+}
 
 .ui-link-button {
   display: inline;
