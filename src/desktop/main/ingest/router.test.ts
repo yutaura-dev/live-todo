@@ -20,7 +20,7 @@ import { generationTest } from "../../../llm/generation/test-double.js";
 import { answered, unanswered } from "../../../llm/shared/answer.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { capture } from "../../../domain/source-item/source-item.js";
-import { create, defineCompletionByHand, receive, revisePlan, type Task } from "../../../domain/task/task.js";
+import { create, defineCompletionByHand, dismiss, receive, reopen, revisePlan, type Task } from "../../../domain/task/task.js";
 import { fromDrafts, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
@@ -1044,5 +1044,189 @@ const busyNow = Effect.gen(function* () {
       yield* Fiber.join(routing);
       assert.deepStrictEqual([whileAsking, whileExtracting, yield* busyNow], [{}, { t1: "振り分け" }, {}]);
     }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(TaskBusy.layer))));
+  });
+});
+
+describe(specOf(RoutingSpec.route) + "（やらないことにした Task と同じ件の事実）", () => {
+  const prFact = Effect.gen(function* () {
+    const item = yield* capture(
+      {
+        id: "s0",
+        uri: "github://me@github.com/acme/app/pull/42",
+        url: "https://github.com/acme/app/pull/42",
+        stream: "通知",
+        snapshot: { title: "Fix login", author: "alice", fact: { trusted: [{ key: "種類", value: "PullRequest" }], body: "見てください" }, sourceUpdatedAt: null },
+      },
+      { kind: "sync" },
+    );
+    yield* (yield* SourceItemStore).save(item, { accountId: "github-work", externalId: "pr42" });
+  });
+  const declinedHolding = (facts: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      yield* prFact;
+      const task = yield* create({ id: "t1", title: "PR #42 をレビューする", actor: { kind: "user" }, origin: "手で足した", sourceItemIds: ["s0", ...facts] });
+      yield* (yield* TaskStore).save(yield* dismiss(task, { kind: "user" }, "自分で片付けた", "頼んだものはない"));
+    });
+  const declinedTask = declinedHolding([]);
+  const reminder = (numbers: ReadonlyArray<number>, id = "s1") =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const item = yield* capture(
+        {
+          id,
+          uri: `slack://acme.slack.com/conversations/C1/${id}`,
+          url: null,
+          stream: "inbox",
+          snapshot: {
+            title: "#dev: Pending review on acme/app · Manage reminder",
+            author: "GitHub",
+            fact: { trusted: [{ key: "種類", value: "メッセージ" }], body: ["GitHub: Pending review on acme/app · Manage reminder", "", ...numbers.map((n) => `[#${n}] PR ${n}`)].join("\n") },
+            sourceUpdatedAt: null,
+          },
+        },
+        { kind: "sync" },
+      );
+      yield* (yield* SourceItemStore).save(item, { accountId: "slack-acme", externalId: `inbox:C1:${id}` });
+      return item;
+    });
+  const review = (n: number) => ({ title: `PR #${n} をレビューする`, detail: "レビュー待ちのリマインダー", due: null });
+  const scripts = (works: ReadonlyArray<ReturnType<typeof review>>) =>
+    layerWith({
+      decisions: {
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.99) }),
+        // やらないことにした Task（PR #42）と同じ作業かを聞かれたら、#42 だけ「残らない」と答える
+        [workOutlivesTaskQuestion.purpose]: (input) => ({ outlives: probability((input as { work: { title: string } }).work.title.includes("#42") ? 0.05 : 0.95) }),
+        [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.99) }),
+      },
+      generation: {
+        [extractWorkWriting.purpose]: () => answered({ works }),
+        [taskDraftWriting.purpose]: (input) => answered({ title: (input as { work: { title: string } }).work.title, brief: "x", due: null }),
+      },
+    });
+
+  it.effect("やらないことにした Task と同じ PR を指すリマインダーからは、同じ作業の Task を作らず、その Task の事実にするだけで戻さない", () => {
+    const { layer } = scripts([review(42)]);
+    return Effect.gen(function* () {
+      yield* declinedTask;
+      const before = Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
+      const routed = yield* (yield* Router).route(yield* reminder([42]));
+      const after = Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
+      assert.deepStrictEqual(yield* allTasks, []);
+      assert.deepStrictEqual({ status: after.status, facts: after.sourceItemIds, history: after.history.length }, { status: "終わった", facts: ["s0", "s1"], history: before.history.length });
+      assert.deepStrictEqual({ status: routed.status, created: routed.createdTaskIds }, { status: "振り分けた", created: [] });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("リマインダーに並んだ別の PR の作業は、今までどおり新しい Task にする", () => {
+    const { layer } = scripts([review(42), review(7)]);
+    return Effect.gen(function* () {
+      yield* declinedTask;
+      yield* (yield* Router).route(yield* reminder([42, 7]));
+      assert.deepStrictEqual((yield* allTasks).map((task) => task.title), ["PR #7 をレビューする"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("別の PR の作業については、やらないことにした Task と同じ作業かを AI に聞かない（作業の文に、一致した PR の番号が出てくるものだけ聞く）", () => {
+    const { decisions, layer } = scripts([review(42), review(7), review(8)]);
+    return Effect.gen(function* () {
+      yield* declinedTask;
+      yield* (yield* Router).route(yield* reminder([42, 7, 8]));
+      const asked = decisions.calls.filter((call) => call.purpose === workOutlivesTaskQuestion.purpose).map((call) => (call.input as { work: { title: string } }).work.title);
+      assert.deepStrictEqual(asked, ["PR #42 をレビューする"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("やらないことにした Task と同じ PR を指さない事実では、その Task について AI に聞かない（費用を増やさない）", () => {
+    const { decisions, layer } = scripts([review(99)]);
+    return Effect.gen(function* () {
+      yield* declinedTask;
+      yield* (yield* Router).route(yield* reminder([99]));
+      assert.deepStrictEqual(decisions.calls.filter((call) => call.purpose === factBelongsToTaskQuestion.purpose || call.purpose === workOutlivesTaskQuestion.purpose), []);
+      assert.deepStrictEqual((yield* allTasks).map((task) => task.title), ["PR #99 をレビューする"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  const outlivesAsked = (calls: ReadonlyArray<{ purpose: string; input: unknown }>) =>
+    calls.filter((call) => call.purpose === workOutlivesTaskQuestion.purpose).map((call) => (call.input as { work: { title: string } }).work.title);
+
+  it.effect("振り分けをやり直すとき（やらないことにした Task がもう事実を持っている）も、別の PR の作業については聞かない", () => {
+    const { decisions, layer } = scripts([review(42), review(7)]);
+    return Effect.gen(function* () {
+      yield* declinedHolding(["s1"]);
+      yield* (yield* Router).route(yield* reminder([42, 7]));
+      assert.deepStrictEqual(outlivesAsked(decisions.calls), ["PR #42 をレビューする"]);
+      assert.deepStrictEqual((yield* allTasks).map((task) => task.title), ["PR #7 をレビューする"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("前に持たせたリマインダーに並んでいただけの別の PR は、やらないことにした Task と同じ PR とみなさない（一致を広げない）", () => {
+    const { decisions, layer } = scripts([review(7)]);
+    return Effect.gen(function* () {
+      yield* reminder([42, 7], "s9");
+      yield* declinedHolding(["s9"]);
+      const item = yield* capture(
+        {
+          id: "s1",
+          uri: "github://me@github.com/acme/app/pull/7",
+          url: "https://github.com/acme/app/pull/7",
+          stream: "通知",
+          snapshot: { title: "Add tests", author: "bob", fact: { trusted: [{ key: "種類", value: "PullRequest" }], body: "" }, sourceUpdatedAt: null },
+        },
+        { kind: "sync" },
+      );
+      yield* (yield* SourceItemStore).save(item, { accountId: "github-work", externalId: "pr7" });
+      yield* (yield* Router).route(item);
+      assert.deepStrictEqual(outlivesAsked(decisions.calls), []);
+      assert.deepStrictEqual(Option.getOrThrow(yield* (yield* TaskStore).find("t1")).sourceItemIds, ["s0", "s9"]);
+      assert.deepStrictEqual((yield* allTasks).map((task) => task.title), ["PR #7 をレビューする"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("作業の文に PR の番号がなければ（日数などの数字だけなら）、やらないことにした Task と同じ作業かを聞く", () => {
+    const { decisions, layer } = layerWith({
+      decisions: {
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.99) }),
+        [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }),
+        [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.99) }),
+      },
+      generation: {
+        [extractWorkWriting.purpose]: () => answered({ works: [{ title: "Fix login のレビューを返す", detail: "2 days stale · Waiting on @me", due: null }] }),
+        [taskDraftWriting.purpose]: () => answered({ title: "Fix login のレビューを返す", brief: "x", due: null }),
+      },
+    });
+    return Effect.gen(function* () {
+      yield* declinedTask;
+      yield* (yield* Router).route(yield* reminder([42]));
+      assert.deepStrictEqual(outlivesAsked(decisions.calls), ["Fix login のレビューを返す"]);
+      assert.deepStrictEqual(yield* allTasks, []);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("AI を待つあいだにユーザーがその Task を戻していたら、書かずにユーザー待ちにする（捨てた作業がどこにも入らなくならないように）", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer } = layerWith({
+      decisions: {
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.99) }),
+        [workOutlivesTaskQuestion.purpose]: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(reached, undefined);
+            yield* Deferred.await(gate);
+            return { outlives: probability(0.05) };
+          }),
+      },
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [review(42)] }) },
+    });
+    return Effect.gen(function* () {
+      yield* declinedTask;
+      const store = yield* TaskStore;
+      const fiber = yield* Effect.forkChild((yield* Router).route(yield* reminder([42])));
+      yield* Deferred.await(reached);
+      yield* store.save(yield* reopen(Option.getOrThrow(yield* store.find("t1")), { kind: "user" }, "頼んだものはない"));
+      yield* Deferred.succeed(gate, undefined);
+      const routed = yield* Fiber.join(fiber);
+      assert.strictEqual(routed.status, "ユーザー待ち");
+      assert.deepStrictEqual(Option.getOrThrow(yield* store.find("t1")).sourceItemIds, ["s0"]);
+    }).pipe(Effect.provide(layer));
   });
 });
