@@ -152,6 +152,30 @@ describe("Router（届いた事実を振り分ける）", () => {
       ),
     ));
 
+  it.effect("開いている Task ごとの判定 1 は並べて聞く（Task の数だけ待ち時間が延びないように）", () => {
+    const flight = { now: 0, max: 0 };
+    const { layer } = layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () =>
+          Effect.gen(function* () {
+            flight.max = Math.max(flight.max, ++flight.now);
+            yield* Effect.sleep("1 second");
+            flight.now--;
+            return { belongs: probability(0.1) };
+          }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }),
+      },
+    });
+    return Effect.gen(function* () {
+      const store = yield* TaskStore;
+      for (const id of ["t1", "t2", "t3", "t4"]) yield* store.save(yield* create({ id, title: `Task ${id}`, actor: { kind: "user" }, origin: "手で足した" }));
+      const fiber = yield* Effect.forkChild((yield* Router).route(yield* arrive));
+      for (let i = 0; i < 5; i++) yield* TestClock.adjust("1 second");
+      const routed = yield* Fiber.join(fiber);
+      assert.deepStrictEqual([flight.max, routed.status], [4, "対象外"]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("AI 設定がまだなら、AI を呼ばずに未振り分けのまま置く", () =>
     Effect.gen(function* () {
       yield* (yield* Router).route(yield* arrive);
