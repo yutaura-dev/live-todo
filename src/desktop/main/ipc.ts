@@ -272,6 +272,10 @@ export const handleAccount = (raw: unknown) =>
         return tagged("ScopePreview")(yield* accounts.scopePreview(command.id, command.repositories, command.canvas));
       case "RemovalPreview":
         return tagged("RemovalPreview")(yield* accounts.removalPreview(command.id));
+      case "PendingRepositories": {
+        const reply = yield* accounts.pendingRepositories(command.pendingId);
+        return reply.ok ? { ok: true, value: { _tag: "Repositories", names: [...reply.value] } } : reply;
+      }
     }
   }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.succeed({ ok: false, reason: "保存したものを読めませんでした" } as Reply<AccountReply>)));
 

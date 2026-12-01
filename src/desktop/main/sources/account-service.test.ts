@@ -11,7 +11,7 @@ import { SlackLogin } from "./slack-login.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { currentPolicy, policies } from "../writes/autonomy.js";
 
-type Seen = { github: Array<string>; slack: Array<[string, string]> };
+type Seen = { github: Array<string>; slack: Array<[string, string]>; repositories?: number };
 
 /** 渡されたトークン・セッションを残す Source。owner に書いたトークンだけを通す */
 const gatewayFor = (seen: Seen, owners: { github?: Record<string, string>; slack?: Record<string, { userId: string; team: string; name?: string }> } = {}) =>
@@ -24,7 +24,11 @@ const gatewayFor = (seen: Seen, owners: { github?: Record<string, string>; slack
           const login = owners.github?.[Redacted.value(token)];
           return login === undefined ? Option.none() : Option.some({ login, teams: [] });
         }),
-      githubRepositories: () => Effect.succeed(Option.some(["acme/api", "acme/web", "acme/infra", "me/dotfiles"])),
+      githubRepositories: () =>
+        Effect.sync(() => {
+          seen.repositories = (seen.repositories ?? 0) + 1;
+          return Option.some(["acme/api", "acme/web", "acme/infra", "me/dotfiles"]);
+        }),
       gmailEmail: () => Effect.succeed(Option.some("me@example.com")),
       gmailSignIn: () => Effect.succeed(true),
       slackUser: (_scope, session: SlackSession) =>
@@ -299,8 +303,8 @@ describe("アカウントを足す（種類を選ぶ → つなぐ → 範囲と
       assert.isTrue(reply.ok);
       if (!reply.ok) return;
       assert.deepStrictEqual(
-        { source: reply.value.source, who: reply.value.who, label: reply.value.suggestedLabel, same: reply.value.same, repositories: reply.value.repositories },
-        { source: "github", who: "yutaura@github.com", label: "GitHub（yutaura）", same: null, repositories: ["acme/api", "acme/web", "acme/infra", "me/dotfiles"] },
+        { source: reply.value.source, who: reply.value.who, label: reply.value.suggestedLabel, same: reply.value.same },
+        { source: "github", who: "yutaura@github.com", label: "GitHub（yutaura）", same: null },
       );
       assert.lengthOf(yield* (yield* DocumentStore).list("secret"), 0);
       assert.lengthOf(yield* accounts.all(), 0);
@@ -516,5 +520,40 @@ describe(specOf(AccountSpec.connect) + "（Slack はログイン画面からつ�
       yield* needsReconnect("slack-acme");
       assert.deepStrictEqual(yield* service.reconnectWithSlackLogin("slack-acme"), { ok: false, reason: "Slack のログインが終わりませんでした。ログイン画面をもう一度開いてください" });
     }).pipe(Effect.provide(layerWith(gatewayFor(seen, { slack: { "xoxc-old|xoxd-old": { userId: "U1", team: "T1" } } }))));
+  });
+});
+
+describe("GitHub をつなぐのを待たせない", () => {
+  it.effect("つなぐ段では持ち主だけを確かめ、リポジトリの一覧は取りに行かない（範囲を選ぶまで要らないため）", () => {
+    const seen: Seen = { github: [], slack: [] };
+    return Effect.gen(function* () {
+      yield* (yield* AccountService).connectGitHub(Redacted.make("ghp_entered"));
+      assert.deepStrictEqual([seen.github.length, seen.repositories ?? 0], [1, 0]);
+    }).pipe(Effect.provide(layerWith(gatewayFor(seen, { github: { ghp_entered: "yutaura" } }))));
+  });
+
+  it.effect("範囲を選ぶときに、つないだトークンでリポジトリの一覧を取り、二度目からは取り直さない", () => {
+    const seen: Seen = { github: [], slack: [] };
+    return Effect.gen(function* () {
+      const service = yield* AccountService;
+      const connected = yield* service.connectGitHub(Redacted.make("ghp_entered"));
+      if (!connected.ok) return assert.fail(connected.reason);
+      assert.deepStrictEqual(yield* service.pendingRepositories(connected.value.pendingId), { ok: true, value: ["acme/api", "acme/web", "acme/infra", "me/dotfiles"] });
+      yield* service.pendingRepositories(connected.value.pendingId);
+      assert.strictEqual(seen.repositories, 1);
+      assert.deepStrictEqual(yield* service.pendingRepositories("pending-404"), { ok: false, reason: "つないだときの情報が見つかりません。もう一度つないでください" });
+    }).pipe(Effect.provide(layerWith(gatewayFor(seen, { github: { ghp_entered: "yutaura" } }))));
+  });
+
+  it.effect("足すときは、つなぐ段で確かめた持ち主を使い、GitHub に確かめ直さない", () => {
+    const seen: Seen = { github: [], slack: [] };
+    return Effect.gen(function* () {
+      const service = yield* AccountService;
+      const connected = yield* service.connectGitHub(Redacted.make("ghp_entered"));
+      if (!connected.ok) return assert.fail(connected.reason);
+      const reply = yield* service.finishAdd(connected.value.pendingId, { label: "", repositories: null });
+      assert.isTrue(reply.ok);
+      assert.deepStrictEqual(seen.github, ["ghp_entered"]);
+    }).pipe(Effect.provide(layerWith(gatewayFor(seen, { github: { ghp_entered: "yutaura" } }))));
   });
 });
