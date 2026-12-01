@@ -23,7 +23,10 @@ import {
   remove as removeRule,
   resume as resumeRule,
 } from "../../../domain/recurring/recurring-task.js";
-import { approveRecurring, create, dismissRecurring, proposeRecurring, type Task } from "../../../domain/task/task.js";
+import { approveRecurring, create, dismissRecurring, noteAiFailed, proposeRecurring, type Task } from "../../../domain/task/task.js";
+import type { Generation } from "../../../llm/generation/generation.js";
+import { Later, laterOf } from "../later.js";
+import { busyDuring, TaskBusy } from "../task-busy.js";
 import { recurringDraftWriting } from "../../../llm/generation/writings/index.js";
 import { AiServices } from "../ai/ai-services.js";
 import { taskMaterialOf } from "../materials.js";
@@ -42,7 +45,6 @@ export type RecurringInput = { readonly title: string; readonly note: string; re
 
 const NOT_FOUND = "定期の Task が見つかりません";
 const TASK_NOT_FOUND = "Task が見つかりません";
-const DRAFT_FAILED = "AI が決まりの下書きを書けませんでした。もう一度頼むか、定期の画面で足してください";
 /** 定期の Task から作った Task の回の印（「（12 月分）」）を外した、決まりのタイトル */
 const baseTitle = (title: string) => title.replace(/（[^（）]*）$/, "").trim();
 const user = { kind: "user" } as const;
@@ -96,6 +98,7 @@ export class RecurringService extends Context.Service<
       // 決まりを読んでから保存するまでに Task を作る（優先度の判定を待つ）あいだ、ほかの操作が同じ決まりを変えると古い写しで上書きするため、
       // 「読み直して当てて保存する」までを決まりごとに 1 本ずつ通す（Task を作るのは鍵の外）
       const lock = yield* makeKeyedLock;
+      const later = laterOf(yield* Effect.serviceOption(Later), busyDuring(yield* Effect.serviceOption(TaskBusy)));
 
       const stateOf = (rule: RecurringTask, today: string) => {
         const latest = latestOccurrence(rule.schedule.rule, rule.schedule.advanceDays, today);
@@ -247,26 +250,41 @@ export class RecurringService extends Context.Service<
           });
         });
 
+      /** 頼まれたら、下書きを後から書いて Task に置く（task.spec の proposeRecurring: 頼んだ操作は、下書きができるのを待たない） */
       const draftFrom = (taskId: string) =>
         Effect.gen(function* () {
           const found = yield* tasks.find(taskId);
           if (Option.isNone(found)) return { ok: false, reason: TASK_NOT_FOUND } as const;
-          const task = found.value;
           const generation = yield* ai.generation;
           if (Option.isNone(generation)) return { ok: false, reason: "AI 設定が使えるようになってから頼んでください" } as const;
+          yield* later.run(
+            [taskId],
+            "下書き",
+            writeDraft(found.value, generation.value).pipe(
+              // 置けなかったら、今の状況にそう書く（画面は待っていないので、黙って何もしないままにしない。task.spec の noteAiFailed）
+              Effect.flatMap((written) => (written ? Effect.void : Effect.asVoid(tasks.update(taskId, (latest) => Effect.orDie(noteAiFailed(latest, { kind: "app" }, "定期の下書き")))))),
+              Effect.catchCause((cause) => Effect.logWarning("定期の Task の下書きを置けなかった").pipe(Effect.annotateLogs({ taskId, cause: String(cause) }))),
+            ),
+          );
+          return { ok: true, value: { taskId } } as const;
+        });
+
+      /** 下書きを書いて Task に置く。置けたかを返す（答えない・決まりの形にならない下書きは置かない。fail closed） */
+      const writeDraft = (task: Task, generation: Generation["Service"]) =>
+        Effect.gen(function* () {
+          const taskId = task.id;
           const title = baseTitle(task.title);
           const similar = (yield* tasks.listForBoard())
             .filter((other) => other.id !== task.id && other.closure?.outcome === "done" && baseTitle(other.title) === title)
             .map((other) => ({ title: other.title, closedAt: other.updatedAt }));
-          const written = yield* generation.value.write(recurringDraftWriting, { task: taskMaterialOf(task), similar }).pipe(Effect.option);
+          const written = yield* generation.write(recurringDraftWriting, { task: taskMaterialOf(task), similar }).pipe(Effect.option);
           // 答えない・決まりの形にならない下書きは置かない（fail closed。手で足す入口は定期の画面にある）
-          if (Option.isNone(written) || written.value.answer._tag !== "Answered") return { ok: false, reason: DRAFT_FAILED } as const;
+          if (Option.isNone(written) || written.value.answer._tag !== "Answered") return false;
           const draft = written.value.answer.value;
-          if (!validSchedule(draft.rule, draft.advanceDays, draft.dueAfterDays)) return { ok: false, reason: DRAFT_FAILED } as const;
+          if (!validSchedule(draft.rule, draft.advanceDays, draft.dueAfterDays)) return false;
           const recurringDraft = { title, schedule: { rule: draft.rule, advanceDays: draft.advanceDays, dueAfterDays: draft.dueAfterDays }, steps: draft.template.map((item) => item.title) };
           const proposed = yield* tasks.update(taskId, (latest) => Effect.orDie(proposeRecurring(latest, { kind: "agent" }, recurringDraft)));
-          if (Option.isNone(proposed)) return { ok: false, reason: TASK_NOT_FOUND } as const;
-          return { ok: true, value: { taskId } } as const;
+          return Option.isSome(proposed);
         });
 
       const approveDraft = (taskId: string, input: RecurringInput, latest: LatestChoice) =>

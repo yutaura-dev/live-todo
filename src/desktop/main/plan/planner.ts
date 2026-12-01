@@ -17,7 +17,7 @@ import {
   withVersions,
 } from "../../../domain/plan/plan.js";
 import { TargetVersions } from "../writes/target-versions.js";
-import { complete, noteProgress, receive, revisePlan, setItemDue, type Task, TaskDenied } from "../../../domain/task/task.js";
+import { complete, noteAiFailed, noteProgress, revisePlan, setItemDue, type Task, TaskDenied } from "../../../domain/task/task.js";
 import type { DueDate } from "../../../domain/values.js";
 import { addFact, propose } from "../../../domain/proposal/task-proposal.js";
 import { DocumentStore } from "../../../store/document-store.js";
@@ -36,6 +36,7 @@ import {
 } from "../../../llm/decision/questions/index.js";
 import type { Generation } from "../../../llm/generation/generation.js";
 import { busyDuring, TaskBusy } from "../task-busy.js";
+import { Later, laterOf } from "../later.js";
 import { checkPointDetails, type HowDraft, type ItemDraft, type PlanDraft, planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
 import type { Answer } from "../../../llm/shared/answer.js";
 import type { AiUnreachableError } from "../../../llm/shared/errors.js";
@@ -65,13 +66,7 @@ const agent = { kind: "agent" } as const;
 const user = { kind: "user" } as const;
 const app = { kind: "app" } as const;
 const FAILED = "計画を立てられませんでした。もう一度試すか、確かめてください";
-const LATER_FAILED = "先の計画を立てられませんでした。もう一度選ぶか、ほかの選択肢を選んでください";
 const UNREACHABLE = "AI に届きませんでした。少し待ってから、もう一度試してください";
-const PLAN_FAILED_NOTE = "計画を立てられなかった。確かめる";
-
-/** 今の状況に「確かめる」を足す（AI や人が書いた今の状況を、固定の文言で消さない） */
-const briefWithFailure = (brief: string | null) =>
-  brief === null || brief.trim() === "" ? PLAN_FAILED_NOTE : brief.endsWith(PLAN_FAILED_NOTE) ? brief : `${brief}\n${PLAN_FAILED_NOTE}`;
 
 const howOf = (how: HowDraft, effortOf: (item: ItemDraft) => Effort): How => {
   switch (how.type) {
@@ -272,6 +267,7 @@ export class Planner extends Context.Service<
       // 書き込み先を持たない組み立て（テストなど）では版を持たせない。版を持つ操作は、書き込むときに確かめられずに断られる（fail closed）
       const versions = yield* Effect.serviceOption(TargetVersions);
       const during = busyDuring(yield* Effect.serviceOption(TaskBusy));
+      const later = laterOf(yield* Effect.serviceOption(Later), during);
       const stamp = (tree: DraftTree) => (Option.isSome(versions) ? withVersions(tree, versions.value.versionOf) : Effect.succeed(tree));
 
       /** Generation に計画を書かせ、手間を Decisions に聞く。書けなかったら null（AI に届かなかったら AiUnreachableError） */
@@ -347,13 +343,10 @@ export class Planner extends Context.Service<
       const revise = (task: Task) =>
         Effect.gen(function* () {
           const tree = yield* draftPlan(task, null).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(undefined)));
-          if (tree === undefined) return { ok: false, reason: UNREACHABLE } as const;
-          if (tree === null) {
-            yield* updateAndPrioritize(task.id, (latest) => {
-              const brief = briefWithFailure(latest.brief);
-              return brief === latest.brief ? Effect.succeed(latest) : Effect.orDie(receive(latest, agent, "事実", { brief }, `plan:${task.id}:${task.history.length}`));
-            });
-            return { ok: false, reason: FAILED } as const;
+          // 書けなかった・AI に届かなかったら、前の計画のまま置き、今の状況にそう書く（画面は待っていないので、黙って何もしないままにしない。task.spec の noteAiFailed）
+          if (tree === undefined || tree === null) {
+            yield* updateAndPrioritize(task.id, (latest) => Effect.orDie(noteAiFailed(latest, app, "計画")));
+            return { ok: false, reason: tree === undefined ? UNREACHABLE : FAILED } as const;
           }
           const { plan } = fromDrafts(yield* stamp(tree), () => Effect.runSync(ids.next));
           return yield* updateAndPrioritize(task.id, (latest) => revisePlan(latest, agent, plan));
@@ -422,28 +415,39 @@ export class Planner extends Context.Service<
           const choosing = action._tag === "ChooseOption" || action._tag === "RechooseOption";
           const how = choosing ? itemsOf(task.plan!).find((item) => item.id === action.itemId)?.definition.how : undefined;
           const option = choosing && how?.type === "decision" ? how.options[action.option] : undefined;
-          let tree: DraftTree | null = null;
-          if (option?.then.type === "planLater") {
-            // 終わった Task は計画の進みを残せず断られるので、AI に先の計画を書かせる前に断る（task.spec の makeUndetermined）
-            if (task.status !== "やること") return { ok: false, reason: "やること のときだけ" } as const;
-            // 断られる操作のために AI を呼ばないよう、先に今の計画で当ててみる（先の計画のない枝を作るだけなので、ID は振らない）
-            const tried = yield* applyAction(task.plan!).pipe(Effect.result);
-            if (tried._tag === "Failure") return { ok: false, reason: tried.failure.reason } as const;
-            const later = yield* draftPlan(task, option.then.direction).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(undefined)));
-            if (later === undefined) return { ok: false, reason: UNREACHABLE } as const;
-            if (later === null) return { ok: false, reason: LATER_FAILED } as const;
-            tree = yield* stamp(later);
-          }
-          const filled = tree;
-          return yield* updateAndPrioritize(taskId, (latest) =>
+          // 終わった Task は計画の進みを残せず断られるので、先の計画を考える前に断る（task.spec の makeUndetermined）
+          if (option?.then.type === "planLater" && task.status !== "やること") return { ok: false, reason: "やること のときだけ" } as const;
+          const reply = yield* updateAndPrioritize(taskId, (latest) =>
             Effect.gen(function* () {
               if (latest.plan === null) return yield* new TaskDenied({ operation: "act", reason: "計画が見つかりません" });
               const changed = yield* applyAction(latest.plan);
-              const next = filled === null ? changed : fillBranch(changed, action.itemId, fromDrafts(filled, nextId).plan);
-              return yield* finishIfSatisfied(yield* noteProgress(latest, user, next, action.itemId));
+              return yield* finishIfSatisfied(yield* noteProgress(latest, user, changed, action.itemId));
             }),
           );
+          if (reply.ok && option?.then.type === "planLater") yield* later.run([taskId], "計画", fillLater(taskId, action.itemId, option.label, option.then.direction));
+          return reply;
         });
+
+      /**
+       * 選んでから考える選択肢の先の計画を書いて、その選択肢の枝に入れる。書けなかった・AI に届かなかったら、枝は空のまま置き、今の状況にそう書く。
+       * 書いている間に選び直していたら、取りやめた枝にも、別の選択肢の新しい枝にも入れない（fillBranch に選択肢の名前を渡す）
+       */
+      const fillLater = (taskId: string, decisionId: string, optionLabel: string, direction: string) =>
+        Effect.gen(function* () {
+          const found = yield* tasks.find(taskId);
+          if (Option.isNone(found)) return;
+          const drafted = yield* draftPlan(found.value, direction).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(null)));
+          const tree = drafted === null ? null : yield* stamp(drafted);
+          yield* updateAndPrioritize(taskId, (latest) =>
+            Effect.gen(function* () {
+              if (latest.plan === null || latest.status !== "やること") return latest;
+              if (tree === null) return yield* Effect.orDie(noteAiFailed(latest, app, "先の計画"));
+              const next = fillBranch(latest.plan, decisionId, fromDrafts(tree, () => Effect.runSync(ids.next)).plan, optionLabel);
+              if (JSON.stringify(next) === JSON.stringify(latest.plan)) return latest;
+              return yield* finishIfSatisfied(yield* noteProgress(latest, agent, next, decisionId));
+            }),
+          );
+        }).pipe(Effect.catchCause((cause) => Effect.logWarning("選んだ選択肢の先の計画を入れられなかった").pipe(Effect.annotateLogs({ taskId, cause: String(cause) }))));
 
       const progressed = (task: Task, plan: PlanGroup, actor: { readonly kind: "user" } | { readonly kind: "app" } | { readonly kind: "agent" } | { readonly kind: "sync" }, target: string) =>
         Effect.gen(function* () {

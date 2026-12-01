@@ -26,6 +26,7 @@ const task: TaskView = {
   effects: [],
   agentRuns: [],
   recurringDraft: null,
+  processing: null,
   history: [],
   createdAt: "2026-11-28T09:00:00.000Z",
 };

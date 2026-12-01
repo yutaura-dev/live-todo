@@ -120,6 +120,8 @@ export function autoAccept(proposal: TaskProposal, actor: Actor, confidence: "�
  * 受け入れる
  *
  * 提案どおり（新しい Task を作る・寄せ先の計画に足す・切り出す）か、別の形で（新しい Task の提案を既存の Task に足す・足す提案を新しい Task にする）受け入れる。
+ * 受け入れたら、提案はすぐに受け入れたになり、画面は AI を待たない。Task を作る・切り出すのはその場で行い、寄せ先の計画に足す（足す作業の手間を Decisions に聞く）・Task の計画を立てるのは後から行う。その間、その Task を「処理中」と見せる。
+ * 受け入れる時点で寄せ先の Task が開いていなければ、受け入れない（提案中のまま）。受け入れたあと足すまでの間に寄せ先の Task が終わったら、足すはずだった作業で新しい Task を作る（受け入れた作業を、黙って消さないため）。
  */
 export function accept(proposal: TaskProposal, actor: Actor, _how: "提案どおり" | "別の形で"): TaskProposal {
   ensure(actor.kind === "user", "ユーザーだけ");
@@ -163,6 +165,7 @@ export const links = [
   { from: accept, to: "task", label: "新しい Task として受け入れたら、Task を作り、提案の事実を持たせる" },
   { from: accept, to: "task", action: "receive", label: "寄せ先に足すとして受け入れたら、寄せ先の Task が計画を直す（足した項目として印を付ける）" },
   { from: accept, to: "task", action: "splitOut", label: "切り出すとして受け入れたら、寄せ先の Task から項目を切り出す" },
+  { from: accept, to: "task", label: "受け入れたあと足すまでの間に寄せ先の Task が終わっていたら、足すはずだった作業で新しい Task を作る" },
   { from: autoAccept, to: "task", label: "新しい Task の提案なら、Task を作る（自動で作った、として履歴に残す）" },
   { from: autoAccept, to: "task", action: "receive", label: "足す提案なら、寄せ先の Task が計画を直す" },
 ];

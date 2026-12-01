@@ -10,6 +10,7 @@ import { TaskService } from "./task-service.js";
 import { AgentService } from "./agent/agent-service.js";
 import { WatchService } from "./watch/watch-service.js";
 import { AiServices } from "./ai/ai-services.js";
+import { Later } from "./later.js";
 import { AiUsageLog } from "./ai/ai-usage-log.js";
 import { purposeLabel } from "./ai/purpose-labels.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
@@ -47,6 +48,18 @@ const settleAgents = (agents: AgentService["Service"], tasks: TaskService["Servi
     yield* agents.pump();
     yield* tasks.notify(taskId);
   }).pipe(Effect.catchTag("StoreCorrupted", () => Effect.void));
+
+/**
+ * 後から行った処理（計画を立てる・提案を足す・下書きを書く など）が終わったら、操作の応答のあとと同じように、その Task の Claude Code の作業を片付け、自動でやる作業を始める
+ * （応答のあとの settleAgents は、計画ができる前に走るので、できた計画の自動の作業はここで始める）。起動したときに 1 回だけ登録する
+ */
+export const settleAfterward = Effect.gen(function* () {
+  const later = yield* Later;
+  const agents = yield* AgentService;
+  const tasks = yield* TaskService;
+  const writes = yield* WriteService;
+  yield* later.onSettled((taskIds) => Effect.forEach(taskIds, (id) => settleAgents(agents, tasks, writes, id), { discard: true }));
+});
 
 export const handleQuery = (raw: unknown) =>
   Effect.gen(function* () {

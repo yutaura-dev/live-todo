@@ -649,6 +649,17 @@ describe(specOf(Spec.rechoose), () => {
       assert.strictEqual(new Set(itemsOf(filled).map((item) => item.id)).size, itemsOf(filled).length);
     }));
 
+  it.effect(specOf(Spec.rechoose) + "（先の計画を考えている途中で別の選択肢へ選び直したら、前の選択肢のために書いた先の計画は、新しい枝に入れない）", () =>
+    Effect.gen(function* () {
+      const later = (label: string) => ({ label, then: { type: "planLater" as const, direction: label } });
+      const plan = fromDrafts({ type: "serial", items: [{ title: "どう進めるか決める", effort: "easy", due: null, completes: false, how: { type: "decision", kind: "選ぶ", question: "どう進めるか", howToCheck: null, options: [later("調べる"), later("聞く")] } }] }, nextId).plan;
+      const id = ids(plan)[0]!;
+      const rechosen = yield* rechooseOption(yield* chooseOption(plan, id, 0, user, nextId), id, 1, user, nextId);
+      const filled = fillBranch(rechosen, id, fromDrafts({ type: "serial", items: [human("調べた結果をまとめる", true)] }, nextId).plan, "調べる");
+      const branches = filled.nodes.flatMap((node) => (node.type === "branch" ? [[node.option, node.state, node.plan === null ? 0 : node.plan.nodes.length]] : []));
+      assert.deepStrictEqual(branches, [["調べる", "取りやめた", 0], ["聞く", "進めている", 0]]);
+    }));
+
   it.effect("選び直すと、前の枝に置いていた完了したときにすることを取りやめる", () =>
     Effect.gen(function* () {
       const effect = { kind: "completionEffect" as const, title: "merge する", subjectUri: "github://me@github.com/acme/app/pull/1", operation: "github.merge", paramsJson: "{}" };
