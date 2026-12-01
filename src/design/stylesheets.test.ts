@@ -18,6 +18,13 @@ const unclosedBraces = (css: string) => {
   return depth;
 };
 
+/** 指定したセレクタだけを持つルールの宣言（同じセレクタのルールが複数あれば、すべてつなげる） */
+const declarationsOf = (css: string, selector: string) => {
+  const code = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return [...code.matchAll(new RegExp(`(?:^|[}\\s])${escaped}\\s*\\{([^}]*)\\}`, "g"))].map((match) => match[1]).join("\n");
+};
+
 describe("スタイルシートの括弧", () => {
   // } が 1 つ抜けても、ブラウザは CSS Nesting として読み、そのあとのルールを入れ子にしてしまう（エラーにならず、黙って効かなくなる）
   it("どのスタイルシートも、開いた括弧をすべて閉じている", () => {
@@ -27,5 +34,14 @@ describe("スタイルシートの括弧", () => {
       files.map((path) => [path, unclosedBraces(readFileSync(path, "utf8"))]).filter(([, depth]) => depth !== 0),
       [],
     );
+  });
+});
+
+describe("アプリの枠のスクロール", () => {
+  // 位置の基準がないと、中の position: absolute（読み上げ用に隠した文字など）が画面全体を基準に一覧の奥へ置かれ、
+  // ページごとスクロールできてしまう。スクロールするとナビ・一覧・詳細がまとめて上にずれ、下に何もない帯が出る
+  it.each([".ui-main", ".ui-inspector"])("スクロールする列 %s は、中の絶対配置の要素の位置の基準になる", (selector) => {
+    const screens = readFileSync("src/design/screens.css", "utf8");
+    assert.match(declarationsOf(screens, selector), /position:\s*relative/);
   });
 });
