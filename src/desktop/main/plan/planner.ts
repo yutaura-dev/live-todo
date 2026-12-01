@@ -35,6 +35,7 @@ import {
   recommendationQuestion,
 } from "../../../llm/decision/questions/index.js";
 import type { Generation } from "../../../llm/generation/generation.js";
+import { busyDuring, TaskBusy } from "../task-busy.js";
 import { checkPointDetails, type HowDraft, type ItemDraft, type PlanDraft, planWriting, pointDetailsWriting, recommendationReasonWriting } from "../../../llm/generation/writings/index.js";
 import type { Answer } from "../../../llm/shared/answer.js";
 import type { AiUnreachableError } from "../../../llm/shared/errors.js";
@@ -270,11 +271,12 @@ export class Planner extends Context.Service<
       const docs = yield* DocumentStore;
       // 書き込み先を持たない組み立て（テストなど）では版を持たせない。版を持つ操作は、書き込むときに確かめられずに断られる（fail closed）
       const versions = yield* Effect.serviceOption(TargetVersions);
+      const during = busyDuring(yield* Effect.serviceOption(TaskBusy));
       const stamp = (tree: DraftTree) => (Option.isSome(versions) ? withVersions(tree, versions.value.versionOf) : Effect.succeed(tree));
 
       /** Generation に計画を書かせ、手間を Decisions に聞く。書けなかったら null（AI に届かなかったら AiUnreachableError） */
       const draftPlan = (task: Task, direction: string | null) =>
-        Effect.gen(function* () {
+        during([task.id], "計画", Effect.gen(function* () {
           const generation = yield* ai.generation;
           const decisions = yield* ai.decisions;
           if (Option.isNone(generation) || Option.isNone(decisions)) return null;
@@ -293,7 +295,7 @@ export class Planner extends Context.Service<
           });
           if (written.answer._tag === "Unanswered") return null;
           return yield* treeFromDraft(task, facts, written.answer.value.plan, decisions.value, generation.value);
-        });
+        }));
 
       /** Generation が書いた計画の下書きを、手間を Decisions に聞いて計画の木にする（比べる材料を作れない分かれ道があれば null） */
       const treeFromDraft = (task: Task, facts: ReadonlyArray<SourceItem>, plan: PlanDraft, decisions: Decisions["Service"], generation: Generation["Service"]) =>
@@ -318,7 +320,7 @@ export class Planner extends Context.Service<
           const found = yield* tasks.find(taskId);
           if (Option.isNone(generation) || Option.isNone(decisions) || Option.isNone(found)) return { ok: false, reason: FAILED } as const;
           const facts = yield* items.findMany(found.value.sourceItemIds);
-          const tree = yield* treeFromDraft(found.value, facts, draft, decisions.value, generation.value).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(undefined)));
+          const tree = yield* during([taskId], "計画", treeFromDraft(found.value, facts, draft, decisions.value, generation.value)).pipe(Effect.catchTag("AiUnreachableError", () => Effect.succeed(undefined)));
           if (tree === undefined) return { ok: false, reason: UNREACHABLE } as const;
           if (tree === null) return { ok: false, reason: FAILED } as const;
           const { plan } = fromDrafts(tree, () => Effect.runSync(ids.next));

@@ -66,6 +66,10 @@ export const BoardCard = Schema.Struct({
   blocksOthers: Schema.Boolean,
   priority: PriorityView,
   sources: Schema.Array(Schema.String),
+  /** AI の作業（agent-run.spec）がやっている・判断中か。待ち行列の作業はまだ始まっていないので含めない */
+  working: Schema.Boolean,
+  /** アプリが AI で処理していること（振り分け・計画）。していなければ null */
+  processing: Schema.NullOr(Schema.Literals(["振り分け", "計画"])),
 });
 export type BoardCard = typeof BoardCard.Type;
 

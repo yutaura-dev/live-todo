@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import * as TaskSpec from "../../../../specs/task.spec.ts";
@@ -34,6 +34,7 @@ import { Planner } from "../plan/planner.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { Receiver } from "./receiver.js";
+import { TaskBusy } from "../task-busy.js";
 import { proposals, routings } from "./router.js";
 
 type Impact = { stateChanges: ReturnType<typeof probability> | ReturnType<typeof unanswered>; needsRewrite: ReturnType<typeof probability> | ReturnType<typeof unanswered> };
@@ -411,4 +412,32 @@ describe(specOf(RoutingSpec.factChanged) + "（提案に変化を伝える）", 
       yield* (yield* Receiver).receive(yield* seedProposal("見送った"));
       assert.deepStrictEqual(yield* proposalStatus, Option.some("見送った"));
     }).pipe(Effect.provide(scripted({ [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: unanswered("Refused") }) }))));
+});
+
+describe("事実の変化を受け取っているあいだの処理中", () => {
+const gated = () => {
+  const reached = Deferred.makeUnsafe<void>();
+  const gate = Deferred.makeUnsafe<void>();
+  return { reached, gate, hold: <A>(value: A) => Effect.gen(function* () {
+    yield* Deferred.succeed(reached, undefined);
+    yield* Deferred.await(gate);
+    return value;
+  }) };
+};
+const busyNow = Effect.gen(function* () {
+  return Object.fromEntries(yield* (yield* TaskBusy).current);
+});
+
+  it.effect("持ち主の Task が変化を受け取って判定しているあいだ、その Task を振り分け中として見せる", () => {
+    const judging = gated();
+    const layer = layerWith({ impact: () => judging.hold({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.05) }) }).pipe(Layer.provideMerge(TaskBusy.layer));
+    return Effect.gen(function* () {
+      const receiving = yield* Effect.forkChild((yield* Receiver).receive(yield* seed()));
+      yield* Deferred.await(judging.reached);
+      const during = yield* busyNow;
+      yield* Deferred.succeed(judging.gate, undefined);
+      yield* Fiber.join(receiving);
+      assert.deepStrictEqual([during, yield* busyNow], [{ t1: "振り分け" }, {}]);
+    }).pipe(Effect.provide(layer));
+  });
 });

@@ -25,6 +25,7 @@ import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { catalogOf, keepOwnEffects, Planner, treeOf } from "./planner.js";
 import { TargetVersions } from "../writes/target-versions.js";
+import { TaskBusy } from "../task-busy.js";
 
 const draft = {
   plan: {
@@ -713,6 +714,34 @@ describe(specOf(TaskSpec.revisePlan) + "（Slack の To-do・Saved の事実を�
     return Effect.gen(function* () {
       yield* (yield* Planner).revise(yield* seed);
       assert.isUndefined((inputs[0] as { nearby?: unknown }).nearby);
+    }).pipe(Effect.provide(layer));
+  });
+});
+
+describe("計画を考えているあいだの処理中", () => {
+const gated = () => {
+  const reached = Deferred.makeUnsafe<void>();
+  const gate = Deferred.makeUnsafe<void>();
+  return { reached, gate, hold: <A>(value: A) => Effect.gen(function* () {
+    yield* Deferred.succeed(reached, undefined);
+    yield* Deferred.await(gate);
+    return value;
+  }) };
+};
+const busyNow = Effect.gen(function* () {
+  return Object.fromEntries(yield* (yield* TaskBusy).current);
+});
+
+  it.effect("計画を書いているあいだ、その Task を計画中として見せ、書き終えたら外す", () => {
+    const writing = gated();
+    const layer = layerWith(() => answered(draft), undefined, { generation: { [planWriting.purpose]: () => writing.hold(answered(draft)) } }).pipe(Layer.provideMerge(TaskBusy.layer));
+    return Effect.gen(function* () {
+      const revising = yield* Effect.forkChild((yield* Planner).revise(yield* seed));
+      yield* Deferred.await(writing.reached);
+      const during = yield* busyNow;
+      yield* Deferred.succeed(writing.gate, undefined);
+      yield* Fiber.join(revising);
+      assert.deepStrictEqual([during, yield* busyNow], [{ t1: "計画" }, {}]);
     }).pipe(Effect.provide(layer));
   });
 });
