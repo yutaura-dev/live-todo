@@ -1,4 +1,4 @@
-import { Context, Effect, Exit, Fiber, Layer, Option, Stream } from "effect";
+import { Context, Effect, Exit, Fiber, Layer, Option, Schema, Stream } from "effect";
 import {
   type AgentRun,
   type AgentRunKind,
@@ -38,6 +38,9 @@ import { AGENT_OPERATIONS } from "./agent-operations.js";
 import { FixWorkspace, type PreparedFix } from "./fix-workspace.js";
 import { makeKeyedLock } from "../../../store/keyed-lock.js";
 import { InvolvedProvider } from "../watch/involved.js";
+import { SecretVault } from "../secrets/secret-vault.js";
+import { accounts } from "../sources/account-service.js";
+import { GitHubScope } from "../sources/gateway.js";
 
 export { agentRuns };
 const threads = documentsOf("agent-thread", AgentThread);
@@ -98,6 +101,26 @@ export class AgentService extends Context.Service<
       const docs = yield* DocumentStore;
       const workspace = yield* FixWorkspace;
       const involved = yield* InvolvedProvider;
+      const vault = yield* SecretVault;
+      /**
+       * 読むだけの作業の gh に渡す GitHub のトークン。Task の事実の GitHub アカウントを先に、なければつないでいるほかの GitHub アカウント
+       * （Slack に貼られた PR を読むときのように、Task に GitHub の事実がなくても GitHub を読みたいことがあるため）
+       */
+      const githubTokenOf = (taskId: string) =>
+        Effect.gen(function* () {
+          const connected = (yield* accounts.all().pipe(Effect.orElseSucceed(() => []))).filter((account) => account.status === "つないでいる" && account.origin.startsWith("github://"));
+          if (connected.length === 0) return undefined;
+          const task = yield* tasks.find(taskId).pipe(Effect.orElseSucceed(() => Option.none<Task>()));
+          const uris = Option.isSome(task) ? (yield* items.findMany(task.value.sourceItemIds).pipe(Effect.orElseSucceed(() => []))).map((item) => item.uri) : [];
+          const owns = (origin: string) => (uris.some((uri) => uri.startsWith(`${origin}/`)) ? 0 : 1);
+          for (const account of connected.toSorted((a, b) => owns(a.origin) - owns(b.origin))) {
+            const scope = Schema.decodeUnknownOption(GitHubScope)(account.scope);
+            if (Option.isNone(scope)) continue;
+            const token = yield* vault.get(scope.value.secret);
+            if (Option.isSome(token)) return token.value;
+          }
+          return undefined;
+        }).pipe(Effect.provideService(DocumentStore, docs));
       /** 元の項目の今の版（PR なら head の commit）。確かめられなければ null */
       const versionOf = (uri: string) => Effect.map(involved.inspect(uri), (inspection) => (inspection.kind === "確かめた" ? (inspection.version ?? null) : null));
       /**
@@ -374,7 +397,11 @@ export class AgentService extends Context.Service<
         });
 
       const consume = (runId: string, request: AgentRunRequest) =>
-        Stream.runForEach(runner.run(request), (event) => handle(runId, event)).pipe(
+        Effect.gen(function* () {
+          const githubToken = request.tools === "読むだけ" ? yield* githubTokenOf(request.task.id) : undefined;
+          return githubToken === undefined ? request : { ...request, githubToken };
+        }).pipe(
+          Effect.flatMap((withToken) => Stream.runForEach(runner.run(withToken), (event) => handle(runId, event))),
           Effect.catchTag("AiUnreachableError", (error) => ai.reportUnreachable(error)),
           Effect.andThen(failIfStillActive(runId)),
         );

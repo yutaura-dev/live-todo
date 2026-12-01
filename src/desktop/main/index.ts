@@ -1,8 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { improvementLogLive } from "./improvement/improvement-log.js";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { app, BrowserWindow, ipcMain, shell } from "electron";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { Duration, Schedule } from "effect";
@@ -82,6 +82,11 @@ const runtime = ManagedRuntime.make(
       denyRead: [join(import.meta.dirname, "../..")],
       newSessionId: randomUUID,
       ensureDir: (path) => void mkdirSync(path, { recursive: true }),
+      writeExecutable: (path, content) => {
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, content, { mode: 0o755 });
+        chmodSync(path, 0o755);
+      },
       spawn: (command, args, options) => spawn(command, [...args], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "ignore"] }),
     }),
   }),
