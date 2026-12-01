@@ -84,6 +84,11 @@ describe("Slack の失敗を、取り込みの失敗の理由に振り分ける"
     assert.deepStrictEqual([error.reason, error.code], ["Source のエラー", "missing_argument"]);
   });
 
+  it("どのメソッドが断ったかが分かれば、コードの前に添える（取り込みが複数のメソッドを呼ぶので、どこで断られたかを追えるように）", () => {
+    const error = toSlackFetchError(new SlackRequestError({ message: "x", error: "enterprise_is_restricted", method: "auth.teams.list" }));
+    assert.strictEqual(error.code, "auth.teams.list:enterprise_is_restricted");
+  });
+
   it("コードらしくない文字列は添えない（Slack の応答の中身をそのまま画面や記録に出さない）", () => {
     const codes = ["missing argument: token=xoxc-1", "a".repeat(65), ""].map((error) => toSlackFetchError(new SlackRequestError({ message: "x", error })).code);
     assert.deepStrictEqual(codes, [undefined, undefined, undefined]);

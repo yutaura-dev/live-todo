@@ -159,9 +159,9 @@ export function resume(sync: Sync, actor: Actor): Sync {
 }
 
 /**
- * アカウントを外したので、取り込みを止める
+ * アカウントを外した・取り込む種類を範囲から外したので、取り込みを止める
  *
- * Account の「外す」からの反応。カーソルは残す
+ * Account の「外す」「範囲を変える」からの反応。カーソルは残す
  */
 export function end(sync: Sync, actor: Actor): Sync {
   ensure(actor.kind === "app", "アプリだけ");
@@ -169,7 +169,7 @@ export function end(sync: Sync, actor: Actor): Sync {
   return { ...sync, status: "外した" };
 }
 
-/** 外したアカウントを戻してつないだので、続きから取り込む（Account の「つなぐ」からの反応） */
+/** 外したアカウントを戻してつないだので、続きから取り込む（Account の「つなぐ」からの反応）。範囲に戻した種類なら、続けて rescope でカーソルを捨て、初めの取り込みからやり直す（Account の「範囲を変える」からの反応） */
 export function restart(sync: Sync, actor: Actor): Sync {
   ensure(actor.kind === "app", "アプリだけ");
   ensure(sync.status === "外した", "外したときだけ");
@@ -426,6 +426,15 @@ export const scenarios = {
     { do: rescope, by: "アプリ", denied: "待っている・止めているときだけ" },
     { do: succeed, by: "Source", input: "ふつう" },
     { do: rescope, by: "Source", denied: "アプリだけ" },
+    { do: rescope, by: "アプリ", expect: { cursor: null } },
+  ],
+  "範囲から外した種類は止め、戻したら初めの取り込みからやり直す": [
+    { do: initial, by: "アプリ" },
+    { do: start, by: "アプリ", input: "時刻を過ぎた" },
+    { do: succeed, by: "Source", input: "ふつう" },
+    { do: end, by: "アプリ", expect: { status: "外した" } },
+    { do: start, by: "アプリ", input: "時刻を過ぎた", denied: "待っているときだけ" },
+    { do: restart, by: "アプリ", expect: { status: "待っている" } },
     { do: rescope, by: "アプリ", expect: { cursor: null } },
   ],
   "アカウントを外したら、取り込みを止める": [

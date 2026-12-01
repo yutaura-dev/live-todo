@@ -228,6 +228,13 @@ describe("SlackClientLive", () => {
 });
 
 describe("SlackClientLive の失敗の種類（取り込みの失敗を見分けられるように）", () => {
+  it.effect("Slack が断ったら、理由のコードと、断ったメソッドを持つ", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(() => ({ body: { ok: false, error: "missing_argument" } }));
+      const error = yield* withClient(layer, (client) => client.canvases({ tsFrom: 1, page: 1 })).pipe(Effect.flip);
+      assert.deepStrictEqual(error._tag === "SlackRequestError" ? [error.error, error.method] : null, ["missing_argument", "files.list"]);
+    }));
+
   it.effect("Slack に接続できなければ、接続の失敗にする（トークンも Cookie も文に入れない）", () =>
     Effect.gen(function* () {
       const http = HttpClient.make((request) => Effect.fail(new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request }) })));
@@ -306,6 +313,22 @@ describe("SlackClientLive の canvas（ADR-0010 の追記）", () => {
       const teams = yield* withClient(layer, (client) => client.canvasTeams);
       assert.deepStrictEqual(teams, ["T1", "T2", "T3"]);
       assert.deepStrictEqual(requests.map((request) => request.url.pathname), ["/api/auth.teams.list", "/api/auth.teams.list"]);
+    }));
+
+  it.effect("auth.teams.list を断られたら（ブラウザのセッションでは enterprise_is_restricted）、入っている会話の context_team_id からワークスペースを集める", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(
+        (method, form) =>
+          method === "auth.teams.list"
+            ? { body: { ok: false, error: "enterprise_is_restricted" } }
+            : form.get("cursor") === "next"
+              ? { body: { ok: true, channels: [{ id: "C3", context_team_id: "T2" }, { id: "D1", context_team_id: "E1" }], response_metadata: { next_cursor: "" } } }
+              : { body: { ok: true, channels: [{ id: "C1", context_team_id: "T1" }, { id: "C2", context_team_id: "T1" }, { id: "C4" }], response_metadata: { next_cursor: "next" } } },
+        "acme.enterprise.slack.com",
+      );
+      const teams = yield* withClient(layer, (client) => client.canvasTeams);
+      // E で始まるのは組織そのもの（組織で共有した会話・DM）で、files.list に渡すワークスペースではない
+      assert.deepStrictEqual(teams, ["T1", "T2"]);
     }));
 
   it.effect("ワークスペースを指したときは、files.list に team_id を付ける", () =>

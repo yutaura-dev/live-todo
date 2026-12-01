@@ -502,18 +502,19 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
     kind: "upserted",
     item: { externalId: `C1:${i}.0`, uri: `slack://acme.slack.com/archives/C1/p${i}0`, url: null, stream: "To-do・Saved", snapshot: { title: `#経理: 請求書 ${i}`, author: null, fact: { trusted: [{ key: "状態", value: "To-do" }], body: "" }, sourceUpdatedAt: null } },
   });
-  const w = { saved: [] as ObservedChange[], failSaved: null as SourceFetchError | null, failInbox: null as SourceFetchError | null, seen: [] as Array<{ stream: string; cursor: unknown; savedCursor: unknown }> };
+  const w = { saved: [] as ObservedChange[], canvas: [] as ObservedChange[], failSaved: null as SourceFetchError | null, failInbox: null as SourceFetchError | null, seen: [] as Array<{ stream: string; cursor: unknown; savedCursor: unknown }> };
   const slackWorld = () =>
     layerWith((cursor, { stream, others }) =>
       Effect.suspend(() => {
         w.seen.push({ stream, cursor, savedCursor: others.get("To-do・Saved") ?? null });
         const failure = stream === "To-do・Saved" ? w.failSaved : w.failInbox;
         if (failure !== null) return Effect.fail(failure);
-        return Effect.succeed({ changes: stream === "To-do・Saved" ? w.saved : [], nextCursor: { stream, n: w.seen.length } });
+        return Effect.succeed({ changes: stream === "To-do・Saved" ? w.saved : stream === "canvas" ? w.canvas : [], nextCursor: { stream, n: w.seen.length } });
       }),
     );
   const addSlack = Effect.gen(function* () {
     w.saved = [savedFact(1)];
+    w.canvas = [];
     w.failSaved = null;
     w.failInbox = null;
     w.seen = [];
@@ -633,6 +634,73 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
         { id: CANVAS_SYNC, stream: "canvas", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } },
       ]);
     }).pipe(Effect.provide(slackWorld())));
+});
+
+describe(specOf(AccountSpec.changeScope) + "（Slack の canvas を範囲から外す・戻す）", () => {
+  const SAVED_SYNC = "slack-acme";
+  const CANVAS_SYNC = "slack-acme/canvas";
+  const canvasFact: ObservedChange = {
+    kind: "upserted",
+    item: { externalId: "canvas:F1", uri: "slack://acme.slack.com/canvases/F1", url: null, stream: "canvas", snapshot: { title: "週次の huddle", author: null, fact: { trusted: [], body: "" }, sourceUpdatedAt: null } },
+  };
+  const seen: string[] = [];
+  const world = () =>
+    layerWith((_cursor, { stream }) => Effect.sync(() => (seen.push(stream), { changes: stream === "canvas" ? [canvasFact] : [], nextCursor: { stream } })));
+  const added = Effect.gen(function* () {
+    seen.length = 0;
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    yield* (yield* AccountService).addSlack(slackAccount);
+    yield* (yield* SyncRunner).runOnce();
+  });
+  const applyScope = (canvas: boolean) =>
+    Effect.gen(function* () {
+      const changed = yield* (yield* AccountService).changeScope("slack-acme", null, canvas);
+      if (!changed.ok) return assert.fail(changed.reason);
+      const runner = yield* SyncRunner;
+      yield* runner.rescope("slack-acme", changed.value.outOfScope, changed.value.widened);
+      for (const { stream, included } of changed.value.streams) yield* runner.setStream("slack-acme", stream, included);
+      return changed.value;
+    });
+
+  it.effect("canvas を外す前に、範囲の外として消える canvas の事実の数を見せる", () =>
+    Effect.gen(function* () {
+      yield* added;
+      const preview = yield* (yield* AccountService).scopePreview("slack-acme", null, false);
+      assert.deepStrictEqual(preview.ok ? preview.value.removedFacts : preview, 1);
+    }).pipe(Effect.provide(world())));
+
+  it.effect("canvas を外したら、canvas の事実を範囲の外として消し、canvas の取り込みを止める（sync.spec の end）", () =>
+    Effect.gen(function* () {
+      yield* added;
+      const changed = yield* applyScope(false);
+      const item = Option.getOrThrow(yield* (yield* SourceItemStore).findByExternal("slack-acme", "canvas:F1"));
+      assert.deepStrictEqual([changed.outOfScope, changed.account.canvas, item.presence, Option.getOrThrow(yield* syncs.find(CANVAS_SYNC)).status], [["canvas:F1"], false, "消えた", "外した"]);
+      seen.length = 0;
+      yield* TestClock.adjust("30 minutes");
+      yield* (yield* SyncRunner).runOnce();
+      assert.notInclude(seen, "canvas");
+      const view = (yield* (yield* AccountService).list()).find((account) => account.id === "slack-acme");
+      assert.deepStrictEqual(view?.syncs?.map((sync) => sync.stream), ["To-do・Saved", "メンション・DM・返信"]);
+    }).pipe(Effect.provide(world())));
+
+  it.effect("canvas を戻したら、canvas の取り込みを初めの取り込みからやり直す（restart してから rescope）", () =>
+    Effect.gen(function* () {
+      yield* added;
+      yield* applyScope(false);
+      const changed = yield* applyScope(true);
+      const record = Option.getOrThrow(yield* syncs.find(CANVAS_SYNC));
+      assert.deepStrictEqual([changed.account.canvas, changed.outOfScope, record.status, record.cursor], [true, [], "待っている", null]);
+      assert.isNotNull(Option.getOrThrow(yield* syncs.find(SAVED_SYNC)).cursor);
+    }).pipe(Effect.provide(world())));
+
+  it.effect("canvas を外して足した Slack は、canvas の取り込みを始めない", () =>
+    Effect.gen(function* () {
+      seen.length = 0;
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const reply = yield* (yield* AccountService).addSlack({ ...slackAccount, canvas: false });
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual([reply.ok ? [reply.value.canvas, reply.value.scopeText] : reply, seen], [[false, "To-do・Saved と、メンション・DM・返信"], ["To-do・Saved", "メンション・DM・返信"]]);
+    }).pipe(Effect.provide(world())));
 });
 
 describe("種類が 1 つの GitHub・Gmail の取り込みの記録は、前と同じくアカウントの ID で持つ", () => {

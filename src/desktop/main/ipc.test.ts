@@ -181,7 +181,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const accounts = yield* AccountService;
       const forgotten: string[] = [];
       const reply = yield* handleInbox({ _tag: "RemoveAccount", id: "github-me" }).pipe(
-        Effect.provideService(AccountService, AccountService.of({ ...accounts, remove: () => Effect.succeed({ ok: true, value: { id: "github-me", label: "me", origin: "github://me@github.com", who: "me@github.com", scopeText: "自分が関わる PR・issue すべて", repositories: null, status: "外した", problem: null, secret: "まだ" } } as const) })),
+        Effect.provideService(AccountService, AccountService.of({ ...accounts, remove: () => Effect.succeed({ ok: true, value: { id: "github-me", label: "me", origin: "github://me@github.com", who: "me@github.com", scopeText: "自分が関わる PR・issue すべて", repositories: null, canvas: null, status: "外した", problem: null, secret: "まだ" } } as const) })),
         Effect.provideService(WriteService, WriteService.of({ ...writes, forgetAccount: (origin) => Effect.sync(() => void forgotten.push(origin)) })),
       );
       assert.deepStrictEqual([reply.ok, forgotten], [true, ["github://me@github.com"]]);

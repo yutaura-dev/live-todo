@@ -453,7 +453,7 @@ const inboxWith: InboxView = {
     },
   ],
   undecided: [{ ...fact, id: "s2", title: "週次の連絡" }],
-  accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている" }],
+  accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, canvas: null, status: "つないでいる", problem: null, secret: "預かっている" }],
   writes: [],
   autonomy: [],
 };
@@ -505,7 +505,7 @@ describe("提案", () => {
 
 describe("アカウント", () => {
   it("つないでいるのに取り込みを止めているアカウントは、止めていることと、再開のしかたを出す", async () => {
-    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "止めている" }] }] };
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, canvas: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "止めている" }] }] };
     const { api } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
@@ -537,7 +537,7 @@ describe("アカウント", () => {
   });
 
   it("続けて取り込めていないアカウントは、理由と続いた回数を出す", async () => {
-    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } }] }] };
+    const inbox: InboxView = { ...emptyInbox, accounts: [{ id: "github-work", label: "会社の GitHub", origin: "github://me@github.com", who: "me@github.com", scopeText: "", repositories: null, canvas: null, status: "つないでいる", problem: null, secret: "預かっている", syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } }] }] };
     const { api } = fakeApi(cards, undefined, {}, inbox);
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "設定" }));
@@ -555,6 +555,7 @@ describe("アカウント", () => {
           who: "acme.slack.com",
           scopeText: "To-do・Saved と、メンション・DM・返信",
           repositories: null,
+          canvas: null,
           status: "つないでいる",
           problem: null,
           secret: "預かっている",

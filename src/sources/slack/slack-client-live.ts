@@ -66,9 +66,11 @@ const threadTsOf = (permalink: string | undefined) =>
   permalink !== undefined && URL.canParse(permalink) ? (new URL(permalink).searchParams.get("thread_ts") ?? undefined) : undefined;
 const AuthTestBody = Schema.Struct({ user_id: Schema.String, user: Schema.String, team: Schema.String });
 const ConversationsBody = Schema.Struct({
-  channels: Schema.Array(Schema.Struct({ id: Schema.String })),
+  channels: Schema.Array(Schema.Struct({ id: Schema.String, context_team_id: Schema.optional(Schema.String) })),
   response_metadata: Schema.optional(Schema.Struct({ next_cursor: Schema.optional(Schema.String) })),
 });
+/** auth.teams.list を断られたときの理由（ブラウザのセッションでは使えない）。これらなら、入っている会話からワークスペースを集める */
+const TEAMS_LIST_REFUSED = new Set(["enterprise_is_restricted", "not_allowed_token_type", "unknown_method", "missing_scope"]);
 const TeamsBody = Schema.Struct({
   teams: Schema.Array(Schema.Struct({ id: Schema.String })),
   response_metadata: Schema.optional(Schema.Struct({ next_cursor: Schema.optional(Schema.String) })),
@@ -147,13 +149,41 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
             if (envelope === undefined || !envelope.ok) {
               const code = envelope?.error ?? `HTTP ${response.status}`;
               const hint = SLACK_SESSION_ERRORS.has(code) ? "。Slack のセッションが切れたか、Cookie が合っていない。設定画面でトークンと Cookie を入れ直してください" : "";
-              return yield* new SlackRequestError({ message: `Slack API（${method}）が失敗した: ${code}${hint}`, error: code });
+              return yield* new SlackRequestError({ message: `Slack API（${method}）が失敗した: ${code}${hint}`, error: code, method });
             }
             return yield* Schema.decodeUnknownEffect(schema)(json).pipe(
               Effect.mapError((error) => new SlackRequestError({ message: `Slack API（${method}）の応答の形が想定と違う: ${error.message}`, kind: "応答の形" })),
             );
           }),
         ) as Effect.Effect<S["Type"], SlackClientError>;
+
+      const myConversations = Effect.gen(function* () {
+        const channels: Array<typeof ConversationsBody.Type["channels"][number]> = [];
+        let cursor = "";
+        for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
+          const body = yield* call(
+            "users.conversations",
+            { types: "public_channel,private_channel,mpim,im", exclude_archived: "true", limit: "1000", ...(cursor === "" ? {} : { cursor }) },
+            ConversationsBody,
+          );
+          channels.push(...body.channels);
+          cursor = body.response_metadata?.next_cursor ?? "";
+          if (cursor === "") break;
+        }
+        return channels;
+      });
+
+      const teamsListed = Effect.gen(function* () {
+        const ids: string[] = [];
+        let cursor = "";
+        for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
+          const body = yield* call("auth.teams.list", { limit: "100", ...(cursor === "" ? {} : { cursor }) }, TeamsBody);
+          ids.push(...body.teams.map((team) => team.id));
+          cursor = body.response_metadata?.next_cursor ?? "";
+          if (cursor === "") break;
+        }
+        return ids as ReadonlyArray<string | null>;
+      });
 
       const message = Effect.fnUntraced(function* (channel: string, ts: string) {
         const history = yield* call(
@@ -194,33 +224,15 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
                 .toSorted((a, b) => Number(a.ts) - Number(b.ts)),
             ),
           ),
-        myConversationIds: Effect.gen(function* () {
-          const ids = new Set<string>();
-          let cursor = "";
-          for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
-            const body = yield* call(
-              "users.conversations",
-              { types: "public_channel,private_channel,mpim,im", exclude_archived: "true", limit: "1000", ...(cursor === "" ? {} : { cursor }) },
-              ConversationsBody,
-            );
-            for (const channel of body.channels) ids.add(channel.id);
-            cursor = body.response_metadata?.next_cursor ?? "";
-            if (cursor === "") break;
-          }
-          return ids as ReadonlySet<string>;
-        }),
+        myConversationIds: Effect.map(myConversations, (channels) => new Set(channels.map((channel) => channel.id)) as ReadonlySet<string>),
         canvasTeams: Effect.gen(function* () {
           // 組織（*.enterprise.slack.com）のセッションで files.list を呼ぶと team_id が要る（ないと missing_argument で断られる）
           if (!options.workspace.endsWith(".enterprise.slack.com")) return [null];
-          const ids: string[] = [];
-          let cursor = "";
-          for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
-            const body = yield* call("auth.teams.list", { limit: "100", ...(cursor === "" ? {} : { cursor }) }, TeamsBody);
-            ids.push(...body.teams.map((team) => team.id));
-            cursor = body.response_metadata?.next_cursor ?? "";
-            if (cursor === "") break;
-          }
-          return ids;
+          const listed = yield* teamsListed.pipe(Effect.catchTag("SlackRequestError", (error) => (error.error !== undefined && TEAMS_LIST_REFUSED.has(error.error) ? Effect.succeed(null) : Effect.fail(error))));
+          if (listed !== null) return listed;
+          // auth.teams.list は組織にインストールしたアプリのためのもので、ブラウザのセッションでは断られる。入っている会話の持ち主のワークスペースから集める
+          const teams = new Set((yield* myConversations).flatMap((channel) => (channel.context_team_id?.startsWith("T") === true ? [channel.context_team_id] : [])));
+          return [...teams];
         }),
         canvases: ({ tsFrom, page, teamId }) =>
           call("files.list", { types: "canvas", ts_from: String(tsFrom), page: String(page), count: "100", ...(teamId == null ? {} : { team_id: teamId }) }, FilesBody).pipe(
