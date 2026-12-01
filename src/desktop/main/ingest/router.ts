@@ -4,7 +4,7 @@ import { addFact, TaskProposal, propose } from "../../../domain/proposal/task-pr
 import { createTask, linkTo, placeWork, Routing, route, startRouting } from "../../../domain/routing/routing.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
 import { attachFact, create, noteProgress, type Task } from "../../../domain/task/task.js";
-import { appendItem } from "../../../domain/plan/plan.js";
+import { appendItem, hasCompletionCriteria } from "../../../domain/plan/plan.js";
 import type { DecisionResult } from "../../../llm/decision/decisions.js";
 import {
   factBelongsToTaskQuestion,
@@ -199,8 +199,9 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               noted(outlives as never);
               const placement = placeWork({
                 事実が求める作業: "ある",
-                // 手で完了条件を決めただけの Task は計画を持たず、足す先がない。完了条件が未定のときと同じく、自動では足さずに提案にする
-                寄せ先の完了条件: task.completion === "未定" || task.plan === null ? "未定" : "決まっている",
+                // 手で完了条件を決めただけの Task は計画を持たず、足す先がない。完了条件が未定のときと同じく、自動では足さずに提案にする。
+                // 先に選んでから考える分かれ道があって未定でも、完了条件の印の付いた項目があれば比べられる（routing.spec の判定 2）
+                寄せ先の完了条件: task.plan !== null && (task.completion !== "未定" || hasCompletionCriteria(task.plan)) ? "決まっている" : "未定",
                 完了したあとも残るかの確率: routingBand(workOutlivesTaskQuestion, outlives.answers.outlives),
               });
               if (placement === "計画に足す") {

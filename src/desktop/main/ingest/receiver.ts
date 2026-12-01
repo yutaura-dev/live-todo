@@ -1,3 +1,4 @@
+import { hasCompletionCriteria } from "../../../domain/plan/plan.js";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { factChanged } from "../../../domain/routing/routing.js";
 import { autoAccept, repropose, type TaskProposal, withdraw } from "../../../domain/proposal/task-proposal.js";
@@ -118,7 +119,7 @@ export class Receiver extends Context.Service<
             } else if (proposal.targetTaskId !== null) {
               const target = yield* tasks.find(proposal.targetTaskId);
               // 完了条件が未定の寄せ先には、判定 2 に答えられないので自動では足さない（routing.spec の判定 2）
-              if (Option.isSome(target) && target.value.status === "やること" && target.value.plan !== null && target.value.completion !== "未定") {
+              if (Option.isSome(target) && target.value.status === "やること" && target.value.plan !== null && (target.value.completion !== "未定" || hasCompletionCriteria(target.value.plan))) {
                 const material = taskMaterialOf(target.value, yield* items.findMany(target.value.sourceItemIds));
                 const outlives = yield* decisions.ask(workOutlivesTaskQuestion, { work: { ...work, due: null }, task: material });
                 confident = routingBand(workOutlivesTaskQuestion, outlives.answers.outlives) === "低い";
