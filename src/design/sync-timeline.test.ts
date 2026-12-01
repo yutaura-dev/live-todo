@@ -105,6 +105,16 @@ describe("終わった取り込みのまとめ方", () => {
     assert.deepStrictEqual(slots[0]?.kind === "変化あり" ? slots[0].changed[0]?.text : null, "取り込めた・3 件増えた・1 件変わった・2 件消えた");
   });
 
+  it("残している上限の 500 回でも、画面を止めない速さ（1 秒以内）でまとめる", () => {
+    // 時刻（分）がすべて違う回にする。時刻ごとにまとめる数がいちばん多くなり、まとめ方の重さがそのまま出るため
+    const runs = Array.from({ length: 500 }, (_, index) => ({ ...run("09:00", { added: index % 2 }), at: new Date(Date.parse(at("09:00")) - index * 3 * 60_000).toISOString() }));
+    const started = performance.now();
+    const slots = pastSlots(runs, [stream()], at("09:30"), TZ);
+    const elapsed = performance.now() - started;
+    assert.strictEqual(slots.length, 500);
+    assert.isBelow(elapsed, 1000);
+  });
+
   it("外したアカウントの回など、今の取り込みに見当たらない回は出さない", () => {
     assert.deepStrictEqual(pastSlots([run("09:02", { syncId: "gone", added: 1 })], [stream()], at("09:02"), TZ), []);
   });
