@@ -10,7 +10,7 @@ export type AgentRunKind = typeof AgentRunKind.Type;
 
 /**
  * 渡す道具の段（ADR-0012・ADR-0013・ADR-0023）。外へ書き込む段はない（Agent は外へ書き込まない。書き込みは Approval を通してアプリが行う）。
- * - 読むだけ: 読む・探す・Web・gws と gh の読むだけのコマンド
+ * - 読むだけ: 作業場所のファイルを読む・探す、Web、gh の読むだけのコマンド、アプリが置く clone するコマンド（live-todo-clone）
  * - 直す: 作業場所のファイルの読み書きと、sandbox の中の Bash。外の API の認証情報・Web・gws・gh は渡さない
  */
 export const AgentTools = Schema.Literals(["読むだけ", "直す"]);
@@ -34,6 +34,8 @@ export const AgentRunRequest = Schema.Struct({
   request: Schema.String,
   /** Action Item から始めるときの、その Action Item */
   item: Schema.NullOr(Schema.Struct({ id: Schema.String, title: Schema.String })),
+  /** 読むだけの作業で gh に渡す、アプリが預かっている GitHub のトークン（直す作業には渡さない。ADR-0012） */
+  githubToken: Schema.optionalKey(Schema.Redacted(Schema.String)),
 }).check(
   Schema.makeFilter((request) => request.tools === toolsFor(request.kind) || "作業の種類と道具の段が合わない"),
   Schema.makeFilter((request) => request.tools === "読むだけ" || request.workspace !== null || "直すときは作業場所が要る"),

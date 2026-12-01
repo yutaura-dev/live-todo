@@ -27,6 +27,14 @@ Task への質問（「ぴあ会員は何の目的で登録したか」など）
   - gh は証明書の確認に macOS の仕組み（trustd）を使うので、GitHub を読ませるときは `enableWeakerNetworkIsolation` を付ける
 - 外部への書き込みは、これまでどおりユーザーの承認を経てアプリが行う（charter）
 - 作り直しのアプリでは、作業場所を閉じ込める sandbox ができるまで、渡す道具を Web の 2 つ（WebSearch・WebFetch）だけにする（ファイルを読む道具で `.env.local` や `~/.ssh` を読めてしまうため）。sandbox ができたら、上のとおりに広げる
+- 作り直しのアプリでも、直す作業のために作業場所を閉じ込める sandbox ができたので、調べる作業を上のとおりに広げた（2026-12-01。それまでは Web の 2 つだけで、WebFetch も前もって許していなかったため断られ、private リポジトリの PR を読めずに「確認できない」と答えていた）
+  - 渡す道具: 作業場所のファイルを読む・探す（Read・Grep・Glob）、WebSearch・WebFetch、Bash。Bash は gh の読むだけのコマンドと、アプリが置く clone するコマンド（`live-todo-clone owner/repo [ref]`）だけを許す（Bash を丸ごと許すと、gh に渡したトークンで curl などから書き込めてしまうため）
+  - `gh repo clone` と git のコマンドは許さない。clone の `--` のあとに git の引数（`-c core.fsmonitor=<コマンド>` など）を渡して設定を仕込めば、そのあとの git のコマンドで任意のコマンドが動き、トークンで書き込める（`git grep -O<コマンド>` も同じ）。代わりに `live-todo-clone` を置く。引数（owner/repo と ref）を確かめ、hooks と fsmonitor を切り、利用者の git の設定を読まず、https だけで、決まった引数で clone する。トークンは引数ではなく `GIT_CONFIG_*` の環境変数で渡す。clone したコードは Read・Grep・Glob で読ませる
+  - Claude Code の sandbox は `.git/config` と `.git/hooks` への書き込みを断る（まさに設定を仕込む手口を防ぐため）。なので clone は `--separate-git-dir` で git のデータを `.git` ではない場所に分け、`--template=` で hooks の雛形を写さない
+  - gh には、利用者の gh のログインではなく、アプリが預かっている GitHub アカウントのトークンを渡す（Task の事実の GitHub アカウントを先に、なければつないでいるほかの GitHub アカウント）。直す作業には渡さない（ADR-0012）
+  - sandbox はホームとアプリのデータを読ませず、この Task の作業場所（と clone するコマンドの置き場）だけを読ませ、書けるのは clone の置き場（作業場所の `repos`）だけにする（gh の設定に alias を書き込んで、許したコマンドの名前で別の動きをさせないため）。通信は GitHub だけにする
+  - gws（Google）は、まだ渡していない
+  - 2026-12-01 に、アプリと同じ引数で、`gh pr view`・`gh pr diff` で PR を読めること、`gh pr comment`・環境変数を前に付けたコマンド・ファイルへのリダイレクトが拒否されることを確かめた。`live-todo-clone` で PR の head を clone して Read で読めること、`-c`・`--upload-pack` を仕込んだ呼び出しと `gh repo clone` が断られることも確かめた。clone したリポジトリで `git log` は使えない（履歴は gh で見る）
 - 2026-11-26 に、アプリと同じ引数で、gws で Gmail を読めること・`gws gmail users messages trash` と `gh pr comment` が拒否されること・gh で GitHub を読めることを確かめた
 
 ## Alternatives Considered

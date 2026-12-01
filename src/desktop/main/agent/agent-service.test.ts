@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
-import { DateTime, Deferred, Effect, Fiber, Layer, Option, Schema, Stream } from "effect";
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Schema, Stream } from "effect";
 import { AutonomyPolicy } from "../../../domain/autonomy/autonomy-policy.js";
 import { TestClock } from "effect/testing";
 import * as RunSpec from "../../../../specs/agent-run.spec.ts";
@@ -24,6 +24,8 @@ import { Planner } from "../plan/planner.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { agentRuns, AgentService } from "./agent-service.js";
+import { SecretVault } from "../secrets/secret-vault.js";
+import { accounts } from "../sources/account-service.js";
 import { capture } from "../../../domain/source-item/source-item.js";
 import { type CommittedFix, FixWorkspace, FixWorkspaceError, type PreparedFix } from "./fix-workspace.js";
 
@@ -46,6 +48,8 @@ function layerWith(
     failWith?: AiUnreachableError;
     /** 追う元の項目（PR）の今の版。null なら確かめても分からない */
     head?: { value: string | null };
+    /** 預かっている秘密（GitHub のトークンなど） */
+    secrets?: Record<string, string>;
   } = {},
 ) {
   const head = opts.head ?? { value: PREPARED.headSha };
@@ -115,7 +119,7 @@ function layerWith(
     Effect.map(AiServices, (services) => AiServices.of({ ...services, active: Effect.succeed(!opts.inactive), reportUnreachable: (error) => Effect.sync(() => void unreachable.push(error)) })),
   ).pipe(Layer.provide(AiServices.fromContext), Layer.provide(g.layer));
   const prioritizer = Prioritizer.layer.pipe(Layer.provideMerge(ai), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
-  const core = Layer.mergeAll(prioritizer, sequentialIds("r"), runner, workspace, involved).pipe(Layer.provideMerge(stores));
+  const core = Layer.mergeAll(prioritizer, sequentialIds("r"), runner, workspace, involved, SecretVault.memory(opts.secrets)).pipe(Layer.provideMerge(stores));
   return { requests, prepared, asked, commits, unreachable, layer: AgentService.layer.pipe(Layer.provideMerge(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core))))) };
 }
 
@@ -512,6 +516,52 @@ const seedWithPr = Effect.gen(function* () {
   yield* (yield* TaskStore).save(yield* create({ id: "t1", title: "CI を直す", actor: { kind: "user" }, origin: "手で足した", sourceItemIds: ["s1"] }));
 });
 const fixed: ReadonlyArray<AgentEvent> = [{ type: "始まった", sessionId: "fix-1" }, { type: "終わった", outcome: { type: "差分", summary: "型を直した", workspace: PREPARED.cwd, files: [] } }];
+
+const githubAccount = (key: string, login: string, status: "つないでいる" | "つなぎ直しが要る" = "つないでいる") =>
+  accounts.save({
+    id: `github-${key}`,
+    status,
+    origin: `github://${login}@github.com`,
+    label: `GitHub（${login}）`,
+    scope: { kind: "github", secret: `LIVE_TODO_SECRET_GITHUB_${key.toUpperCase()}_TOKEN`, login, teams: [] },
+    problem: null,
+  } as never);
+
+describe("読むだけの作業の gh には、アプリが預かっている GitHub のトークンを渡す（ADR-0013）", () => {
+  it.effect("Task の事実の GitHub アカウントのトークンを渡す（ほかの GitHub アカウントより優先する）", () => {
+    const { requests, layer } = layerWith({ secrets: { LIVE_TODO_SECRET_GITHUB_PERSONAL_TOKEN: "personal-token", LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "work-token" } });
+    return Effect.gen(function* () {
+      yield* seedWithPr;
+      yield* githubAccount("personal", "me-private");
+      yield* githubAccount("work", "me");
+      yield* (yield* AgentService).ask("t1", "この PR の差分は？");
+      yield* drain;
+      assert.strictEqual(requests[0]?.githubToken === undefined ? null : Redacted.value(requests[0].githubToken), "work-token");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("Task に GitHub の事実がなければ、つないでいる GitHub アカウントのトークンを渡す（Slack に貼られた PR も読めるように）", () => {
+    const { requests, layer } = layerWith({ secrets: { LIVE_TODO_SECRET_GITHUB_OLD_TOKEN: "old-token", LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "work-token" } });
+    return Effect.gen(function* () {
+      yield* seed();
+      yield* githubAccount("old", "me-old", "つなぎ直しが要る");
+      yield* githubAccount("work", "me");
+      yield* (yield* AgentService).ask("t1", "なぜ？");
+      yield* drain;
+      assert.strictEqual(requests[0]?.githubToken === undefined ? null : Redacted.value(requests[0].githubToken), "work-token");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("GitHub のトークンを預かっていなければ、トークンなしで頼む", () => {
+    const { requests, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed();
+      yield* (yield* AgentService).ask("t1", "なぜ？");
+      yield* drain;
+      assert.deepStrictEqual([requests.length, requests[0]?.githubToken], [1, undefined]);
+    }).pipe(Effect.provide(layer));
+  });
+});
 
 describe("PR を直すよう頼む（作業場所を用意し、sandbox の中で直させ、手元で commit する。push はしない）", () => {
   it.effect("Task の事実の PR を直すよう頼むと、直す道具で待ち行列に入れる", () => {
