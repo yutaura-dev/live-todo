@@ -5,7 +5,7 @@ import * as AccountSpec from "../../../../specs/account.spec.ts";
 import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import { route, startRouting } from "../../../domain/routing/routing.js";
 import { complete, create } from "../../../domain/task/task.js";
-import { arrivalImpactQuestion, blocksOthersQuestion, factRequestsWorkQuestion, priorityLevelQuestion, workNeedsNewActionQuestion } from "../../../llm/decision/questions/index.js";
+import { arrivalImpactQuestion, blocksOthersQuestion, factBelongsToTaskQuestion, factRequestsWorkQuestion, priorityLevelQuestion, workNeedsNewActionQuestion } from "../../../llm/decision/questions/index.js";
 import { decisionsTest, probability } from "../../../llm/decision/test-double.js";
 import { extractWorkWriting, proposalReasonWriting, rewriteTaskWriting, taskDraftWriting } from "../../../llm/generation/writings/index.js";
 import { generationTest } from "../../../llm/generation/test-double.js";
@@ -30,6 +30,8 @@ import { AccountService, accounts } from "./account-service.js";
 import { SecretVault } from "../secrets/secret-vault.js";
 import { SourceFetchError, SourceGateway } from "./gateway.js";
 import { backoffAfter, SyncRunner, syncs } from "./sync-runner.js";
+import { keepNewestSyncRuns, syncRuns } from "./sync-status.js";
+import { backlogPoints } from "./routing-backlog.js";
 import * as SyncSpec from "../../../../specs/sync.spec.ts";
 
 const pr: ObservedChange = {
@@ -77,6 +79,64 @@ const start = Effect.gen(function* () {
 });
 
 const loggedInAs = { email: "a@example.com", login: "a" };
+
+describe("SyncRunner.status（振り分け待ちの推移。sync.spec・routing-backlog.value）", () => {
+  it.effect("振り分け待ちの数を記録し、窓ごとの推移の右端を今の数にして返す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      const status = yield* runner.status();
+      assert.isAbove(status.routingPending, 0);
+      assert.deepStrictEqual(
+        (["6 時間", "1 時間", "15 分", "5 分"] as const).map((window) => status.routingTrend[window].at(-1)),
+        [status.routingPending, status.routingPending, status.routingPending, status.routingPending],
+      );
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: null })))));
+
+  it.effect("画面を開いていなくても、振り分けの回ごとに数を記録する", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      yield* runner.recordBacklog();
+      assert.strictEqual((yield* backlogPoints).length, 1);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: null })))));
+});
+
+describe("SyncRunner.runOnce（アカウントごとに別々に取り込む。sync.spec）", () => {
+  const seen = { github: 0, slack: 0 };
+  const world = layerWith((_cursor, context) =>
+    context.stream === "通知"
+      ? Effect.sync(() => {
+          seen.github++;
+          return { changes: [pr], nextCursor: { n: seen.github } };
+        })
+      : Effect.gen(function* () {
+          seen.slack++;
+          yield* Effect.sleep("10 minutes");
+          return { changes: [], nextCursor: null };
+        }),
+  );
+  const tick = Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild((yield* SyncRunner).runOnce());
+    for (let i = 0; i < 60; i++) yield* TestClock.adjust("1 second");
+    return yield* Fiber.join(fiber);
+  });
+
+  it.effect("Slack の取り込みに時間がかかっても、GitHub は待たずに取り込み、次の回も自分の間隔で取り込む", () =>
+    Effect.gen(function* () {
+      seen.github = 0;
+      seen.slack = 0;
+      yield* start;
+      yield* (yield* AccountService).addSlack(slackAccount);
+      const first = yield* tick;
+      assert.isTrue(Option.isSome(yield* (yield* SourceItemStore).findByExternal("github-work", "pr42")));
+      assert.isTrue(first.length >= 1);
+      yield* tick;
+      assert.deepStrictEqual([seen.github, seen.slack], [2, 1]);
+    }).pipe(Effect.provide(world)));
+});
 
 describe("アカウントを足してつなぐ", () => {
   it.effect("Slack のアカウントは、入れたセッションで持ち主を確かめ、ワークスペースで origin を決める", () =>
@@ -273,8 +333,20 @@ describe("SyncRunner（時刻が来たアカウントを取り込み、届いた
         return (yield* service.list())[0]?.syncs?.[0]?.failure ?? null;
       });
       const seen = [yield* failureAfter, yield* failureAfter, yield* failureAfter];
-      assert.deepStrictEqual(seen, [null, null, { reason: "ネットワーク", failures: 3 }]);
+      assert.deepStrictEqual(seen, [null, null, { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" }]);
     }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
+
+  it.effect(specOf(SyncSpec.fail) + "：Source のエラーが続いたら、Source が言ったコードと、待っても直らないかもしれないことを出す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      for (let i = 0; i < 3; i++) {
+        yield* runner.runOnce();
+        yield* TestClock.adjust("30 minutes");
+      }
+      const failure = (yield* (yield* AccountService).list())[0]?.syncs?.[0]?.failure;
+      assert.deepStrictEqual(failure, { reason: "Source のエラー", failures: 3, code: "missing_argument", recovers: "直らないかもしれない" });
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "Source のエラー", code: "missing_argument" }))))));
 
   it("延ばす間隔は 30 分で頭打ちにする", () => {
     assert.deepStrictEqual([1, 2, 3, 10].map((n) => Duration.toMinutes(backoffAfter(n))), [2, 4, 8, 30]);
@@ -481,25 +553,27 @@ describe(`SyncRunner（sync.spec の段階で取り込みを進める）`, () =>
     }).pipe(Effect.provide(scripted())));
 });
 
-describe("Slack の取り込みは、種類（To-do・Saved / メンション・DM・返信）ごとに記録を分ける（sync.spec: アカウント×種類ごとに 1 つ）", () => {
+describe("Slack の取り込みは、種類（To-do・Saved / メンション・DM・返信 / canvas）ごとに記録を分ける（sync.spec: アカウント×種類ごとに 1 つ）", () => {
   const SAVED_SYNC = "slack-acme";
   const INBOX_SYNC = "slack-acme/メンション・DM・返信";
+  const CANVAS_SYNC = "slack-acme/canvas";
   const savedFact = (i: number): ObservedChange => ({
     kind: "upserted",
     item: { externalId: `C1:${i}.0`, uri: `slack://acme.slack.com/archives/C1/p${i}0`, url: null, stream: "To-do・Saved", snapshot: { title: `#経理: 請求書 ${i}`, author: null, fact: { trusted: [{ key: "状態", value: "To-do" }], body: "" }, sourceUpdatedAt: null } },
   });
-  const w = { saved: [] as ObservedChange[], failSaved: null as SourceFetchError | null, failInbox: null as SourceFetchError | null, seen: [] as Array<{ stream: string; cursor: unknown; savedCursor: unknown }> };
+  const w = { saved: [] as ObservedChange[], canvas: [] as ObservedChange[], failSaved: null as SourceFetchError | null, failInbox: null as SourceFetchError | null, seen: [] as Array<{ stream: string; cursor: unknown; savedCursor: unknown }> };
   const slackWorld = () =>
     layerWith((cursor, { stream, others }) =>
       Effect.suspend(() => {
         w.seen.push({ stream, cursor, savedCursor: others.get("To-do・Saved") ?? null });
         const failure = stream === "To-do・Saved" ? w.failSaved : w.failInbox;
         if (failure !== null) return Effect.fail(failure);
-        return Effect.succeed({ changes: stream === "To-do・Saved" ? w.saved : [], nextCursor: { stream, n: w.seen.length } });
+        return Effect.succeed({ changes: stream === "To-do・Saved" ? w.saved : stream === "canvas" ? w.canvas : [], nextCursor: { stream, n: w.seen.length } });
       }),
     );
   const addSlack = Effect.gen(function* () {
     w.saved = [savedFact(1)];
+    w.canvas = [];
     w.failSaved = null;
     w.failInbox = null;
     w.seen = [];
@@ -529,6 +603,7 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       assert.deepStrictEqual(w.seen, [
         { stream: "To-do・Saved", cursor: null, savedCursor: null },
         { stream: "メンション・DM・返信", cursor: null, savedCursor: { stream: "To-do・Saved", n: 1 } },
+        { stream: "canvas", cursor: null, savedCursor: { stream: "To-do・Saved", n: 1 } },
       ]);
     }).pipe(Effect.provide(slackWorld())));
 
@@ -546,7 +621,7 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       w.seen = [];
       yield* TestClock.adjust("1 minute");
       yield* runner.runOnce();
-      assert.deepStrictEqual([(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status, w.seen.map((seen) => seen.stream)], ["止めている", "待っている", ["メンション・DM・返信"]]);
+      assert.deepStrictEqual([(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status, w.seen.map((seen) => seen.stream)], ["止めている", "待っている", ["メンション・DM・返信", "canvas"]]);
     }).pipe(Effect.provide(slackWorld())));
 
   it.effect(specOf(AccountSpec.connect, "つないでいない・つなぎ直しが要る・取り込みを間違いとして止めたときだけ") + "：どれかの種類を間違いとして止めていれば、つないでいるままつなぎ直せて、その種類を続きから再開する", () =>
@@ -570,12 +645,15 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       const service = yield* AccountService;
       yield* runner.runOnce();
       yield* service.remove("slack-acme");
-      const ended = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status];
+      const ended = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status, (yield* recordOf(CANVAS_SYNC)).status];
       yield* service.addSlack(slackAccount);
-      const restarted = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status];
+      const restarted = [(yield* recordOf(SAVED_SYNC)).status, (yield* recordOf(INBOX_SYNC)).status, (yield* recordOf(CANVAS_SYNC)).status];
       w.seen = [];
       yield* runner.runOnce();
-      assert.deepStrictEqual([ended, restarted, w.seen.map((seen) => seen.cursor)], [["外した", "外した"], ["待っている", "待っている"], [{ stream: "To-do・Saved", n: 1 }, { stream: "メンション・DM・返信", n: 2 }]]);
+      assert.deepStrictEqual(
+        [ended, restarted, w.seen.map((seen) => seen.cursor)],
+        [["外した", "外した", "外した"], ["待っている", "待っている", "待っている"], [{ stream: "To-do・Saved", n: 1 }, { stream: "メンション・DM・返信", n: 2 }, { stream: "canvas", n: 3 }]],
+      );
     }).pipe(Effect.provide(slackWorld())));
 
   it.effect(specOf(AccountSpec.reject) + "：セッションが通らなくなったら、同じ回のほかの種類は取りに行かず、つなぎ直したら止めていた種類を再開する", () =>
@@ -596,7 +674,7 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       const legacy = { saved: { fingerprints: {}, titles: {} }, inbox: null };
       yield* (yield* DocumentStore).put("sync", "slack-acme", JSON.stringify({ id: "slack-acme", status: "待っている", stream: "To-do・Saved", cursor: legacy, nextRunAt: "2026-11-28T00:00:00.000Z", failures: 0, lastError: null }));
       yield* (yield* SyncRunner).runOnce();
-      assert.deepStrictEqual(w.seen.map((seen) => [seen.stream, seen.cursor]), [["To-do・Saved", legacy], ["メンション・DM・返信", null]]);
+      assert.deepStrictEqual(w.seen.map((seen) => [seen.stream, seen.cursor]), [["To-do・Saved", legacy], ["メンション・DM・返信", null], ["canvas", null]]);
     }).pipe(Effect.provide(slackWorld())));
 
   it.effect("アカウントの画面には、種類ごとの取り込みの段階と、知らせる失敗を出す（どの種類が取り込めていないか分かるように）", () =>
@@ -611,9 +689,77 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       const view = (yield* (yield* AccountService).list()).find((account) => account.id === "slack-acme");
       assert.deepStrictEqual(view?.syncs, [
         { id: SAVED_SYNC, stream: "To-do・Saved", status: "待っている" },
-        { id: INBOX_SYNC, stream: "メンション・DM・返信", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } },
+        { id: INBOX_SYNC, stream: "メンション・DM・返信", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } },
+        { id: CANVAS_SYNC, stream: "canvas", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } },
       ]);
     }).pipe(Effect.provide(slackWorld())));
+});
+
+describe(specOf(AccountSpec.changeScope) + "（Slack の canvas を範囲から外す・戻す）", () => {
+  const SAVED_SYNC = "slack-acme";
+  const CANVAS_SYNC = "slack-acme/canvas";
+  const canvasFact: ObservedChange = {
+    kind: "upserted",
+    item: { externalId: "canvas:F1", uri: "slack://acme.slack.com/canvases/F1", url: null, stream: "canvas", snapshot: { title: "週次の huddle", author: null, fact: { trusted: [], body: "" }, sourceUpdatedAt: null } },
+  };
+  const seen: string[] = [];
+  const world = () =>
+    layerWith((_cursor, { stream }) => Effect.sync(() => (seen.push(stream), { changes: stream === "canvas" ? [canvasFact] : [], nextCursor: { stream } })));
+  const added = Effect.gen(function* () {
+    seen.length = 0;
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    yield* (yield* AccountService).addSlack(slackAccount);
+    yield* (yield* SyncRunner).runOnce();
+  });
+  const applyScope = (canvas: boolean) =>
+    Effect.gen(function* () {
+      const changed = yield* (yield* AccountService).changeScope("slack-acme", null, canvas);
+      if (!changed.ok) return assert.fail(changed.reason);
+      const runner = yield* SyncRunner;
+      yield* runner.rescope("slack-acme", changed.value.outOfScope, changed.value.widened);
+      for (const { stream, included } of changed.value.streams) yield* runner.setStream("slack-acme", stream, included);
+      return changed.value;
+    });
+
+  it.effect("canvas を外す前に、範囲の外として消える canvas の事実の数を見せる", () =>
+    Effect.gen(function* () {
+      yield* added;
+      const preview = yield* (yield* AccountService).scopePreview("slack-acme", null, false);
+      assert.deepStrictEqual(preview.ok ? preview.value.removedFacts : preview, 1);
+    }).pipe(Effect.provide(world())));
+
+  it.effect("canvas を外したら、canvas の事実を範囲の外として消し、canvas の取り込みを止める（sync.spec の end）", () =>
+    Effect.gen(function* () {
+      yield* added;
+      const changed = yield* applyScope(false);
+      const item = Option.getOrThrow(yield* (yield* SourceItemStore).findByExternal("slack-acme", "canvas:F1"));
+      assert.deepStrictEqual([changed.outOfScope, changed.account.canvas, item.presence, Option.getOrThrow(yield* syncs.find(CANVAS_SYNC)).status], [["canvas:F1"], false, "消えた", "外した"]);
+      seen.length = 0;
+      yield* TestClock.adjust("30 minutes");
+      yield* (yield* SyncRunner).runOnce();
+      assert.notInclude(seen, "canvas");
+      const view = (yield* (yield* AccountService).list()).find((account) => account.id === "slack-acme");
+      assert.deepStrictEqual(view?.syncs?.map((sync) => sync.stream), ["To-do・Saved", "メンション・DM・返信"]);
+    }).pipe(Effect.provide(world())));
+
+  it.effect("canvas を戻したら、canvas の取り込みを初めの取り込みからやり直す（restart してから rescope）", () =>
+    Effect.gen(function* () {
+      yield* added;
+      yield* applyScope(false);
+      const changed = yield* applyScope(true);
+      const record = Option.getOrThrow(yield* syncs.find(CANVAS_SYNC));
+      assert.deepStrictEqual([changed.account.canvas, changed.outOfScope, record.status, record.cursor], [true, [], "待っている", null]);
+      assert.isNotNull(Option.getOrThrow(yield* syncs.find(SAVED_SYNC)).cursor);
+    }).pipe(Effect.provide(world())));
+
+  it.effect("canvas を外して足した Slack は、canvas の取り込みを始めない", () =>
+    Effect.gen(function* () {
+      seen.length = 0;
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+      const reply = yield* (yield* AccountService).addSlack({ ...slackAccount, canvas: false });
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual([reply.ok ? [reply.value.canvas, reply.value.scopeText] : reply, seen], [[false, "To-do・Saved と、メンション・DM・返信"], ["To-do・Saved", "メンション・DM・返信"]]);
+    }).pipe(Effect.provide(world())));
 });
 
 describe("種類が 1 つの GitHub・Gmail の取り込みの記録は、前と同じくアカウントの ID で持つ", () => {
@@ -648,11 +794,12 @@ const owned = (open: boolean) =>
     yield* (yield* TaskStore).save(open ? task : yield* complete(task, { kind: "user" }, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
     yield* routings.save({ ...(yield* route(yield* startRouting("x1", { kind: "sync" }), { kind: "agent" }, "既存の Task の事実にする", "j")), id: "x1" });
   });
-/** アプリの取り込み 1 回（ipc の syncOnce と同じく、やり直しを先にしてから取り込む） */
+/** アプリの取り込み 1 回と、そのあとの振り分け（ipc の syncOnce と routeOnce） */
 const round = Effect.gen(function* () {
   const runner = yield* SyncRunner;
-  yield* runner.retryPending();
-  return yield* runner.runOnce();
+  const outcomes = yield* runner.runOnce();
+  yield* runner.routePending(() => Effect.void);
+  return outcomes;
 });
 const nextRound = Effect.gen(function* () {
   yield* TestClock.adjust(Duration.minutes(1));
@@ -666,6 +813,89 @@ const statusOf = (id: string) =>
     return Option.map(yield* routings.find(id), (r) => r.status);
   });
 const rewriteTo = (brief: string) => ({ [rewriteTaskWriting.purpose]: () => answered({ title: null, brief, plan: null }) });
+
+const createsTask: AiScripts = {
+  decisions: { ...noPriority, [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.05) }), [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }) },
+  generation: {
+    [extractWorkWriting.purpose]: () => answered({ works: [{ title: "PR #42 をレビューする", detail: "x", due: null }] }),
+    [taskDraftWriting.purpose]: () => answered({ title: "PR #42 をレビューする", brief: "x", due: null }),
+    "plan.draft": () => unanswered("Refused"),
+  },
+};
+let asked = 0;
+const issue: ObservedChange = { ...pr, item: { ...pr.item, externalId: "issue7", uri: "github://me@github.com/acme/app/issues/7" } } as ObservedChange;
+
+describe("振り分けを取り込みから切り離す（1 件に AI を何度も呼ぶので、待つと取り込みも画面も止まる）", () => {
+  it.effect("取り込みは振り分けを待たずに、事実を未振り分けで置いてカーソルを進める", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const [outcome] = yield* (yield* SyncRunner).runOnce();
+      assert.strictEqual(outcome?.result, "取り込めた");
+      assert.deepStrictEqual(Option.getOrThrow(yield* syncs.find("github-work")).cursor, { since: "x" });
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("未振り分け"));
+      assert.deepStrictEqual(yield* (yield* TaskStore).listForBoard(), []);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: { since: "x" } }), undefined, createsTask))));
+
+  it.effect("未振り分けの事実は 1 件ずつ振り分け、振り分けるたびに変わった Task を知らせる", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      const told: Array<ReadonlyArray<string>> = [];
+      yield* runner.routePending((changed) => Effect.sync(() => void told.push(changed)));
+      assert.deepStrictEqual([yield* statusOf("x1"), yield* statusOf("x2")], [Option.some("振り分けた"), Option.some("振り分けた")]);
+      assert.deepStrictEqual(told.map((ids) => ids.length), [1, 1]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr, issue], nextCursor: { since: "x" } }), undefined, createsTask))));
+
+  it.effect("AI に届かずに振り分けられなかった事実は、知らせない", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      let told = 0;
+      yield* runner.routePending(() => Effect.sync(() => void (told += 1)));
+      assert.deepStrictEqual([yield* statusOf("x1"), told], [Option.some("未振り分け"), 0]);
+    }).pipe(
+      Effect.provide(
+        layerWith(() => Effect.succeed({ changes: [pr], nextCursor: { since: "x" } }), undefined, {
+          ...createsTask,
+          decisions: { ...createsTask.decisions, [factRequestsWorkQuestion.purpose]: unreachable },
+        }),
+      ),
+    ));
+it.effect("AI に届かなかったら、その回の残りの事実は振り分けに行かない（届かないあいだ AI を呼び続けないため）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      yield* runner.routePending(() => Effect.void);
+      assert.strictEqual(asked, 1);
+    }).pipe(
+      Effect.provide(
+        layerWith(() => Effect.succeed({ changes: [pr, issue], nextCursor: { since: "x" } }), undefined, {
+          ...createsTask,
+          decisions: { ...createsTask.decisions, [factRequestsWorkQuestion.purpose]: () => ((asked += 1), unreachable()) },
+        }),
+      ),
+    ));
+it.effect("振り分けの記録がないまま止まった事実（前の版で振り分ける前にアプリを閉じた）は、変わっていなくても未振り分けで置く", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      assert.isTrue(Option.isNone(yield* routings.find("x1")));
+      yield* TestClock.adjust(Duration.minutes(1));
+      yield* runner.runOnce();
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("未振り分け"));
+    }).pipe(
+      Effect.provide(
+        layerWith(rounds([pr], [pr]), undefined, createsTask, undefined, undefined, (real) => {
+          let calls = 0;
+          return { ...real, deliver: (ingested) => (++calls === 1 ? Effect.succeed([]) : real.deliver(ingested)) };
+        }),
+      ),
+    ));
+});
 
 describe("取り込みの繰り返しから、届いた事実を Task と振り分けに回す", () => {
   it.effect("AI に届かずに未振り分けで置いた事実は、中身が変わらなくても、次の同期で振り分ける", () =>
@@ -698,24 +928,26 @@ describe("取り込みの繰り返しから、届いた事実を Task と振り�
     }).pipe(
       Effect.provide(
         layerWith(rounds([pr], [merged]), undefined, {
-          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
           generation: rewriteTo("merge された"),
         }),
       ),
     ));
 
-  it.effect("AI に届かずに受け取れなかった変化は、中身が変わらなくても、次の同期で受け取り直す", () =>
+  it.effect("AI に届かずに受け取れなかった変化は、中身が変わらなくても、振り分けの回で受け取り直す", () =>
     Effect.gen(function* () {
       yield* owned(true);
       yield* round;
-      yield* nextRound;
+      yield* TestClock.adjust(Duration.minutes(1));
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
       assert.strictEqual((yield* taskT1).brief, null);
-      yield* nextRound;
+      yield* runner.routePending(() => Effect.void);
       assert.strictEqual((yield* taskT1).brief, "merge された");
     }).pipe(
       Effect.provide(
         layerWith(rounds([pr], [merged]), undefined, {
-          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: failingOnce(() => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) })) },
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: failingOnce(() => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) })) },
           generation: rewriteTo("merge された"),
         }),
       ),
@@ -731,7 +963,7 @@ describe("取り込みの繰り返しから、届いた事実を Task と振り�
     }).pipe(
       Effect.provide(
         layerWith(rounds([pr], [gone], [pr]), undefined, {
-          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
+          decisions: { ...noPriority, [arrivalImpactQuestion.purpose]: () => ({ nothingLeft: probability(0.05), stateChanges: probability(0.05), needsRewrite: probability(0.9) }) },
           generation: (() => {
             let calls = 0;
             return { [rewriteTaskWriting.purpose]: () => answered({ title: null, brief: `受け取った ${++calls} 回目`, plan: null }) };
@@ -919,4 +1151,138 @@ describe(specOf(AccountSpec.changeScope) + "（範囲を変えたあとの取り
       const record = Option.getOrThrow(yield* syncs.find("github-work"));
       assert.isNull(record.cursor);
     }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: { since: "2026-11-28T00:00:00Z" } })))));
+});
+
+describe("取り込みの回の記録（specs/sync-run.value.ts。取り込みの様子の画面で時間の軸に並べる）", () => {
+  const runsOf = Effect.map(Effect.suspend(() => syncRuns.all()), (all) => all.toSorted((a, b) => a.at.localeCompare(b.at)).map(({ at, syncId, result, reason, added, changed, removed }) => ({ at, syncId, result, reason, added, changed, removed })));
+
+  it.effect(specOf(SyncSpec.succeed) + "：取り込めた回は、増えた・変わった・消えた数を残す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual(yield* runsOf, [{ at: "2026-11-28T00:00:00.000Z", syncId: "github-work", result: "取り込めた", reason: null, added: 1, changed: 0, removed: 0 }]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: { since: "x" } })))));
+
+  it.effect(specOf(SyncSpec.succeed) + "：変化がなかった回も残す（取りに行けていることを確かめたいため）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual((yield* runsOf).map((run) => [run.result, run.added + run.changed + run.removed]), [["取り込めた", 0]]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect(specOf(SyncSpec.fail) + "：取り込めなかった回は、理由を残す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual((yield* runsOf).map((run) => [run.result, run.reason]), [["取り込めなかった", "ネットワーク"]]);
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
+
+  it.effect(specOf(SyncSpec.reject) + "：トークンが通らなかった回も、理由を残す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.deepStrictEqual((yield* runsOf).map((run) => [run.result, run.reason]), [["取り込めなかった", "トークンが通らない"]]);
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))))));
+
+  it.effect("新しいものから決まった数だけ残し、古いものは消す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      for (const minute of [0, 1, 2]) {
+        yield* TestClock.setTime(DateTime.makeUnsafe(`2026-11-28T00:0${minute}:00Z`).epochMilliseconds);
+        yield* (yield* SyncRunner).runOnce();
+      }
+      yield* keepNewestSyncRuns(2);
+      assert.deepStrictEqual((yield* runsOf).map((run) => run.at), ["2026-11-28T00:01:00.000Z", "2026-11-28T00:02:00.000Z"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
+
+describe("取り込む間隔（specs/sync-interval.value.ts。Source ごとに選ぶ）", () => {
+  it.effect("選んでいなければ 1 分おきに取りに行く", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:01:00.000Z");
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("Source の間隔を選ぶと、取り込めたあとの次の予定をその間隔で決める", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      assert.deepStrictEqual(yield* runner.setInterval("github", 3), { ok: true, value: null });
+      yield* runner.runOnce();
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:03:00.000Z");
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("失敗が続いたときは、選んだ間隔を倍ずつ延ばす（上限 30 分）", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.setInterval("github", 5);
+      yield* runner.runOnce();
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:10:00.000Z");
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "ネットワーク" }))))));
+
+  it.effect("間隔を変えたら、待っている取り込みの次の予定を「最後に取り込めた時刻＋新しい間隔」に置き直す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.setInterval("github", 15);
+      yield* runner.runOnce();
+      yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:05:00Z").epochMilliseconds);
+      yield* runner.setInterval("github", 10);
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:10:00.000Z");
+      // 置き直した時刻がもう過ぎていれば、今にする（過去の時刻にしない）
+      yield* runner.setInterval("github", 1);
+      assert.strictEqual(Option.getOrThrow(yield* syncs.find("github-work")).nextRunAt, "2026-11-28T00:05:00.000Z");
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("選べない間隔は断る", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* (yield* SyncRunner).setInterval("github", 4), { ok: false, reason: "間隔は 1・2・3・5・10・15 分から選んでください" });
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+});
+
+describe("取り込みの様子（画面に渡すもの）", () => {
+  it.effect("種類ごとに段階・最後に取り込めた時刻・次の予定・間隔を出し、振り分け待ちの数を数える", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const runner = yield* SyncRunner;
+      yield* runner.runOnce();
+      const status = yield* runner.status();
+      assert.deepStrictEqual(
+        { now: status.now, routingPending: status.routingPending, intervals: status.intervals.map((i) => [i.source, i.minutes]) },
+        { now: "2026-11-28T00:00:00.000Z", routingPending: 1, intervals: [["github", 1]] },
+      );
+      assert.deepStrictEqual(status.streams, [
+        {
+          id: "github-work",
+          accountLabel: "会社の GitHub",
+          source: "github",
+          stream: "通知",
+          status: "待っている",
+          lastSucceededAt: "2026-11-28T00:00:00.000Z",
+          nextRunAt: "2026-11-28T00:01:00.000Z",
+          failures: 0,
+          lastError: null,
+          intervalMinutes: 1,
+          accountProblem: null,
+          pendingRemoved: null,
+        },
+      ]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [pr], nextCursor: { since: "x" } })))));
+
+  it.effect("まだ始めていない種類も、初めの取り込みを待っているとして出す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      const [stream] = (yield* (yield* SyncRunner).status()).streams;
+      assert.deepStrictEqual([stream?.status, stream?.lastSucceededAt, stream?.nextRunAt], ["待っている", null, "2026-11-28T00:00:00.000Z"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.succeed({ changes: [], nextCursor: null })))));
+
+  it.effect("つなぎ直しが要るアカウントは、その理由を出す", () =>
+    Effect.gen(function* () {
+      yield* start;
+      yield* (yield* SyncRunner).runOnce();
+      const [stream] = (yield* (yield* SyncRunner).status()).streams;
+      assert.deepStrictEqual([stream?.status, stream?.accountProblem], ["止めている", "トークンが切れた"]);
+    }).pipe(Effect.provide(layerWith(() => Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }))))));
 });

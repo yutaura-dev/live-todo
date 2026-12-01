@@ -1,3 +1,5 @@
+import { TaskNumber } from "./TaskNumber.js";
+import { FactTitle } from "./FactTitle.js";
 import { Button, Icon, Pill, SourceMarks } from "../../design/components.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { DueDate } from "../../domain/values.js";
@@ -9,8 +11,6 @@ import { CompletionChecklist } from "./CompletionChecklist.js";
 import { dueOfDate, localDateOf, PlanView } from "./PlanView.js";
 import { LEVELS } from "./horizon-groups.js";
 
-// 直せるのは GitHub の PR だけ（作業場所に PR のブランチを取り出すため）
-const PULL_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/;
 
 export type PanelCommand =
   | { _tag: "CompleteTask" | "DismissTask" | "ReopenTask" | "DefineCompletion" | "ClearPriority" | "RevisePlan" }
@@ -38,7 +38,7 @@ export function TaskPanel(props: {
   onEffect?: (effectId: string, action: "check" | "uncheck" | "retry") => void;
   onConfirmCompletion?: () => void;
   onAgent?: (
-    command: { _tag: "AskAgent"; request: string } | { _tag: "FixPullRequest"; factId: string; request: string } | { _tag: "RequestAgent"; itemId: string } | { _tag: "StopAgent" | "CancelAgent"; id: string },
+    command: { _tag: "AskAgent"; request: string } | { _tag: "RequestAgent"; itemId: string } | { _tag: "StopAgent" | "CancelAgent"; id: string },
   ) => void;
   onRecurring?: (command: RecurringCommand) => Promise<RecurringScreen | string>;
   onClose: () => void;
@@ -53,7 +53,10 @@ export function TaskPanel(props: {
     <article className="ui-detail" aria-labelledby="detail-title">
       <header className="ui-detail-head">
         <div className="ui-detail-bar">
-          <span className="ui-row">{task.closure ? <Pill tone="outline">{CLOSURE_LABELS[task.closure.outcome]}</Pill> : task.status !== "やること" && <Pill tone="outline">{task.status}</Pill>}</span>
+          <span className="ui-row">
+            <TaskNumber number={task.number} />
+            {task.closure ? <Pill tone="outline">{CLOSURE_LABELS[task.closure.outcome]}</Pill> : task.status !== "やること" && <Pill tone="outline">{task.status}</Pill>}
+          </span>
           <Button tone="quiet" size="sm" className="ui-button--icon" onClick={props.onClose} aria-label="詳細を閉じる">
             <Icon name="close" />
           </Button>
@@ -140,9 +143,7 @@ export function TaskPanel(props: {
       <AgentSection
         runs={task.agentRuns}
         open={open}
-        pulls={task.facts.filter((fact) => fact.present && fact.url !== null && PULL_URL.test(fact.url))}
         onAsk={(request) => props.onAgent?.({ _tag: "AskAgent", request })}
-        onFix={(factId, request) => props.onAgent?.({ _tag: "FixPullRequest", factId, request })}
         onStop={(id) => props.onAgent?.({ _tag: "StopAgent", id })}
         onCancel={(id) => props.onAgent?.({ _tag: "CancelAgent", id })}
       />
@@ -189,7 +190,7 @@ export function TaskPanel(props: {
               <li key={fact.id} className="ui-fact">
                 <SourceMarks sources={[fact.source]} />
                 <span className="ui-fact-text">
-                  <span>{fact.title}</span>
+                  <FactTitle fact={fact} />
                   <span className="ui-sub">{fact.lines.join("・")}</span>
                   {!fact.present && <span className="ui-sub">（元の項目は見えなくなりました）</span>}
                 </span>
@@ -209,16 +210,18 @@ export function TaskPanel(props: {
         <ol className="ui-history">
           {[...task.history].reverse().map((activity, i) => (
             <li key={`${activity.occurredAt}-${i}`}>
+              <span className="ui-sub ui-num">{timeOf(activity.occurredAt)}</span>
               <span className="ui-history-by">{activity.by}</span>
-              {activity.kind === "できた"
-                ? `Task ができた（${activity.cause ?? ""}）`
-                : activity.changes.map((change) => `${change.field}: ${change.before ?? "なし"} → ${change.after ?? "なし"}`).join("、")}
-              {activity.changes.flatMap((change) => (mergedTaskOf(change) === null ? [] : [mergedTaskOf(change)!])).map((id) => (
-                <Button key={id} size="sm" tone="quiet" onClick={() => props.onOpenTask?.(id)}>
-                  まとめた Task を開く
-                </Button>
-              ))}
-              <span className="ui-sub ui-num"> {timeOf(activity.occurredAt)}</span>
+              <span className="ui-history-what">
+                {activity.kind === "できた"
+                  ? `Task ができた（${activity.cause ?? ""}）`
+                  : activity.changes.map((change) => `${change.field}: ${change.before ?? "なし"} → ${change.after ?? "なし"}`).join("、")}
+                {activity.changes.flatMap((change) => (mergedTaskOf(change) === null ? [] : [mergedTaskOf(change)!])).map((id) => (
+                  <Button key={id} size="sm" tone="quiet" onClick={() => props.onOpenTask?.(id)}>
+                    まとめた Task を開く
+                  </Button>
+                ))}
+              </span>
             </li>
           ))}
         </ol>

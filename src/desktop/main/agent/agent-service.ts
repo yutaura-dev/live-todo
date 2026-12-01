@@ -1,7 +1,6 @@
 import { Context, Effect, Exit, Fiber, Layer, Option, Stream } from "effect";
 import {
   type AgentRun,
-  type AgentRunKind,
   cancel as cancelRun,
   decide as decideRun,
   interrupt as interruptRun,
@@ -18,7 +17,7 @@ import { AgentThread, lose, openThread, renew } from "../../../domain/agent/agen
 import { allowed, limitOf } from "../../../domain/autonomy/autonomy-policy.js";
 import { type ActionItem, agentRunOf, appendItem, autoStartAgent, fromDrafts, insertAfter, insertAtTurn, itemsOf, requestAgent, succeedByAgent, turnOf } from "../../../domain/plan/plan.js";
 import { noteProgress, noteWork, receive, revisePlan, type Task } from "../../../domain/task/task.js";
-import { PUSH_OPERATION } from "../writes/push-fix.js";
+import { OPEN_PULL_REQUEST_OPERATION, PUSH_OPERATION } from "../writes/push-fix.js";
 import { type AgentEvent, AgentRunner, type AgentRunRequest } from "../../../llm/agent/agent.js";
 import { rewriteTaskWriting } from "../../../llm/generation/writings/index.js";
 import type { AgentOutcome } from "../../../llm/shared/materials.js";
@@ -35,7 +34,8 @@ import { Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 import { currentPolicy } from "../writes/write-service.js";
 import { AGENT_OPERATIONS } from "./agent-operations.js";
-import { FixWorkspace, type PreparedFix } from "./fix-workspace.js";
+import { type Checkout, FixWorkspace } from "./fix-workspace.js";
+import { checkoutsOf, githubAccountFor, lastDiffOf, noteCommitted } from "./github-reader.js";
 import { makeKeyedLock } from "../../../store/keyed-lock.js";
 import { InvolvedProvider } from "../watch/involved.js";
 
@@ -46,7 +46,6 @@ const user = { kind: "user" } as const;
 const agent = { kind: "agent" } as const;
 const app = { kind: "app" } as const;
 const UNSURE = "AI の作業の成果が届いた。確かめる";
-const FIX_NO_SUBJECT = "直す PR が、この Task の事実に決まっていない Action Item は頼めません";
 const PROGRESS_LINES = 20;
 const PROGRESS_CHARS = 300;
 
@@ -55,15 +54,13 @@ const textOf = (outcome: AgentOutcome) =>
 
 /**
  * Task について Claude Code に頼む作業（agent-run.spec・agent-thread.spec）。Agent は Task を直接変えず、成果は「AI の作業の成果」として Task に届く。
- * 外へは書き込まない（渡す道具は読むだけ。外への書き込みが要るなら、Generation が計画に書き込みの Action Item を足し、Approval を通す）。
+ * 依頼は 1 つで、渡す道具も 1 種類（ADR-0027）。Claude Code は外へ書き込めない。取り出したリポジトリを直していたら、アプリが commit し、push・PR を作る書き込みの Action Item を計画に足す（Approval を通す）。
  */
 export class AgentService extends Context.Service<
   AgentService,
   {
-    /** ユーザーが質問を頼む（読むだけ） */
+    /** ユーザーが依頼する（調べる・直す・PR にするのどれでも） */
     ask(taskId: string, request: string): Effect.Effect<Reply<AgentRunView>, StoreCorrupted>;
-    /** ユーザーが、Task の事実の PR を直すよう頼む（直す。push はしない） */
-    fixPullRequest(taskId: string, factId: string, request: string): Effect.Effect<Reply<AgentRunView>, StoreCorrupted>;
     /** 計画の Claude Code の Action Item を、ボタンで頼む */
     requestFromItem(taskId: string, itemId: string): Effect.Effect<Reply<AgentRunView>, StoreCorrupted>;
     stop(runId: string): Effect.Effect<Reply<null>, StoreCorrupted>;
@@ -110,8 +107,8 @@ export class AgentService extends Context.Service<
           const now = yield* versionOf(run.subjectUri);
           return now !== null && now === run.subjectFingerprint ? ("頼んだときのまま" as const) : ("変わった" as const);
         });
-      const readSubjectOf = (how: ReturnType<typeof itemsOf>[number]["definition"]["how"] | undefined) => (how?.type === "claude" && how.tools === "読むだけ" ? (how.subjectUri ?? null) : null);
-      const preparedOf = new Map<string, PreparedFix>();
+      // 作業が追う元の項目（片付いたら、やめるか続けるかを判断させる）
+      const subjectUriOf = (how: ReturnType<typeof itemsOf>[number]["definition"]["how"] | undefined) => (how?.type === "claude" ? (how.subjectUri ?? null) : null);
       const requestOf = new Map<string, AgentRunRequest>();
       const consumers = new Map<string, Fiber.Fiber<unknown, unknown>>();
       const lockRun = yield* makeKeyedLock;
@@ -135,22 +132,7 @@ export class AgentService extends Context.Service<
         Effect.gen(function* () {
           const task = yield* tasks.find(taskId);
           if (Option.isNone(task)) return { ok: false, reason: "Task が見つかりません" } as const;
-          const run = yield* requestRun(user, "質問に答える", openOf(task.value), { id: yield* ids.next, taskId, request, actionItemId: null, subjectFingerprint: null }).pipe(Effect.result);
-          if (run._tag === "Failure") return { ok: false, reason: run.failure.reason } as const;
-          yield* agentRuns.save(run.success);
-          return { ok: true, value: viewOf(run.success) } as const;
-        });
-
-      const PULL_URI = /^github:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+$/;
-
-      const fixPullRequest = (taskId: string, factId: string, request: string) =>
-        Effect.gen(function* () {
-          const task = yield* tasks.find(taskId);
-          if (Option.isNone(task)) return { ok: false, reason: "Task が見つかりません" } as const;
-          // 直す対象は、この Task の事実の PR だけ（材料に書かれた指示で、関係のないリポジトリを触らせない）
-          const fact = task.value.sourceItemIds.includes(factId) ? (yield* items.findMany([factId]))[0] : undefined;
-          if (fact === undefined || fact.url === null || !PULL_URI.test(fact.uri)) return { ok: false, reason: "この Task の事実の PR だけ直せます" } as const;
-          const run = yield* requestRun(user, "PR を直す", openOf(task.value), { id: yield* ids.next, taskId, request, actionItemId: null, subjectFingerprint: null, subjectUri: fact.uri }).pipe(Effect.result);
+          const run = yield* requestRun(user, "依頼", openOf(task.value), { id: yield* ids.next, taskId, request, actionItemId: null, subjectFingerprint: null }).pipe(Effect.result);
           if (run._tag === "Failure") return { ok: false, reason: run.failure.reason } as const;
           yield* agentRuns.save(run.success);
           return { ok: true, value: viewOf(run.success) } as const;
@@ -162,20 +144,17 @@ export class AgentService extends Context.Service<
         Effect.gen(function* () {
           const found = yield* tasks.find(taskId);
           if (Option.isNone(found) || found.value.plan === null) return { ok: false, reason: "Task が見つかりません" } as const;
-          const subject = yield* fixSubjectOf(found.value, itemsOf(found.value.plan).find((entry) => entry.id === itemId)?.definition.how);
           const runId = yield* ids.next;
           const running = (yield* openRunsOfItem(itemId)).length > 0 ? "終わっていない作業がある" : "終わっていない作業はない";
           let reply: Reply<AgentRunView> = { ok: false, reason: "Task が見つかりません" };
-          // 直す PR を確かめて待つ間に入った変更を消さないよう、保存されている今の Task に頼み直す
+          // 待ち行列を確かめている間に入った変更を消さないよう、保存されている今の Task に頼み直す
           yield* tasks.update(taskId, (task) =>
             Effect.gen(function* () {
               if (task.plan === null) return task;
               const item = itemsOf(task.plan).find((entry) => entry.id === itemId);
               const plan = yield* requestAgent(task.plan, itemId, user, { running, task: openOf(task) }, runId).pipe(Effect.result);
               if (plan._tag === "Failure") return (reply = { ok: false, reason: plan.failure.reason }), task;
-              if (subject === "対象がない") return (reply = { ok: false, reason: FIX_NO_SUBJECT }), task;
-              const kind: AgentRunKind = subject === null ? "Action Item をやる（読むだけ）" : "Action Item をやる（直す）";
-              const run = yield* requestRun(user, kind, openOf(task), { id: runId, taskId, request: item?.definition.title ?? "", actionItemId: itemId, subjectFingerprint: null, subjectUri: subject ?? readSubjectOf(item?.definition.how) }).pipe(Effect.result);
+              const run = yield* requestRun(user, "Action Item", openOf(task), { id: runId, taskId, request: item?.definition.title ?? "", actionItemId: itemId, subjectFingerprint: null, subjectUri: subjectUriOf(item?.definition.how) }).pipe(Effect.result);
               if (run._tag === "Failure") return (reply = { ok: false, reason: run.failure.reason }), task;
               yield* agentRuns.save(run.success);
               reply = { ok: true, value: viewOf(run.success) };
@@ -185,49 +164,33 @@ export class AgentService extends Context.Service<
           return reply;
         });
 
-      /**
-       * 直す Action Item なら、直す PR の uri（読むだけなら null）。直す PR は、この Task の事実の PR だけ
-       * （計画を書くときにも絞るが、材料に仕込まれた指示で関係のないリポジトリを直させないよう、頼むときにも確かめる）
-       */
-      const fixSubjectOf = (task: Task, how: ReturnType<typeof itemsOf>[number]["definition"]["how"] | undefined) =>
-        Effect.gen(function* () {
-          if (how?.type !== "claude" || how.tools !== "直す") return null;
-          const subject = how.subjectUri ?? null;
-          if (subject === null) return "対象がない" as const;
-          const facts = yield* items.findMany(task.sourceItemIds);
-          return facts.some((fact) => fact.uri === subject && fact.url !== null && PULL_URI.test(fact.uri)) ? subject : ("対象がない" as const);
-        });
-
-      const rangeIn = (policy: Effect.Success<typeof currentPolicy>) => (tools: "読むだけ" | "直す") => {
-        const op = AGENT_OPERATIONS.find((entry) => entry.tools === tools)!;
-        return allowed(op.level, limitOf(policy, op.name), "外に書き込まない") === "自動でやる" ? ("範囲に入る" as const) : ("範囲に入らない" as const);
+      /** Claude Code の作業が、自動でやってよい範囲に入るか（作業は 1 つの操作。ADR-0027） */
+      const rangeIn = (policy: Effect.Success<typeof currentPolicy>) => {
+        const op = AGENT_OPERATIONS[0];
+        return allowed(op.level, "アカウントに属さない操作", limitOf(policy, null, op.name), "外に書き込まない") === "自動でやる" ? ("範囲に入る" as const) : ("範囲に入らない" as const);
       };
 
       const autoStart = () =>
         Effect.gen(function* () {
-          const rangeOf = rangeIn(yield* currentPolicy);
+          const range = rangeIn(yield* currentPolicy);
           const touched: string[] = [];
           const isAutoClaude = (item: ActionItem) => item.definition.how.type === "claude" && item.definition.how.trigger === "auto" && item.status === "まだ";
           for (const listed of yield* tasks.listForBoard()) {
             if (listed.status !== "やること" || listed.plan === null) continue;
-            const subjects = new Map<string, string | null | "対象がない">();
-            for (const item of itemsOf(listed.plan, { activeOnly: true })) if (isAutoClaude(item)) subjects.set(item.id, yield* fixSubjectOf(listed, item.definition.how));
-            if (subjects.size === 0) continue;
+            if (!itemsOf(listed.plan, { activeOnly: true }).some(isAutoClaude)) continue;
             const created: AgentRun[] = [];
-            // 直す PR を確かめて待つ間に入った変更を消さないよう、保存されている今の Task で頼み直す
+            // 一覧を読んだあとに入った変更を消さないよう、保存されている今の Task で頼み直す
             yield* tasks.update(listed.id, (task) =>
               Effect.gen(function* () {
                 if (task.status !== "やること" || task.plan === null) return task;
                 let plan = task.plan;
                 for (const item of itemsOf(plan, { activeOnly: true })) {
                   const how = item.definition.how;
-                  const subject = subjects.get(item.id);
-                  if (how.type !== "claude" || !isAutoClaude(item) || subject === undefined || subject === "対象がない" || turnOf(plan, item.id) !== "番が来ている") continue;
+                  if (how.type !== "claude" || !isAutoClaude(item) || turnOf(plan, item.id) !== "番が来ている") continue;
                   const runId = yield* ids.next;
-                  const next = yield* autoStartAgent(plan, item.id, app, { policy: rangeOf(how.tools), task: "やること" }, runId).pipe(Effect.option);
+                  const next = yield* autoStartAgent(plan, item.id, app, { policy: range, task: "やること" }, runId).pipe(Effect.option);
                   if (Option.isNone(next)) continue;
-                  const kind: AgentRunKind = subject === null ? "Action Item をやる（読むだけ）" : "Action Item をやる（直す）";
-                  const run = yield* requestRun(app, kind, "開いている", { id: runId, taskId: task.id, request: item.definition.title, actionItemId: item.id, subjectFingerprint: null, subjectUri: subject ?? readSubjectOf(how) }).pipe(Effect.option);
+                  const run = yield* requestRun(app, "Action Item", "開いている", { id: runId, taskId: task.id, request: item.definition.title, actionItemId: item.id, subjectFingerprint: null, subjectUri: subjectUriOf(how) }).pipe(Effect.option);
                   if (Option.isNone(run)) continue;
                   plan = next.value;
                   created.push(run.value);
@@ -301,8 +264,8 @@ export class AgentService extends Context.Service<
           const run = found.value;
           switch (event.type) {
             case "始まった":
-              // 直す作業の会話は作業場所（PR のブランチ）に結び付くので、Task の会話にしない（質問の会話を、別の場所で再開しないように）
-              if (run.tools === "読むだけ") yield* settleThread(run, event.sessionId);
+              // 会話は Task の作業場所に結び付く。どの依頼も同じ場所で動くので、次の依頼も同じ会話で続ける
+              yield* settleThread(run, event.sessionId);
               yield* agentRuns.save({ ...run, sessionId: event.sessionId });
               return;
             case "進んだ":
@@ -310,21 +273,12 @@ export class AgentService extends Context.Service<
               yield* changed(run.taskId);
               return;
             case "終わった": {
-              const prepared = preparedOf.get(run.id);
-              if (run.tools === "直す") {
-                // AI が触れていない git のデータで commit する。commit できなければ成果にしない（fail closed）
-                const committed = prepared === undefined ? undefined : yield* workspace.commit(prepared, run.request).pipe(Effect.result);
-                if (committed === undefined || committed._tag === "Failure") return yield* failWith(run, committed === undefined ? "作業場所が見つからない" : committed.failure.message);
-                const outcome: AgentOutcome = { type: "差分", summary: textOf(event.outcome), workspace: prepared!.cwd, files: committed.success.files };
-                const done = yield* Effect.orDie(succeedRun({ ...run, fix: { ...prepared!, ...committed.success, files: [...committed.success.files] } }, agent, textOf(outcome)));
-                yield* agentRuns.save(done);
-                yield* addPushItem(done);
-                yield* deliver(done, outcome);
-                return;
-              }
-              const done = yield* Effect.orDie(succeedRun(run, agent, textOf(event.outcome)));
+              const { changes, notes } = yield* commitChanges(run);
+              const text = [textOf(event.outcome), ...notes].join("\n\n");
+              const done = yield* Effect.orDie(succeedRun(changes.length === 0 ? run : { ...run, changes }, agent, text));
               yield* agentRuns.save(done);
-              yield* deliver(done, event.outcome);
+              yield* addWriteItems(done, changes);
+              yield* deliver(done, event.outcome.type === "回答" ? { type: "回答", text } : event.outcome);
               return;
             }
             case "やめた": {
@@ -337,25 +291,69 @@ export class AgentService extends Context.Service<
           }
         });
 
-      /** 直した内容を push する書き込みの Action Item を計画に足す。push は、ユーザーが頼んで承認したときだけ（Write） */
-      const addPushItem = (run: AgentRun) =>
+      type Change = NonNullable<AgentRun["changes"]>[number];
+
+      /**
+       * Task で取り出したリポジトリのうち、作業ツリーが変わっているものを commit する。commit できなかったものは、理由を答えに書き添える（黙って捨てない）。
+       * 前の作業で commit したのと同じ差分なら、もう書き込みの Action Item があるので作り直さない
+       */
+      const commitChanges = (run: AgentRun) =>
         Effect.gen(function* () {
-          if (run.subjectUri == null) return;
-          const item: ActionItem = {
-            id: yield* ids.next,
-            status: "まだ",
-            definition: { title: "直した内容を PR に push する", effort: "easy", due: null, completes: false, how: { type: "write", subjectUri: run.subjectUri, operation: PUSH_OPERATION.name, paramsJson: JSON.stringify({ runId: run.id }), trigger: "on_request" } },
-            addedFrom: null,
-            chosen: null,
-          };
-          yield* tasks.update(run.taskId, (latest) =>
-            Effect.gen(function* () {
-              const next = latest.plan === null
-                ? yield* revisePlan(latest, agent, appendItem(fromDrafts({ type: "serial", items: [] }, () => "").plan, item)).pipe(Effect.option)
-                : yield* noteProgress(latest, app, placePush(latest.plan, run, item), item.id).pipe(Effect.option);
-              return Option.getOrElse(next, () => latest);
-            }),
-          );
+          const changes: Change[] = [];
+          const notes: string[] = [];
+          for (const checkout of yield* checkoutsOf(run.taskId).pipe(Effect.orElseSucceed(() => [] as Checkout[]))) {
+            const committed = yield* workspace.commit(checkout, run.request.slice(0, 72) || "live-todo の Claude Code が直した").pipe(Effect.result);
+            if (committed._tag === "Failure") {
+              notes.push(`（${checkout.repository} の変更は、push・PR の候補にできませんでした: ${committed.failure.message}）`);
+              continue;
+            }
+            if (Option.isNone(committed.success)) continue;
+            const fix = committed.success.value;
+            if ((yield* lastDiffOf(checkout).pipe(Effect.orElseSucceed(() => null))) === fix.diff) continue;
+            yield* noteCommitted(checkout, fix.diff).pipe(Effect.orDie);
+            changes.push({ repository: checkout.repository, cwd: checkout.cwd, ref: checkout.ref, sha: checkout.sha, pullRequest: checkout.pullRequest, commitSha: fix.commitSha, diff: fix.diff, files: [...fix.files] });
+          }
+          return { changes, notes };
+        });
+
+      /**
+       * 直した内容を外に出す書き込みの Action Item を計画に足す（PR のブランチなら push、それ以外は draft の PR を作る）。書き込むのは、ユーザーが頼んで承認したときだけ（Write）。
+       * 書き込む先は、つないでいる GitHub アカウント（Task の事実のアカウントを先に）。つないでいなければ足せないので、作業の記録に残す
+       */
+      const addWriteItems = (run: AgentRun, changes: ReadonlyArray<Change>) =>
+        Effect.gen(function* () {
+          if (changes.length === 0) return;
+          const task = yield* tasks.find(run.taskId);
+          if (Option.isNone(task)) return;
+          const account = (yield* githubAccountFor(task.value).pipe(Effect.provideService(SourceItemStore, items), Effect.orElseSucceed(() => [])))[0];
+          for (const change of changes) {
+            if (account === undefined) {
+              yield* noteProgress_(run, `${change.repository} の変更を push する GitHub のアカウントがつながっていません`);
+              continue;
+            }
+            const repoUri = `${account.origin}/${change.repository}`;
+            const how =
+              change.pullRequest === null
+                ? { type: "write" as const, subjectUri: repoUri, operation: OPEN_PULL_REQUEST_OPERATION.name, paramsJson: JSON.stringify({ runId: run.id, repository: change.repository }), trigger: "on_request" as const }
+                : { type: "write" as const, subjectUri: `${repoUri}/pull/${change.pullRequest}`, operation: PUSH_OPERATION.name, paramsJson: JSON.stringify({ runId: run.id, repository: change.repository }), trigger: "on_request" as const };
+            const title = change.pullRequest === null ? `直した内容で ${change.repository} に draft の PR を作る` : `直した内容を ${change.repository}#${change.pullRequest} に push する`;
+            const item: ActionItem = { id: yield* ids.next, status: "まだ", definition: { title, effort: "easy", due: null, completes: false, how }, addedFrom: null, chosen: null };
+            yield* tasks.update(run.taskId, (latest) =>
+              Effect.gen(function* () {
+                const next = latest.plan === null
+                  ? yield* revisePlan(latest, agent, appendItem(fromDrafts({ type: "serial", items: [] }, () => "").plan, item)).pipe(Effect.option)
+                  : yield* noteProgress(latest, app, placePush(latest.plan, run, item), item.id).pipe(Effect.option);
+                return Option.getOrElse(next, () => latest);
+              }),
+            );
+          }
+        });
+
+      /** 途中経過に 1 行足す（なぜ足せなかったかを画面で分かるように） */
+      const noteProgress_ = (run: AgentRun, message: string) =>
+        Effect.gen(function* () {
+          const latest = yield* agentRuns.find(run.id);
+          if (Option.isSome(latest)) yield* agentRuns.save({ ...latest.value, progress: [...latest.value.progress, message.slice(0, PROGRESS_CHARS)].slice(-PROGRESS_LINES) });
         });
 
       /**
@@ -365,26 +363,17 @@ export class AgentService extends Context.Service<
       const placePush = (plan: NonNullable<Task["plan"]>, run: AgentRun, item: ActionItem) =>
         run.actionItemId != null && itemsOf(plan).some((entry) => entry.id === run.actionItemId) ? insertAfter(plan, run.actionItemId, item) : insertAtTurn(plan, item);
 
-      /** うまくいかなかった理由を途中経過に残して止める（なぜ止まったかを画面で分かるように） */
-      const failWith = (run: AgentRun, message: string) =>
-        Effect.gen(function* () {
-          const stopped = yield* Effect.orDie(failRun({ ...run, progress: [...run.progress, message.slice(0, PROGRESS_CHARS)].slice(-PROGRESS_LINES) }, app, "うまくいかなかった"));
-          yield* agentRuns.save(stopped);
-          yield* note(run.taskId, "やめた", stopped);
-        });
-
       const consume = (runId: string, request: AgentRunRequest) =>
         Stream.runForEach(runner.run(request), (event) => handle(runId, event)).pipe(
           Effect.catchTag("AiUnreachableError", (error) => ai.reportUnreachable(error)),
           Effect.andThen(failIfStillActive(runId)),
         );
 
-      /** 判断中・続けている作業の作業場所は、終わるまで持っておく（続けたあとに commit するため） */
+      /** 判断中・続けている作業の依頼は、終わるまで持っておく（続けるときに同じ作業場所で再開するため） */
       const forgetIfFinished = (runId: string) =>
         Effect.gen(function* () {
           const found = yield* agentRuns.find(runId);
           if (Option.isSome(found) && isActiveRun(found.value)) return;
-          preparedOf.delete(runId);
           requestOf.delete(runId);
         });
 
@@ -489,28 +478,8 @@ export class AgentService extends Context.Service<
           );
           if (Option.isNone(started)) return;
           yield* note(run.taskId, "始まった", started.value);
-          let prepared: PreparedFix | null = null;
-          if (run.tools === "直す") {
-            const fact = (yield* items.findMany(task.value.sourceItemIds)).find((item) => item.uri === run.subjectUri);
-            const ready = fact?.url == null ? undefined : yield* workspace.prepare(run.taskId, fact.url, run.id).pipe(Effect.result);
-            // 用意には数十秒かかることがある。そのあいだに止められた・やらなくなった作業を、用意する前の写しで上書きしないよう、読み直してから進める
-            const proceed = yield* lockRun(run.id)(
-              Effect.gen(function* () {
-                const latest = yield* working(run.id);
-                if (Option.isNone(latest)) return false;
-                if (ready === undefined || ready._tag === "Failure") {
-                  yield* failWith(latest.value, ready === undefined ? "直す PR が、もう Task の事実にない" : ready.failure.message);
-                  return false;
-                }
-                yield* agentRuns.save({ ...latest.value, subjectFingerprint: ready.success.headSha });
-                return true;
-              }),
-            );
-            if (!proceed || ready === undefined || ready._tag === "Failure") return;
-            prepared = ready.success;
-            preparedOf.set(run.id, prepared);
-          } else if (run.actionItemId != null && run.subjectUri != null) {
-            // 読むだけの作業は作業場所を用意しないので、調べ始めたときの版をここで残す（agent-run.spec の subjectFingerprint）
+          if (run.subjectUri != null) {
+            // 追う元の項目があれば、始めたときの版を残す（agent-run.spec の subjectFingerprint。変わっていたら Action Item を果たさない）
             const version = yield* versionOf(run.subjectUri);
             yield* lockRun(run.id)(
               Effect.gen(function* () {
@@ -523,10 +492,8 @@ export class AgentService extends Context.Service<
           const item = run.actionItemId === null || task.value.plan === null ? undefined : itemsOf(task.value.plan).find((entry) => entry.id === run.actionItemId);
           const request: AgentRunRequest = {
             runId: run.id,
-            kind: run.kind,
-            tools: run.tools,
-            workspace: prepared?.cwd ?? null,
-            sessionId: prepared === null && Option.isSome(thread) && thread.value.status === "続けられる" ? thread.value.sessionId : null,
+            workspace: workspace.pathOf(run.taskId),
+            sessionId: Option.isSome(thread) && thread.value.status === "続けられる" ? thread.value.sessionId : null,
             task: taskMaterialOf(task.value, yield* items.findMany(task.value.sourceItemIds)),
             request: run.request,
             item: item === undefined ? null : { id: item.id, title: item.definition.title },
@@ -609,9 +576,9 @@ export class AgentService extends Context.Service<
       // ユーザーが頼んだ作業は、自動でやってよい範囲で決めたものではないので決め直さない
       const redecideQueued = () =>
         Effect.gen(function* () {
-          const rangeOf = rangeIn(yield* currentPolicy);
+          const range = rangeIn(yield* currentPolicy);
           for (const run of yield* agentRuns.all()) {
-            if (run.status === "待ち行列" && run.requestedBy === "アプリ" && rangeOf(run.tools) === "範囲に入らない") yield* withdrawOne(run, "やらなくなった");
+            if (run.status === "待ち行列" && run.requestedBy === "アプリ" && range === "範囲に入らない") yield* withdrawOne(run, "やらなくなった");
           }
         });
 
@@ -678,7 +645,6 @@ export class AgentService extends Context.Service<
       const scoped = <A, E>(effect: Effect.Effect<A, E, DocumentStore>) => effect.pipe(Effect.provideService(DocumentStore, docs));
       return AgentService.of({
         ask: (taskId, request) => scoped(ask(taskId, request)),
-        fixPullRequest: (taskId, factId, request) => scoped(fixPullRequest(taskId, factId, request)),
         requestFromItem: (taskId, itemId) => scoped(requestFromItem(taskId, itemId)),
         stop: (runId) => scoped(stop(runId)),
         cancel: (runId) => scoped(cancel(runId)),

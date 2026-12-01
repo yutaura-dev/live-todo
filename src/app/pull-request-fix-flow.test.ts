@@ -82,6 +82,7 @@ const doubles = () => {
               commits.push({ anyChanges: options?.anyChanges, message: options?.message, headSha: options?.headSha });
               return { commitSha: "b".repeat(40), diff: "diff --git a/package.json b/package.json" };
             }),
+          pushNewBranch: () => Effect.die("使わない"),
           push: (_cwd, _repository, headRef, _expected, commitSha) =>
             Effect.sync(() => {
               pushes.push(`${headRef} ${commitSha}`);

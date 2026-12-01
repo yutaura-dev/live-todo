@@ -1,6 +1,6 @@
 # ADR-0012: PR の修正では Claude Code にコマンドを許し、認証情報は渡さない
 
-- **Status**: Accepted
+- **Status**: Accepted（「PR の修正に限り」の部分は [ADR-0027](0027-one-request-for-claude-code.md) で置き換えた。どの依頼にも同じ道具を渡す）
 - **Date**: 2026-11-26
 - **Deciders**: YutaUra
 

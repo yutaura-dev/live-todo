@@ -123,6 +123,7 @@ export function reject(account: Account, actor: Actor, problem: Exclude<Problem,
  * 取り込む範囲を変える
  *
  * 範囲を広げるのに権限が増える（Microsoft で予定表も取り込む など。ADR-0017）なら、つなぎ直しが要る。範囲から外れた Source Item は、範囲の外になったとして消す。
+ * 取り込む種類そのものを範囲から外せる Source もある（Slack の canvas。To-do・Saved とメンション・DM・返信は Task のもとなので外せない）。外した種類は取り込みを止め、戻したら初めの取り込みからやり直す。
  */
 export function changeScope(account: Account, actor: Actor, permission: "権限が増える" | "変わらない"): Account {
   ensure(actor.kind === "user", "ユーザーだけ");
@@ -165,10 +166,13 @@ export const links = [
   { from: connect, to: "sync", label: "つないだら、取り込む種類ごとに取り込みを始める（初めて）・止めていた取り込みを再開する（resume）・外していた取り込みを続きから始める（restart）" },
   { from: remove, to: "sync", action: "end", label: "このアカウントの取り込みを止める（カーソルは残す）" },
   { from: changeScope, to: "sync", action: "rescope", label: "取り込む範囲を広げたら、初めの取り込みからやり直す（新しい範囲の、前から開いているものを取り込む）" },
+  { from: changeScope, to: "sync", action: "end", label: "範囲から外した種類（Slack の canvas）の取り込みを止める" },
+  { from: changeScope, to: "sync", action: "restart", label: "範囲に戻した種類の取り込みを始め直す（カーソルは捨て、初めの取り込みからやり直す）" },
   { from: remove, to: "watch-target", action: "drop", label: "このアカウントの見張りをやめる（待っている Action Item は達成できない）" },
   { from: connect, to: "watch-target", action: "resume", label: "つないだら、止めていたこのアカウントの見張りを続きから始める" },
   { from: reject, to: "watch-target", action: "pause", label: "つなぎ直すまで、このアカウントの見張りを止める" },
   { from: changeScope, to: "source-item", action: "remove", label: "範囲から外れた Source Item は、範囲の外になったとして消す" },
+  { from: remove, to: "autonomy-policy", action: "forgetAccount", label: "自動でやってよい範囲から、このアカウントの上限を消す" },
   { from: remove, to: "write", action: "withdraw", label: "このアカウントへの、承認待ちの書き込みを取りやめる" },
   { from: remove, to: "write", action: "abandon", label: "このアカウントへの、書き込み中・書けたか分からない書き込みは、外を確かめられないので失敗にする（理由: アカウントを外した）" },
   { from: reject, to: "write", label: "このアカウントへの、承認待ちの書き込みは残す。つなぎ直すまで承認だけできない（書き込める状態でないので）。つなぎ直したら、見せた版のままなら承認できる" },

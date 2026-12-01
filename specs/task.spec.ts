@@ -25,6 +25,12 @@ export type Task = {
   completion: Completion;
   /** Task を見分ける ID */
   id: string;
+  /**
+   * 画面で Task を指す番号（#12 のように見せる。ボードのカードと Task の画面の見出しに出す）。
+   * 作った順に 1 から振り、あとから変えない。ほかの Task と重ならない（作るときに、それまでの最大に 1 を足す）。
+   * ID とは別に持つ理由: ID は重ならないことだけを決めた長い文字列で、人が口にしたり覚えたりできないため
+   */
+  number: number;
   /** 何をするか（Source の言葉ではなく、自分にとっての意味で） */
   title: string;
   /** 今の状況と次の一手 */
@@ -160,6 +166,7 @@ const created: Task = {
   pendingReason: null,
   completion: "未定",
   id: "t1",
+  number: 1,
   title: "依存更新の PR を確かめて merge する",
   brief: null,
   plan: null,
@@ -186,6 +193,7 @@ export const links = [
   { from: complete, to: "prioritization", action: "stop", label: "終わった・完了待ちの Task は、優先度を判定しない" },
   { from: dismiss, to: "prioritization", action: "stop", label: "やらないことにした Task は、優先度を判定しない" },
   { from: receive, to: "prioritization", action: "basisChanged", label: "期日・事実が変わったら、優先度を決め直す" },
+  { from: receive, to: "task", action: "dismiss", label: "届いた事実で、やることがなくなったと Decisions がはっきり答えたら、AI が「もう要らなくなった」として終える（完了レーンに移る）" },
   { from: revisePlan, to: "prioritization", action: "basisChanged", label: "計画（Action Item の期日・手間）が変わったら、優先度を決め直す" },
   { from: noteProgress, to: "prioritization", action: "basisChanged", label: "Action Item が済んで残りの手間が変わったら、優先度を決め直す" },
   { from: setDue, to: "prioritization", action: "basisChanged", label: "期日を直したら、優先度を決め直す" },
@@ -198,6 +206,9 @@ export const links = [
   { from: dismiss, to: "agent-thread", label: "Action Item から始めたのではない作業（質問に答える など）が終わっていなければ、アプリがやめる（理由はやらなくなった）。同期・AI がやらないことにしたときも同じで、途中までの報告を残す" },
   { from: confirmCompletion, to: "completion-effect", action: "fire", label: "☑ が付いている完了したときにすることの書き込みを頼む" },
   { from: dismiss, to: "completion-effect", action: "withdraw", label: "やらないことにしたら、まだ頼んでいない完了したときにすることを取りやめる" },
+  { from: dismiss, to: "task-proposal", action: "withdraw", label: "やらないことにしたら、この Task を寄せ先にした提案（提案中・見送った）を取り下げる。受け入れても足す先がないので、提案の一覧に残さない" },
+  { from: complete, to: "task-proposal", action: "withdraw", label: "やり終えたら、この Task を寄せ先にした提案を取り下げる（完了待ちを経て終わったときも同じ）" },
+  { from: mergeInto, to: "task-proposal", action: "withdraw", label: "別の Task にまとめたら、この Task を寄せ先にした提案を取り下げる（まとめ先に移さない。要る作業なら、事実が変わったときにまとめ先へまた提案する）" },
   { from: detachFact, to: "completion-effect", action: "withdraw", label: "外した事実に書き込む完了したときにすることは、Decisions を通さずに取りやめる（完了待ちでは計画を直せないので、先に外す）" },
   { from: detachFact, to: "task", action: "receive", label: "事実が外れた、として届く（Decisions で計画を見直す必要があるかを判定し、要るなら Generation が計画を直す）" },
 ];
@@ -368,6 +379,7 @@ export function noteWork(task: Task, actor: Actor, what: "始まった" | "終�
  *
  * 計画を立てるのは Generation で、Agent ではない（Generation は Structured Output なので、材料と問いの立て方を直しやすく、答えの形もそろえやすい）。Generation の呼び出しは AI の作業にしない（作業中は Agent が動いている間だけ）。
  * 調べないと決められないときは、計画に「Claude Code で調べる」の Action Item を足す。自動でやるかボタンで頼むかは、ほかの Action Item と同じく、計画の中で決める。Agent に頼むのは、この Action Item からだけ。
+ * Slack の To-do・Saved の事実を持つ Task では、その To-do を付けたメッセージの時刻の前後 1 時間に届いた・変わったほかの事実も、参考として渡す（routing.spec と同じ。参考の事実は Task に紐づけない）。
  */
 export function revisePlan(task: Task, actor: Actor): Task {
   ensure(actor.kind === "agent", "AI だけ");
@@ -421,6 +433,7 @@ export function satisfyCompletion(task: Task, _actor: Actor): Task {
  * - 項目が変わる: 置き換えた項目の変化を、どの入力から来たかと一緒に出来事に残す
  * - 何も変わらない（関係ないと判定した など）: Task は変えない。Task の外の受け取りのログにだけ残す
  * - 判定できなかった（refusal・閾値の間・想定外の応答）: 黙って何も変えないことはせず、今の状況に「確かめる」を書いて更新マークを付ける（fail closed）
+ * - やることがなくなった（届いた事実で、もう済んだ・要らなくなった・ほかの人が済ませた・対象の PR がマージされた・閉じた と Decisions がはっきり答えた。初めは確率 0.7 以上）: AI が「もう要らなくなった」として終える（dismiss。完了レーンに移る）。何を受けて終えたかを出来事に残し、ユーザーはいつでもやり直せる。書き込みを頼んで結果を待っているときは終えられないので、今の状況に「確かめる」を書く
  * 同じ入力が 2 度届いても、反映は 1 回にする（出来事の cause で分かる）。
  */
 export function receive(task: Task, actor: Actor, input: "事実" | "書き込めなかった" | "AI の作業の成果", outcome: "項目が変わる" | "何も変わらない" | "判定できなかった"): Task {
@@ -513,22 +526,26 @@ export const inputs = {
 
 export const invariants = {
   "終わり方を持つのは、終わった Task だけ": (task: Task) => (task.status === "終わった") === (task.closure !== null),
+  "番号は 1 からの整数": (task: Task) => Number.isInteger(task.number) && task.number >= 1,
+  "番号は、作ったあと変わらない": (before: Task, after: Task) => before.number === after.number,
 };
 
 /** 更新マークと新着（保存せず、履歴と最後に見た時刻から導いて見せる） */
 /** 届いたものを、どの使い道で Task の言葉にするか（使い道は役割で分け、確かさで上げていかない。ADR-0022） */
 function translateBy(input: {
   届いたもの: "事実" | "書き込めなかった" | "AI の作業の成果";
-  "Decisions の答え": "使わない" | "関係ない" | "列・終わり方が変わる" | "文章・計画が変わる" | "迷った（閾値の間・refusal・形に合わない）";
+  "Decisions の答え": "使わない" | "関係ない" | "やることがなくなった" | "列・終わり方が変わる" | "文章・計画が変わる" | "迷った（閾値の間・refusal・形に合わない）";
   "Generation の答え": "書けた" | "返らない・形に合わない";
-}): "規則で今の状況を書く" | "Generation が書く" | "何も変えない" | "今の状況に「確かめる」を書く" {
+}): "規則で今の状況を書く" | "Generation が書く" | "何も変えない" | "今の状況に「確かめる」を書く" | "もう要らなくなったとして終える" {
   if (input.届いたもの === "書き込めなかった") return "規則で今の状況を書く";
   const generated = input["Generation の答え"] === "書けた";
   if (input.届いたもの === "AI の作業の成果") return generated ? "Generation が書く" : "今の状況に「確かめる」を書く";
   const answer = input["Decisions の答え"];
   if (answer === "関係ない") return "何も変えない";
+  // やることがなくなったとはっきり言えるときだけ、AI が終える（終えた Task は完了レーンに残り、ユーザーはやり直せる。Generation の文は要らない）
+  if (answer === "やることがなくなった") return "もう要らなくなったとして終える";
   if (!generated) return "今の状況に「確かめる」を書く";
-  // どの列へ変えるかは AI に決めさせず、ユーザーが決める（AI が黙って Task を終える・戻すと、気づかないうちに todo が消える）
+  // また開いた・どちらとも言えない列の変化は、AI に決めさせずユーザーが決める（AI が黙って戻す・移すと、気づかないうちに todo が増える・消える）
   if (answer === "列・終わり方が変わる") return "今の状況に「確かめる」を書く";
   if (answer === "文章・計画が変わる") return "Generation が書く";
   return "今の状況に「確かめる」を書く";
@@ -546,6 +563,8 @@ export const decisions = {
       { input: { 届いたもの: "書き込めなかった", "Decisions の答え": "使わない", "Generation の答え": "書けた" }, expect: "規則で今の状況を書く" },
       { input: { 届いたもの: "AI の作業の成果", "Decisions の答え": "使わない", "Generation の答え": "書けた" }, expect: "Generation が書く" },
       { input: { 届いたもの: "事実", "Decisions の答え": "関係ない", "Generation の答え": "書けた" }, expect: "何も変えない" },
+      { input: { 届いたもの: "事実", "Decisions の答え": "やることがなくなった", "Generation の答え": "書けた" }, expect: "もう要らなくなったとして終える" },
+      { input: { 届いたもの: "事実", "Decisions の答え": "やることがなくなった", "Generation の答え": "返らない・形に合わない" }, expect: "もう要らなくなったとして終える" },
       { input: { 届いたもの: "事実", "Decisions の答え": "列・終わり方が変わる", "Generation の答え": "書けた" }, expect: "今の状況に「確かめる」を書く" },
       { input: { 届いたもの: "事実", "Decisions の答え": "文章・計画が変わる", "Generation の答え": "書けた" }, expect: "Generation が書く" },
       { input: { 届いたもの: "事実", "Decisions の答え": "迷った（閾値の間・refusal・形に合わない）", "Generation の答え": "書けた" }, expect: "今の状況に「確かめる」を書く" },
@@ -740,6 +759,7 @@ export const scenarios = {
 };
 
 export const reviewed = {
+  "unused-field:number": "番号は画面で Task を指すためのもので、どの操作の可否にも使わない（作るときに振るだけ）。作ったあと変わらないことを、不変条件で確かめるために読んでいる",
   "equivalent-states:終わった · { outcome: done, reason: 自分で完了にした } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: dismissed, reason: 絞り込みの外になった } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: dismissed, reason: もう要らなくなった } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: merged } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: done, reason: 自分で完了にした } · pendingReason=なし · 満たした · recurringDraft=なし/終わった · { outcome: dismissed, reason: 絞り込みの外になった } · pendingReason=なし · 満たした · recurringDraft=なし/終わった · { outcome: dismissed, reason: もう要らなくなった } · pendingReason=なし · 満たした · recurringDraft=なし/終わった · { outcome: done, reason: 完了条件を満たした } · pendingReason=なし · 満たした · recurringDraft=なし/終わった · { outcome: merged } · pendingReason=なし · 満たした · recurringDraft=なし": "終わった Task は、どう終わったか（やり終えた・やらないことにした・まとめた）・完了条件の記録を見せるだけで、できること（やり直す）は同じ（自分で片付けた Task は AI では戻らない、だけが違う）",
   "equivalent-states:終わった · { outcome: dismissed, reason: 自分で片付けた } · pendingReason=なし · 未定 · recurringDraft=なし/終わった · { outcome: dismissed, reason: 自分で片付けた } · pendingReason=なし · 満たした · recurringDraft=なし": "終わった Task は、どう終わったか（やり終えた・やらないことにした・まとめた）・完了条件の記録を見せるだけで、できること（やり直す）は同じ（自分で片付けた Task は AI では戻らない、だけが違う）",
   "equivalent-states:終わった · { outcome: done, reason: 自分で完了にした } · pendingReason=なし · 未定 · {…}/終わった · { outcome: dismissed, reason: 絞り込みの外になった } · pendingReason=なし · 未定 · {…}/終わった · { outcome: dismissed, reason: もう要らなくなった } · pendingReason=なし · 未定 · {…}/終わった · { outcome: merged } · pendingReason=なし · 未定 · {…}/終わった · { outcome: done, reason: 自分で完了にした } · pendingReason=なし · 満たした · {…}/終わった · { outcome: dismissed, reason: 絞り込みの外になった } · pendingReason=なし · 満たした · {…}/終わった · { outcome: dismissed, reason: もう要らなくなった } · pendingReason=なし · 満たした · {…}/終わった · { outcome: done, reason: 完了条件を満たした } · pendingReason=なし · 満たした · {…}/終わった · { outcome: merged } · pendingReason=なし · 満たした · {…}": "終わった Task は、どう終わったか（やり終えた・やらないことにした・まとめた）・完了条件の記録を見せるだけで、できること（やり直す）は同じ（自分で片付けた Task は AI では戻らない、だけが違う）",

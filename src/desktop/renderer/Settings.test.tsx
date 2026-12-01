@@ -18,6 +18,7 @@ const platforms: { [use in keyof AiSettingsView["uses"]]: AiSettingsView["uses"]
 const ai = (status: AiSettingsView["status"], overrides: Partial<{ [use in keyof AiSettingsView["uses"]]: AiSettingsView["uses"][use]["selected"] }> = {}, problem: AiSettingsView["problem"] = null): AiSettingsView => ({
   status,
   problem,
+  profile: "",
   uses: {
     decisions: { selected: "decisions" in overrides ? overrides.decisions! : status === "初期設定中" ? null : { platform: "openai-decisions", model: "gpt-6-luna" }, platforms: platforms.decisions },
     generation: { selected: "generation" in overrides ? overrides.generation! : status === "初期設定中" ? null : { platform: "anthropic", model: "claude-sonnet-5-5" }, platforms: platforms.generation },
@@ -32,6 +33,7 @@ const account = (overrides: Partial<AccountView> = {}): AccountView => ({
   who: "yutaura@github.com",
   scopeText: "acme/* だけ",
   repositories: ["acme/*"],
+  canvas: null,
   status: "つないでいる",
   problem: null,
   secret: "預かっている",
@@ -156,47 +158,66 @@ describe("AI の使い道のカード", () => {
 });
 
 describe("自動でやってよい範囲", () => {
-  const rows: AutonomyView[] = [
-    { operation: "claude-code.investigate", label: "調べる（コード・ログを読む）", level: "調べる", limit: null },
-    { operation: "github.merge", label: "PR を merge する", level: "外への書き込み（本番）", limit: null },
-    { operation: "github.issue_comment", label: "issue・PR にコメントする", level: "外への書き込み（本番）", limit: "外への書き込み（本番）" },
+  const work = { id: "github-work", label: "会社の GitHub", origin: "github://work@github.com", status: "つないでいる" as const };
+  const mine = { id: "github-me", label: "私用の GitHub", origin: "github://me@github.com", status: "つなぎ直しが要る" as const };
+  const mail = { id: "gmail-me", label: "私用の Gmail", origin: "gmail://me@gmail.com", status: "つないでいる" as const };
+  const merge = { operation: "github.merge", label: "PR を merge する", level: "外への書き込み（本番）" as const, limit: null };
+  const groups: AutonomyView[] = [
+    { account: work, rows: [merge, { operation: "github.push", label: "直した内容を push する", level: "外への書き込み（本番）", limit: "外への書き込み（本番）" }] },
+    { account: mine, rows: [merge] },
+    { account: mail, rows: [] },
+    { account: null, rows: [{ operation: "claude-code.read", label: "Claude Code に調べさせる", level: "調べる", limit: null }] },
   ];
+  const choiceOf = (name: string) => screen.getByRole("radiogroup", { name: `${name}を承認なしでやるか` });
 
-  it("操作ごとに、承認なしでやるかを 2 つから選ぶ。決めていなければ既定（外へは承認してから）を選んだ形で出す", () => {
-    setup({ autonomy: rows });
-    const merge = screen.getByRole("radiogroup", { name: "PR を merge するを承認なしでやるか" });
-    assert.isTrue((within(merge).getByLabelText("承認してから") as HTMLInputElement).checked);
-    assert.isNotNull(within(merge.closest("tr")!).getByText("既定"));
+  it("つないでいるアカウントごとに、アカウントの名前を見出しにして、その Source の操作を並べる（アカウントに属さない操作は Claude Code にまとめる）", () => {
+    setup({ autonomy: groups });
+    const table = within(screen.getByRole("table"));
+    const headings = table.getAllByRole("rowheader").filter((th) => th.getAttribute("scope") === "rowgroup");
+    assert.deepStrictEqual(
+      headings.map((th) => th.textContent),
+      ["会社の GitHub", "私用の GitHubつなぎ直すまで自動ではしません", "私用の Gmail", "Claude Code"],
+    );
+    assert.isNotNull(choiceOf("会社の GitHub：PR を merge する"));
+    assert.isNotNull(choiceOf("私用の GitHub：PR を merge する"));
     assert.isNotNull(screen.getByText("いつも自動（読むだけなので）"));
   });
 
-  it("「自動でやる」を選ぶと、その操作の段までを上限にし、「承認してから」を選ぶと、ひとつ下の段までにする", async () => {
-    const { inboxSent } = setup({ autonomy: rows });
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "PR を merge するを承認なしでやるか" })).getByLabelText("自動でやる"));
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "issue・PR にコメントするを承認なしでやるか" })).getByLabelText("承認してから"));
+  it("書き込みを持たない Source のアカウントは、並ぶ操作がないと分かるように出す", () => {
+    setup({ autonomy: groups });
+    assert.isNotNull(screen.getByText("このアカウントで自動にできる操作は、まだありません"));
+  });
+
+  it("つなぎ直しが要るアカウントは、つなぎ直すまで自動ではしないことを見出しに出す", () => {
+    setup({ autonomy: groups });
+    const heading = screen.getByRole("rowheader", { name: /私用の GitHub/ });
+    assert.isNotNull(within(heading).getByText("つなぎ直すまで自動ではしません"));
+  });
+
+  it("決めていなければ既定（外へは承認してから）を選んだ形で出す", () => {
+    setup({ autonomy: groups });
+    const choice = choiceOf("会社の GitHub：PR を merge する");
+    assert.isTrue((within(choice).getByLabelText("承認してから") as HTMLInputElement).checked);
+    assert.isNotNull(within(choice.closest("tr")!).getByText("既定"));
+  });
+
+  it("選ぶと、そのアカウントのその操作の上限を決める（自動でやる＝その段まで、承認してから＝ひとつ下の段まで）", async () => {
+    const { inboxSent } = setup({ autonomy: groups });
+    fireEvent.click(within(choiceOf("会社の GitHub：PR を merge する")).getByLabelText("自動でやる"));
+    fireEvent.click(within(choiceOf("会社の GitHub：直した内容を push する")).getByLabelText("承認してから"));
     await waitFor(() =>
       assert.deepStrictEqual(inboxSent, [
-        { _tag: "SetOperationLimit", operation: "github.merge", limit: "外への書き込み（本番）" },
-        { _tag: "SetOperationLimit", operation: "github.issue_comment", limit: "外への書き込み（下書き）" },
+        { _tag: "SetOperationLimit", account: "github-work", operation: "github.merge", limit: "外への書き込み（本番）" },
+        { _tag: "SetOperationLimit", account: "github-work", operation: "github.push", limit: "外への書き込み（下書き）" },
       ]),
     );
   });
 
-  it("一度選んだ操作は「既定に戻す」で決めていないに戻せる（決めていない操作には出さない）", async () => {
-    const { inboxSent } = setup({ autonomy: rows });
-    const comment = screen.getByRole("radiogroup", { name: "issue・PR にコメントするを承認なしでやるか" }).closest("tr")!;
-    const merge = screen.getByRole("radiogroup", { name: "PR を merge するを承認なしでやるか" }).closest("tr")!;
-    assert.isNull(within(merge).queryByRole("button", { name: "既定に戻す" }));
-    fireEvent.click(within(comment).getByRole("button", { name: "既定に戻す" }));
-    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "SetOperationLimit", operation: "github.issue_comment", limit: null }]));
-  });
-
-  it("操作は Source ごとにまとめて出す（Claude Code の操作は Claude Code の見出しにまとめる）", () => {
-    setup({ autonomy: rows });
-    const table = within(screen.getByRole("table"));
-    assert.isNotNull(table.getByText("GitHub"));
-    assert.isNotNull(table.getByText("Claude Code"));
-    assert.isNull(table.queryByText("claude-code"));
+  it("一度選んだ操作は「既定に戻す」で、そのアカウントのその操作だけ決めていないに戻せる（決めていない操作には出さない）", async () => {
+    const { inboxSent } = setup({ autonomy: groups });
+    assert.isNull(within(choiceOf("会社の GitHub：PR を merge する").closest("tr")!).queryByRole("button", { name: "既定に戻す" }));
+    fireEvent.click(within(choiceOf("会社の GitHub：直した内容を push する").closest("tr")!).getByRole("button", { name: "既定に戻す" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "SetOperationLimit", account: "github-work", operation: "github.push", limit: null }]));
   });
 });
 
@@ -207,11 +228,29 @@ describe("アカウントの一覧", () => {
     assert.isNotNull(screen.getByText("acme/* だけ"));
   });
 
+  it("あなたについてを書いて保存できる（500 字まで。今の字数を見せる）", async () => {
+    const { aiSent } = setup({ settings: { ...ai("使える"), profile: "前に書いたこと" } });
+    const field = screen.getByLabelText("役割・担当・所属など（500 字まで）") as HTMLTextAreaElement;
+    assert.strictEqual(field.value, "前に書いたこと");
+    fireEvent.change(field, { target: { value: "移行チームのリードではない" } });
+    assert.isNotNull(screen.getByText(`${"移行チームのリードではない".length} / 500 字`));
+    fireEvent.click(screen.getByRole("button", { name: "あなたについてを保存する" }));
+    await waitFor(() => assert.deepStrictEqual(aiSent, [{ _tag: "DescribeYourself", text: "移行チームのリードではない" }]));
+  });
+
   it("続けて取り込めていないアカウントは、取り込めていないことと理由を出し、今すぐ取り込める", async () => {
-    const { inboxSent } = setup({ accounts: [account({ syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3 } }] })] });
-    assert.isNotNull(screen.getByText(/3 回続けて取り込めていません（ネットワーク）/));
+    const { inboxSent } = setup({ accounts: [account({ syncs: [{ id: "github-work", stream: "通知", status: "待っている", failure: { reason: "ネットワーク", failures: 3, code: null, recovers: "待てば直る" } }] })] });
+    assert.isNotNull(screen.getByText(/3 回続けて取り込めていません（ネットワーク）。しばらくすると、もう一度取りに行きます/));
     fireEvent.click(screen.getByRole("button", { name: "今すぐ取り込む" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "SyncNow" }]));
+  });
+
+  it("待っても直らないかもしれない失敗は、Source が言ったコードを出し、しばらくすると取りに行くとは言わない", () => {
+    setup({ accounts: [account({ syncs: [{ id: "slack-acme/canvas", stream: "canvas", status: "待っている", failure: { reason: "Source のエラー", failures: 22, code: "missing_argument", recovers: "直らないかもしれない" } }] })] });
+    const message = screen.getByText(/22 回続けて取り込めていません/);
+    assert.include(message.textContent, "Source のエラー: missing_argument");
+    assert.include(message.textContent, "待っても直らないかもしれません");
+    assert.notInclude(message.textContent, "しばらくすると");
   });
 
   it("一度に大量に消えたアカウントは、消えたことにするか、反映しないかを選べる", async () => {
@@ -348,6 +387,20 @@ describe("アカウントを足す（種類を選ぶ → つなぐ → 範囲と
     assert.isNull(scope.queryByText("取り込む範囲"));
   });
 
+  it("Slack を足すときに、canvas を取り込むかを選べる（初めは取り込む）", async () => {
+    let finish: (reply: Reply<AccountReply>) => void = () => {};
+    const { inboxSent } = setup({ account: () => new Promise((resolve) => (finish = resolve)) });
+    fireEvent.click(openAdd().getByRole("radio", { name: /^Slack/ }));
+    fireEvent.click(screen.getByRole("button", { name: "次へ" }));
+    finish(connection({ source: "slack", who: "acme.slack.com", suggestedLabel: "Slack（Acme）" }));
+    const scope = within(await screen.findByRole("dialog", { name: "範囲と名前を決める" }));
+    const canvas = scope.getByRole("checkbox", { name: /canvas/ }) as HTMLInputElement;
+    assert.isTrue(canvas.checked);
+    fireEvent.click(canvas);
+    fireEvent.click(scope.getByRole("button", { name: "足して取り込み始める" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "FinishAddAccount", pendingId: "pending-1", label: "Slack（Acme）", repositories: null, canvas: false }]));
+  });
+
   it("Slack のログイン画面が使えないときは、セッションを手で入れてつなげる", async () => {
     const { accountSent } = setup({ account: async () => ({ ok: false, reason: "Slack のログインが終わりませんでした。ログイン画面をもう一度開いてください" }) });
     fireEvent.click(openAdd().getByRole("radio", { name: /^Slack/ }));
@@ -403,6 +456,42 @@ describe("アカウントをつなぎ直す・範囲を変える・外す", () =
     fireEvent.click(screen.getByRole("button", { name: "つなぎ直す" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "会社の Slack をつなぎ直す" })).getByRole("button", { name: "Slack にログインし直す" }));
     await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ReconnectSlackWithLogin", id: "slack-acme" }]));
+  });
+
+  const slackAccount = (canvas: boolean) =>
+    account({ id: "slack-acme", label: "会社の Slack", origin: "slack://acme.slack.com", who: "acme.slack.com", scopeText: "To-do・Saved と、メンション・DM・返信", repositories: null, canvas });
+
+  it("Slack の取り込む範囲では canvas だけを選べ、外すと消える canvas の事実の数を先に見せて、壊す操作の色のボタンで狭める", async () => {
+    const { inboxSent, accountSent } = setup({
+      accounts: [slackAccount(true)],
+      account: async () => ({ ok: true, value: { _tag: "ScopePreview", before: null, after: null, sample: [], removedFacts: 12 } }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "取り込む範囲を変える" }));
+    const dialog = within(screen.getByRole("dialog", { name: "会社の Slack の取り込む範囲" }));
+    const always = dialog.getByRole("checkbox", { name: /To-do・Saved/ }) as HTMLInputElement;
+    assert.deepStrictEqual([always.checked, always.disabled], [true, true]);
+    const canvas = dialog.getByRole("checkbox", { name: /canvas/ }) as HTMLInputElement;
+    assert.isTrue(canvas.checked);
+    fireEvent.click(canvas);
+    assert.isNotNull(await dialog.findByText("canvas の事実 12 件を、範囲の外として消します"));
+    assert.deepStrictEqual(accountSent.at(-1), { _tag: "ScopePreview", id: "slack-acme", repositories: null, canvas: false });
+    const narrow = dialog.getByRole("button", { name: "範囲を狭める" });
+    assert.include(narrow.className, "danger");
+    fireEvent.click(narrow);
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ChangeAccountScope", id: "slack-acme", repositories: null, canvas: false }]));
+  });
+
+  it("canvas を外している Slack で canvas を戻すと、初めの取り込みからやり直すことを知らせて範囲を変える", async () => {
+    const { inboxSent } = setup({
+      accounts: [slackAccount(false)],
+      account: async () => ({ ok: true, value: { _tag: "ScopePreview", before: null, after: null, sample: [], removedFacts: 0 } }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "取り込む範囲を変える" }));
+    const dialog = within(screen.getByRole("dialog", { name: "会社の Slack の取り込む範囲" }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: /canvas/ }));
+    assert.isNotNull(dialog.getByText(/canvas の取り込みを始めます/));
+    fireEvent.click(dialog.getByRole("button", { name: "範囲を変える" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "ChangeAccountScope", id: "slack-acme", repositories: null, canvas: true }]));
   });
 
   it("範囲を狭めると事実が消えるので、消える数を先に見せ、壊す操作の色のボタンで変える", async () => {

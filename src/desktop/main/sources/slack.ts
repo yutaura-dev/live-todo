@@ -1,14 +1,14 @@
 import { DateTime, Effect, Option, Schema } from "effect";
-import { SlackClient, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
+import { SlackClient, type SlackCanvas, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
 import { type InboxKind, inboxItemsFrom, type SlackInboxItem } from "../../../sources/slack/slack-inbox.js";
 import { makeSlackSavedBinding, type SlackSavedCursor, type SlackSavedItem, SlackSavedCursorSchema } from "../../../sources/slack/slack-saved.js";
-import { mentionedIds, readableSlackText, slackTitleLine } from "../../../sources/slack/slack-text.js";
+import { mentionedIds, mentionsGroup, readableSlackText, slackTitleLine } from "../../../sources/slack/slack-text.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 
 const STATES: Record<SlackSavedItem["todoState"], string> = { to_do: "To-do", saved: "Saved", completed: "完了にした" };
 
-/** To-do・Saved の 1 件を、Source を知らない事実の形にする。自分で残したメッセージなので、そのことも行に書く（ADR-0010） */
-export function slackSavedObserved(origin: string, item: SlackSavedItem): Observed {
+/** To-do・Saved の 1 件を、Source を知らない事実の形にする。自分で残したメッセージなので、そのことも行に書く（ADR-0010）。body は前後の会話（取れなければ空） */
+export function slackSavedObserved(origin: string, item: SlackSavedItem, body = ""): Observed {
   return {
     externalId: item.externalId,
     uri: `${origin}/archives/${item.channel}/p${item.ts.replace(".", "")}`,
@@ -24,23 +24,69 @@ export function slackSavedObserved(origin: string, item: SlackSavedItem): Observ
           { key: "あなたが残した", value: "あり" },
           { key: "期限", value: item.dueAt === undefined ? "なし" : DateTime.formatIso(DateTime.makeUnsafe(item.dueAt * 1000)) },
         ],
-        body: "",
+        body,
       },
-      sourceUpdatedAt: null,
+      // To-do を付けたメッセージの時刻。前後 1 時間に起きたほかの事実を、何のための To-do かの手がかりにする（routing.spec）
+      sourceUpdatedAt: DateTime.formatIso(DateTime.makeUnsafe(Number(item.ts) * 1000)),
     },
   };
 }
+
+const TODO_MARK = "【To-do を付けたメッセージ】";
+// スレッドの外では、直前のこれだけを前後の会話とみなす（チャンネルの古い話まで材料にしないため）
+const BEFORE_MESSAGES = 10;
+
+/**
+ * To-do を付けたメッセージの前後の会話（スレッドの中ならそのスレッド、外ならそのメッセージまでの直前）を本文にする。
+ * メッセージ 1 件では何のための To-do か分からないことが多いため（ADR-0010 の追記）。To-do を付けたメッセージから近い順に、上限まで入れる
+ */
+const savedContextOf = (item: SlackSavedItem) =>
+  Effect.gen(function* () {
+    const client = yield* SlackClient;
+    const thread = yield* client.conversation(item.channel, { threadTs: item.ts });
+    const messages = thread.length > 1 ? thread : (yield* client.conversation(item.channel, { latestTs: item.ts })).slice(-BEFORE_MESSAGES);
+    const names = new Map<string, string>();
+    for (const id of new Set(messages.flatMap((message) => [...(message.user === undefined ? [] : [message.user]), ...mentionedIds(message.text)]))) {
+      const name = yield* client.userName(id);
+      if (Option.isSome(name)) names.set(id, name.value);
+    }
+    const lineOf = (message: (typeof messages)[number]) =>
+      `${message.ts === item.ts ? TODO_MARK : ""}${(message.user === undefined ? undefined : names.get(message.user)) ?? message.user ?? "不明"}: ${readableSlackText(message.text, { users: names })}`;
+    const kept: Array<(typeof messages)[number]> = [];
+    let length = 0;
+    for (const message of messages.toSorted((a, b) => Math.abs(Number(a.ts) - Number(item.ts)) - Math.abs(Number(b.ts) - Number(item.ts)))) {
+      length += lineOf(message).length + 5;
+      if (length > BODY_CHARS && kept.length > 0) break;
+      kept.push(message);
+    }
+    return kept.toSorted(byTs).map(lineOf).join("\n---\n").slice(0, BODY_CHARS);
+  }).pipe(
+    // 会話が見られなくても To-do は届ける（本文なしで、題だけの事実にする）
+    Effect.catchTag("SlackRequestError", (error) =>
+      Effect.logWarning("To-do の前後の会話を取れない").pipe(Effect.annotateLogs({ externalId: item.externalId, reason: error.error ?? "unknown" }), Effect.as("")),
+    ),
+  );
 
 /** Slack の To-do・Saved を全件取り、前の回と比べて変化にする（古いアプリの取り込みを使う） */
 export const fetchSlackSaved = (origin: string, workspace: string, cursor: SlackSavedCursor | null) =>
   Effect.gen(function* () {
     const binding = yield* makeSlackSavedBinding({ accountId: origin, workspace });
     const result = yield* binding.adapter.fetchChanges(cursor);
-    const changes: ObservedChange[] = result.changes.map((change) => (change.kind === "upserted" ? { kind: "upserted", item: slackSavedObserved(origin, change.item) } : change));
+    // 会話を取るのは、変わって届くものだけ（変わらないものは前の本文のまま。毎回取り直すと、To-do の数だけリクエストが増える）
+    const changes: ObservedChange[] = [];
+    for (const change of result.changes) {
+      if (change.kind !== "upserted") {
+        changes.push(change);
+        continue;
+      }
+      const body = change.item.todoState === "completed" ? "" : yield* savedContextOf(change.item);
+      changes.push({ kind: "upserted", item: slackSavedObserved(origin, change.item, body) });
+    }
     return { changes, nextCursor: result.nextCursor };
   });
 
 export const SLACK_SAVED_STREAM = "To-do・Saved";
+export const SLACK_CANVAS_STREAM = "canvas";
 export const SLACK_INBOX_STREAM = "メンション・DM・返信";
 // 探す窓。これより前に動いた会話は検索に出ないので、カーソルからも外す（事実は消えたにせず残す。source-item.spec の remove）
 const LOOKBACK_DAYS = 14;
@@ -71,6 +117,19 @@ export type SlackConversation = {
   kinds: ReadonlyArray<InboxKind>;
   messages: ReadonlyArray<{ ts: string; user: string | undefined; text: string; mine: boolean }>;
   state: SlackConversationState;
+  /** 届いたメッセージが名指しした人（メンションの ID から決める。本文の書き方からは決めない） */
+  addressed: SlackAddressed;
+};
+
+// 値だけで意味が分かる言い方にする（判定の問いの文面で読み方を足すと、ほかの入力の判定まで崩れたため。src/bench/README.md の記録）
+export type SlackAddressed = "あなた" | "ほかの人だけ（あなたは名指しされていない）" | "グループ・チャンネル全員（あなたを名指ししていない）" | "なし";
+const GROUP_MENTION = /<!(subteam\^[A-Z0-9]+|channel|here|everyone)[^>]*>/;
+/** 届いたメッセージのメンションの ID から、名指しされた人を決める（自分 > グループ・全員 > ほかの人 の順に見る） */
+const addressedOf = (me: string, incoming: ReadonlyArray<{ text: string }>): SlackAddressed => {
+  const ids = incoming.flatMap((message) => mentionedIds(message.text));
+  if (ids.includes(me)) return "あなた";
+  if (incoming.some((message) => GROUP_MENTION.test(message.text))) return "グループ・チャンネル全員（あなたを名指ししていない）";
+  return ids.length > 0 ? "ほかの人だけ（あなたは名指しされていない）" : "なし";
 };
 
 const InboxCursor = Schema.Struct({ conversations: Schema.Record(Schema.String, Schema.Struct({ fingerprint: Schema.String, lastTs: Schema.String })) });
@@ -110,6 +169,7 @@ export function conversationsFrom(me: string, sources: { mentions: ReadonlyArray
       kinds: KIND_ORDER.filter((kind) => entry.kinds.has(kind)),
       messages,
       state: saved ? "To-do・Saved にした" : messages.at(-1)?.mine === true ? "あなたが返した" : "返事を待っている",
+      addressed: addressedOf(me, messages.filter((message) => !message.mine)),
     } satisfies SlackConversation;
   });
 }
@@ -141,6 +201,7 @@ export function slackConversationObserved(origin: string, workspace: string, con
         trusted: [
           { key: "種類", value: "Slack の会話" },
           { key: "取り込んだわけ", value: conversation.kinds.map((kind) => KIND_LABELS[kind]).join("・") },
+          { key: "名指し", value: conversation.addressed },
           { key: "場所", value: conversation.isDirect ? "DM" : "チャンネル" },
           { key: "状態", value: conversation.state },
           { key: "最後に書いたのは", value: last?.mine === true ? "あなた" : "ほかの人" },
@@ -180,7 +241,8 @@ export const fetchSlackInbox = (origin: string, workspace: string, cursor: Inbox
     const within = (query: string) => searchAll(`${query} after:${since}`);
     const sources = {
       mentions: yield* within(`<@${me.userId}>`),
-      groupMentions: (yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`))).flat(),
+      // 検索の結果をそのまま使わない理由: <!subteam^ID> での検索は、そのグループへのメンションのない投稿まで返した（ADR-0010）
+      groupMentions: (yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`).pipe(Effect.map((matches) => matches.filter((match) => mentionsGroup(match.text, group.id)))))).flat(),
       dms: yield* within("to:me"),
       mine: yield* within("from:me"),
       threads: yield* within("is:thread"),
@@ -217,6 +279,89 @@ export const fetchSlackInbox = (origin: string, workspace: string, cursor: Inbox
     return { changes, nextCursor: { conversations: next } satisfies InboxCursor };
   });
 
+const CanvasCursor = Schema.Struct({ checkedAt: Schema.String, updated: Schema.Record(Schema.String, Schema.Number) });
+type CanvasCursor = typeof CanvasCursor.Type;
+// 一覧を見直す間隔。取り込みの間隔（1 分）ごとに数十ページを取り直すと、Slack の回数の上限を使い切るため
+const CANVAS_CHECK_MINUTES = 60;
+// 議事録は長いので、ほかの事実より多く持つ（To-do の手がかりにするのは、決めたこと・やることの段落のため）
+const CANVAS_BODY_CHARS = 4000;
+const CANVAS_MAX_PAGES = 10;
+const isoOf = (seconds: number) => DateTime.formatIso(DateTime.makeUnsafe(seconds * 1000));
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " };
+/** canvas の HTML を、行を保った文字にする（段落・見出し・項目・改行で行を分け、タグを外して文字参照を戻す） */
+export const canvasText = (html: string) =>
+  html
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>|<\/(p|h[1-6]|li|div|tr|blockquote|pre)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_match, name: string) => ENTITIES[name] ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .join("\n");
+
+/** canvas 1 つを、Source を知らない事実の形にする。種類と huddle の時刻は、API の項目からアプリが書く（題と本文は外の人が書いたもの） */
+export function slackCanvasObserved(origin: string, canvas: SlackCanvas, body: string): Observed {
+  return {
+    externalId: `canvas:${canvas.id}`,
+    uri: `${origin}/canvases/${canvas.id}`,
+    url: canvas.permalink === "" ? null : canvas.permalink,
+    stream: SLACK_CANVAS_STREAM,
+    snapshot: {
+      title: canvas.title === "" ? "Slack の canvas" : canvas.title,
+      author: null,
+      fact: {
+        trusted: [
+          { key: "種類", value: canvas.huddle === null ? "Slack の canvas" : "huddle の議事録" },
+          ...(canvas.huddle === null ? [] : [{ key: "huddle の時刻", value: `${isoOf(canvas.huddle.start)} 〜 ${isoOf(canvas.huddle.end)}` }]),
+        ],
+        body: body.slice(0, CANVAS_BODY_CHARS),
+      },
+      sourceUpdatedAt: isoOf(canvas.updated),
+    },
+  };
+}
+
+/**
+ * 自分が入っている会話に共有された canvas（huddle の議事録を含む）を取り、更新されたものを事実として届ける（ADR-0010 の追記）。
+ * 一覧の見直しは 1 時間に 1 回。直近 14 日に作られたものを見て、最初の取り込みでは直近 3 日に更新されたものだけを届ける。窓から外れたものは消えたにしない
+ */
+export const fetchSlackCanvas = (origin: string, cursor: CanvasCursor | null) =>
+  Effect.gen(function* () {
+    const client = yield* SlackClient;
+    const now = yield* DateTime.now;
+    const nowSeconds = DateTime.toEpochMillis(now) / 1000;
+    if (cursor !== null && nowSeconds - DateTime.toEpochMillis(DateTime.makeUnsafe(cursor.checkedAt)) / 1000 < CANVAS_CHECK_MINUTES * 60) {
+      return { changes: [] as ObservedChange[], nextCursor: cursor };
+    }
+    const windowFrom = nowSeconds - LOOKBACK_DAYS * 86400;
+    const firstRunFrom = cursor === null ? nowSeconds - FIRST_RUN_DAYS * 86400 : Number.NEGATIVE_INFINITY;
+    const mine = yield* client.myConversationIds;
+    // 共有チャンネルの canvas は、どのワークスペースから探しても出るので、ID で 1 つにまとめる
+    const files = new Map<string, SlackCanvas>();
+    for (const teamId of yield* client.canvasTeams) {
+      for (let page = 1; page <= CANVAS_MAX_PAGES; page++) {
+        const result = yield* client.canvases({ tsFrom: Math.floor(windowFrom), page, teamId });
+        for (const file of result.files) if (!files.has(file.id)) files.set(file.id, file);
+        if (page >= result.pages) break;
+      }
+    }
+    const previous = cursor?.updated ?? {};
+    const updated: Record<string, number> = {};
+    // 窓から外れたものも覚えておく（また一覧に出たときに、新しく届いたと取り違えないため）
+    for (const [id, at] of Object.entries(previous)) if (at >= windowFrom) updated[id] = at;
+    const changes: ObservedChange[] = [];
+    for (const canvas of files.values()) {
+      if (!canvas.conversations.some((id) => mine.has(id))) continue;
+      updated[canvas.id] = canvas.updated;
+      if (previous[canvas.id] === canvas.updated || canvas.updated < firstRunFrom) continue;
+      const html = canvas.downloadUrl === null ? Option.none<string>() : yield* client.canvasContent(canvas.downloadUrl);
+      changes.push({ kind: "upserted", item: slackCanvasObserved(origin, canvas, Option.match(html, { onNone: () => "", onSome: canvasText })) });
+    }
+    return { changes, nextCursor: { checkedAt: DateTime.formatIso(now), updated } satisfies CanvasCursor };
+  });
+
 const decodeOption = <A>(schema: Schema.Codec<A, unknown>) => Schema.decodeUnknownOption(schema as Schema.Codec<A, unknown>);
 
 /** To-do・Saved のカーソル（null: まだ一度も取り込んでいない・none: 読めない） */
@@ -237,6 +382,12 @@ const inboxCursorOf = (cursor: unknown): Option.Option<InboxCursor | null> => {
  */
 export const fetchSlack = (origin: string, workspace: string, stream: string, cursor: unknown, others: ReadonlyMap<string, unknown>) =>
   Effect.gen(function* () {
+    if (stream === SLACK_CANVAS_STREAM) {
+      const previous = cursor === null ? Option.some(null) : decodeOption(CanvasCursor)(cursor);
+      if (Option.isNone(previous)) return yield* new SlackCursorUnreadableError();
+      const canvases = yield* fetchSlackCanvas(origin, previous.value);
+      return { changes: canvases.changes, nextCursor: canvases.nextCursor as unknown };
+    }
     if (stream === SLACK_SAVED_STREAM) {
       const previous = savedCursorOf(cursor);
       if (Option.isNone(previous)) return yield* new SlackCursorUnreadableError();

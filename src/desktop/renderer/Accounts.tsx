@@ -193,7 +193,9 @@ function AccountItem(props: { account: AccountView; onCommand: OnCommand; onReco
                 </p>
                 <p className="ui-sub">
                   {named(sync, "を ")}
-                  {sync.failure.failures} 回続けて取り込めていません（{sync.failure.reason}）。しばらくすると、もう一度取りに行きます
+                  {sync.failure.failures} 回続けて取り込めていません（{sync.failure.reason}
+                  {sync.failure.code === null ? "" : `: ${sync.failure.code}`}）。
+                  {sync.failure.recovers === "待てば直る" ? "しばらくすると、もう一度取りに行きます" : "待っても直らないかもしれません。続くときは、アプリの直しが要ります"}
                 </p>
               </div>
             )}
@@ -235,7 +237,7 @@ function AccountItem(props: { account: AccountView; onCommand: OnCommand; onReco
         ) : (
           <Menu
             label={`${account.label}の操作`}
-            items={[...(source === "github" ? [{ label: "取り込む範囲を変える", onSelect: props.onScope }] : []), { label: "外す", tone: "danger" as const, onSelect: props.onRemove }]}
+            items={[...(source === "github" || account.canvas !== null ? [{ label: "取り込む範囲を変える", onSelect: props.onScope }] : []), { label: "外す", tone: "danger" as const, onSelect: props.onRemove }]}
           />
         )}
       </div>
@@ -589,9 +591,33 @@ function RepositoryScope(props: { mode: "all" | "selected"; text: string; onMode
   );
 }
 
+/** Slack で取り込むもの。To-do・Saved とメンション・DM・返信は Task のもとなのでいつも取り込み、canvas だけを選べる（account.spec の changeScope） */
+function SlackStreams(props: { canvas: boolean; onCanvas: (canvas: boolean) => void }) {
+  return (
+    <fieldset className="ui-choices">
+      <legend className="ui-field-legend">取り込むもの</legend>
+      <label className="ui-choice ui-choice--plain">
+        <input type="checkbox" checked disabled />
+        <span className="ui-stack-4">
+          <span className="ui-list-title">To-do・Saved（自分で残したメッセージ）と、メンション・DM・返信</span>
+          <span className="ui-sub">いつも取り込みます</span>
+        </span>
+      </label>
+      <label className="ui-choice ui-choice--plain">
+        <input type="checkbox" checked={props.canvas} onChange={(event) => props.onCanvas(event.target.checked)} />
+        <span className="ui-stack-4">
+          <span className="ui-list-title">自分が入っている会話に共有された canvas（huddle の議事録を含む）</span>
+          <span className="ui-sub">To-do の手がかりになりますが、ワークスペースによっては取れません（Enterprise Grid など）</span>
+        </span>
+      </label>
+    </fieldset>
+  );
+}
+
 function ScopeAndName(props: { connection: Connection; onCommand: OnCommand; onAccount: OnAccount; onDone: () => void; onBack: () => void; onClose: () => void }) {
   const { connection } = props;
   const [label, setLabel] = useState(connection.suggestedLabel);
+  const [canvas, setCanvas] = useState(true);
   const [mode, setMode] = useState<"all" | "selected">("all");
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -608,7 +634,13 @@ function ScopeAndName(props: { connection: Connection; onCommand: OnCommand; onA
   }, [mode]);
   const add = async () => {
     setAdding(true);
-    const result = await props.onCommand({ _tag: "FinishAddAccount", pendingId: connection.pendingId, label: label.trim(), repositories: connection.source === "github" && mode === "selected" ? patterns : null });
+    const result = await props.onCommand({
+      _tag: "FinishAddAccount",
+      pendingId: connection.pendingId,
+      label: label.trim(),
+      repositories: connection.source === "github" && mode === "selected" ? patterns : null,
+      ...(connection.source === "slack" ? { canvas } : {}),
+    });
     setAdding(false);
     if (result === null) props.onDone();
     else setProblem(result);
@@ -656,6 +688,7 @@ function ScopeAndName(props: { connection: Connection; onCommand: OnCommand; onA
           }
         />
       )}
+      {connection.source === "slack" && <SlackStreams canvas={canvas} onCanvas={setCanvas} />}
       <p className="ui-sub">{FIRST_SYNC[connection.source]}</p>
       {problem !== null && <InlineProblem text={problem} />}
     </ModalDialog>
@@ -682,7 +715,13 @@ function SameAccount(props: { connection: Connection; accounts: ReadonlyArray<Ac
   if (same.status === "外した") {
     const restore = async () => {
       // 前に決めていた範囲のまま戻す（戻すときに範囲を聞き直さない）
-      const result = await props.onCommand({ _tag: "FinishAddAccount", pendingId: connection.pendingId, label: connection.suggestedLabel, repositories: existing?.repositories ?? null });
+      const result = await props.onCommand({
+        _tag: "FinishAddAccount",
+        pendingId: connection.pendingId,
+        label: connection.suggestedLabel,
+        repositories: existing?.repositories ?? null,
+        ...(existing?.canvas == null ? {} : { canvas: existing.canvas }),
+      });
       if (result === null) props.onDone();
       else setProblem(result);
     };
@@ -807,7 +846,64 @@ function Reconnect(props: { account: AccountView; onCommand: OnCommand; onClose:
   );
 }
 
+function SlackScopeDialog(props: { account: AccountView; onCommand: OnCommand; onAccount: OnAccount; onClose: () => void }) {
+  const { account } = props;
+  const before = account.canvas !== false;
+  const [canvas, setCanvas] = useState(before);
+  const [removedFacts, setRemovedFacts] = useState(0);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const latest = useRef(0);
+  useEffect(() => {
+    if (canvas === before) return setRemovedFacts(0);
+    // 入れ替えているあいだに届いた古い答えで、新しい数を上書きしない
+    const request = ++latest.current;
+    void props.onAccount({ _tag: "ScopePreview", id: account.id, repositories: null, canvas }).then((reply) => {
+      if (request !== latest.current) return;
+      if (reply.ok && reply.value._tag === "ScopePreview") setRemovedFacts(reply.value.removedFacts);
+      else if (!reply.ok) setProblem(reply.reason);
+    });
+  }, [canvas]);
+  const narrows = before && !canvas;
+  const save = async () => {
+    setSaving(true);
+    const result = await props.onCommand({ _tag: "ChangeAccountScope", id: account.id, repositories: null, canvas });
+    setSaving(false);
+    if (result === null) props.onClose();
+    else setProblem(result);
+  };
+  return (
+    <ModalDialog
+      title={`${account.label} の取り込む範囲`}
+      wide
+      onClose={props.onClose}
+      footer={
+        <Footer back={{ label: "やめる", onClick: props.onClose }}>
+          <Button tone={narrows ? "danger" : "primary"} disabled={saving || canvas === before} onClick={() => void save()}>
+            {narrows ? "範囲を狭める" : "範囲を変える"}
+          </Button>
+        </Footer>
+      }
+    >
+      <SlackStreams canvas={canvas} onCanvas={setCanvas} />
+      {narrows && (
+        <div className="ui-consequence">
+          <p className="ui-list-title">canvas の事実 {removedFacts} 件を、範囲の外として消します</p>
+          <p className="ui-sub">canvas の取り込みをやめます。それを事実に持つ Task は残ります（その事実だけが外れます）。canvas を戻すと、直近 3 日に更新されたものから取り込み直します</p>
+        </div>
+      )}
+      {!before && canvas && <p className="ui-sub">canvas の取り込みを始めます。初めは、直近 3 日に更新されたものだけを取り込みます</p>}
+      {problem !== null && <InlineProblem text={problem} />}
+    </ModalDialog>
+  );
+}
+
 function ScopeDialog(props: { account: AccountView; onCommand: OnCommand; onAccount: OnAccount; onClose: () => void }) {
+  if (props.account.canvas !== null) return <SlackScopeDialog {...props} />;
+  return <RepositoryScopeDialog {...props} />;
+}
+
+function RepositoryScopeDialog(props: { account: AccountView; onCommand: OnCommand; onAccount: OnAccount; onClose: () => void }) {
   const { account } = props;
   const [mode, setMode] = useState<"all" | "selected">(account.repositories === null ? "all" : "selected");
   const [text, setText] = useState((account.repositories ?? []).join("\n"));

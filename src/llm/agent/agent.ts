@@ -5,28 +5,14 @@ import { AgentOutcome, TaskMaterial } from "../shared/materials.js";
 
 // agent-run.spec・agent-thread.spec の Agent Run を、Agent（Claude Code・Codex など）に頼む口
 
-export const AgentRunKind = Schema.Literals(["質問に答える", "Action Item をやる（読むだけ）", "Action Item をやる（直す）", "依存の更新を調べる", "PR を直す", "コンフリクトを直す"]);
-export type AgentRunKind = typeof AgentRunKind.Type;
-
 /**
- * 渡す道具の段（ADR-0012・ADR-0013・ADR-0023）。外へ書き込む段はない（Agent は外へ書き込まない。書き込みは Approval を通してアプリが行う）。
- * - 読むだけ: 読む・探す・Web・gws と gh の読むだけのコマンド
- * - 直す: 作業場所のファイルの読み書きと、sandbox の中の Bash。外の API の認証情報・Web・gws・gh は渡さない
+ * Agent に頼む作業 1 回。作業の種類や道具の段は持たない（依頼は 1 つ、渡す道具も 1 種類。ADR-0027）。
+ * 外へ書き込む道具はない（Bash に認証情報を渡さない。書き込みは Approval を通してアプリが行う）
  */
-export const AgentTools = Schema.Literals(["読むだけ", "直す"]);
-export type AgentTools = typeof AgentTools.Type;
-
-const FIXES: ReadonlyArray<AgentRunKind> = ["PR を直す", "コンフリクトを直す", "Action Item をやる（直す）"];
-
-/** 作業の種類から道具の段が決まる（呼ぶ側に選ばせない） */
-export const toolsFor = (kind: AgentRunKind): AgentTools => (FIXES.includes(kind) ? "直す" : "読むだけ");
-
 export const AgentRunRequest = Schema.Struct({
   runId: Schema.String,
-  kind: AgentRunKind,
-  tools: AgentTools,
-  /** 作業場所（直すときは必須。会話は作業場所に結び付くので、続けるときは同じ場所） */
-  workspace: Schema.NullOr(Schema.String),
+  /** Task の作業場所（会話は作業場所に結び付くので、続けるときは同じ場所） */
+  workspace: Schema.String,
   /** 続ける会話（Agent Thread の session）。新しく始めるなら null */
   sessionId: Schema.NullOr(Schema.String),
   task: TaskMaterial,
@@ -34,10 +20,7 @@ export const AgentRunRequest = Schema.Struct({
   request: Schema.String,
   /** Action Item から始めるときの、その Action Item */
   item: Schema.NullOr(Schema.Struct({ id: Schema.String, title: Schema.String })),
-}).check(
-  Schema.makeFilter((request) => request.tools === toolsFor(request.kind) || "作業の種類と道具の段が合わない"),
-  Schema.makeFilter((request) => request.tools === "読むだけ" || request.workspace !== null || "直すときは作業場所が要る"),
-);
+});
 export type AgentRunRequest = typeof AgentRunRequest.Type;
 
 /** 作業中に起きたこと。終わった・やめたのどちらかで終わる */

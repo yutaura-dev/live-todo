@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option, Redacted } from "effect";
-import { type AiCredential, type AiModel, type AiProblem, type AiSettings, type AiUse, configure, reject } from "../../../domain/ai-settings/ai-settings.js";
+import { type AiCredential, type AiModel, type AiProblem, type AiSettings, type AiUse, configure, describeYourself, reject } from "../../../domain/ai-settings/ai-settings.js";
 import type { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { AiSettingsStore } from "../../../store/ai-settings-store.js";
 import type { AiSettingsView, Reply } from "../../shared/api.js";
@@ -45,6 +45,7 @@ const viewOf = (vault: SecretVault["Service"], endpoints: AiEndpoints["Service"]
   Effect.gen(function* () {
     return {
       status: settings.status,
+      profile: settings.profile ?? "",
       problem: settings.problem,
       uses: {
         decisions: yield* useView(vault, endpoints, settings, "decisions"),
@@ -63,6 +64,8 @@ export class AiSettingsService extends Context.Service<
   {
     view(): Effect.Effect<AiSettingsView>;
     configure(use: AiUse, input: AiConfigureInput): Effect.Effect<Reply<AiSettingsView>>;
+    /** あなたについてを書き直す（ai-settings.spec の describeYourself） */
+    describeYourself(text: string): Effect.Effect<Reply<AiSettingsView>>;
     /** アプリが AI 設定を変えたこと（認証が通らなくて使えないにした）を画面に知らせる */
     onChanged(listener: () => void): Effect.Effect<void>;
   }
@@ -182,6 +185,13 @@ export class AiSettingsService extends Context.Service<
       return AiSettingsService.of({
         view: () => Effect.flatMap(store.load(), (settings) => viewOf(vault, endpoints, settings)),
         configure: configureUse,
+        describeYourself: (text) =>
+          Effect.gen(function* () {
+            const described = yield* describeYourself(yield* store.load(), { kind: "user" }, text).pipe(Effect.result);
+            if (described._tag === "Failure") return { ok: false, reason: described.failure.reason } as const;
+            yield* store.save(described.success);
+            return { ok: true, value: yield* viewOf(vault, endpoints, described.success) } as const;
+          }),
         onChanged: (listener) => Effect.sync(() => void listeners.push(listener)),
       });
     }),

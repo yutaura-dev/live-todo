@@ -1,0 +1,92 @@
+/* 振り分け待ちの推移（RoutingTrend.tsx）だけで使う。色は wireframe.css の変数だけを使う */
+.wf-trend {
+  display: grid;
+  gap: 4px;
+  inline-size: max-content;
+}
+
+.wf-trend-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.wf-trend-caption {
+  color: var(--wf-sub);
+  font-size: 12px;
+}
+
+.wf-trend-windows {
+  display: inline-flex;
+  border: var(--wf-line) solid var(--wf-line-color);
+  border-radius: 4px;
+}
+
+.wf-trend-window {
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--wf-sub);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wf-trend-window + .wf-trend-window {
+  border-inline-start: var(--wf-line) solid var(--wf-line-color);
+}
+
+.wf-trend-window--on {
+  background: var(--wf-accent);
+  color: var(--wf-bg);
+  font-weight: 700;
+}
+
+.wf-trend-figure {
+  display: grid;
+  grid-template-columns: auto 320px;
+  gap: 4px 8px;
+  margin: 0;
+}
+
+.wf-trend-axis-y {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--wf-sub);
+  font-size: 12px;
+  text-align: end;
+}
+
+.wf-trend-axis-x {
+  display: flex;
+  grid-column: 2;
+  justify-content: space-between;
+  color: var(--wf-sub);
+  font-size: 12px;
+}
+
+.wf-trend-svg {
+  background: var(--wf-surface);
+}
+
+.wf-trend-base {
+  stroke: var(--wf-line-color);
+}
+
+.wf-trend-line {
+  fill: none;
+  stroke: var(--wf-text);
+  stroke-width: 1.5;
+}
+
+.wf-trend-unknown {
+  fill: var(--wf-bg);
+  opacity: 0.7;
+}
+
+.wf-trend-board {
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  gap: 24px;
+}

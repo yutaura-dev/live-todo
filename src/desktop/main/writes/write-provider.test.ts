@@ -76,9 +76,11 @@ const pushWith = (run: AgentRun, version: string | null) => {
   const workspace = Layer.succeed(
     FixWorkspace,
     FixWorkspace.of({
-      prepare: () => Effect.die("呼ばない"),
+      pathOf: () => "/w",
+      checkout: () => Effect.die("呼ばない"),
       commit: () => Effect.die("呼ばない"),
       push: (fix, token) => Effect.sync(() => void pushed.push({ commitSha: fix.commitSha, token })),
+      openPullRequest: () => Effect.die("呼ばない"),
     }),
   );
   const docs = DocumentStore.layer.pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
@@ -126,7 +128,7 @@ describe("直した内容の push を書き込む前の確かめ（承認した�
 
 const mergeWith = (status: number) => {
   const docs = DocumentStore.layer.pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
-  const workspace = Layer.succeed(FixWorkspace, FixWorkspace.of({ prepare: () => Effect.die("呼ばない"), commit: () => Effect.die("呼ばない"), push: () => Effect.die("呼ばない") }));
+  const workspace = Layer.succeed(FixWorkspace, FixWorkspace.of({ pathOf: () => "/w", checkout: () => Effect.die("呼ばない"), commit: () => Effect.die("呼ばない"), push: () => Effect.die("呼ばない"), openPullRequest: () => Effect.die("呼ばない") }));
   const client = () => Layer.succeed(GitHubClient, gitHubClientStub({ mergePullRequest: () => Effect.fail(new GitHubRequestError({ message: "断られた", status })) }));
   const layer = WriteProvider.live({ client }).pipe(Layer.provide(SecretVault.memory({ LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "tok" })), Layer.provideMerge(Layer.mergeAll(docs, workspace)));
   return Effect.gen(function* () {
@@ -146,5 +148,92 @@ describe("merge でトークンが通らないと分かったら、アカウン�
   it.effect("403 はトークンは通っていて権限が足りないだけなので、アカウントはつないでいるのまま", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* mergeWith(403), { kind: "権限が足りない", account: { status: "つないでいる", problem: null } });
+    }));
+});
+
+
+const REPO = "github://me@github.com/acme/app";
+const CHANGE = { repository: "acme/app", cwd: "/w/t1/repos/acme/app", ref: "main", sha: "base1", pullRequest: null, commitSha: "c9", diff: "diff --git a/x b/x", files: ["x"] };
+const openWith = (run: AgentRun, version: string | null, subjectUri = REPO) => {
+  const opened: Array<{ fix: unknown; pull: { branch: string; title: string; body: string }; token: string }> = [];
+  const workspace = Layer.succeed(
+    FixWorkspace,
+    FixWorkspace.of({
+      pathOf: () => "/w",
+      checkout: () => Effect.die("呼ばない"),
+      commit: () => Effect.die("呼ばない"),
+      push: () => Effect.die("呼ばない"),
+      openPullRequest: (fix, pull, token) => Effect.sync(() => (opened.push({ fix, pull, token }), "https://github.com/acme/app/pull/77")),
+    }),
+  );
+  const docs = DocumentStore.layer.pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+  const layer = WriteProvider.live().pipe(Layer.provide(SecretVault.memory({ LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "tok" })), Layer.provideMerge(Layer.mergeAll(docs, workspace)));
+  return Effect.gen(function* () {
+    yield* accounts.save({ id: "github-work", status: "つないでいる", origin: "github://me@github.com", label: "会社", scope: { kind: "github", secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN", login: "me", teams: [] }, problem: null });
+    yield* agentRuns.save(run);
+    const provider = yield* WriteProvider;
+    const inspection = yield* provider.inspect(subjectUri, "github.pull_request.draft", { runId: run.id, repository: "acme/app" });
+    const outcome = yield* provider.execute(subjectUri, "github.pull_request.draft", { runId: run.id, repository: "acme/app" }, version);
+    return { inspection, outcome, opened };
+  }).pipe(Effect.provide(layer));
+};
+const changedRun = (overrides: Partial<AgentRun> = {}) => doneRun({ id: "0b6c2f1e-8d3a", subjectUri: null, fix: undefined, request: "DLv2 の分岐を消す", result: "分岐を消した", changes: [CHANGE], ...overrides });
+
+describe("直した内容で draft の PR を作る（PR のない Task でも直せるように。ADR-0027）", () => {
+  it.effect("書き込む前に、どのリポジトリのどのブランチに、どの変更で PR を作るかを見せ、版は直した commit にする", () =>
+    Effect.gen(function* () {
+      const { inspection } = yield* openWith(changedRun(), "c9");
+      assert.deepStrictEqual([inspection.ready, inspection.version, inspection.detail], ["書き込める", "c9", "diff --git a/x b/x"]);
+      assert.include(inspection.summary, "acme/app");
+      assert.include(inspection.summary, "main");
+      assert.include(inspection.summary, "live-todo/0b6c2f1e");
+    }));
+
+  it.effect("承認されたら、作業ごとの新しいブランチに push して draft の PR を作る（題は頼んだこと、本文は作業の答え）", () =>
+    Effect.gen(function* () {
+      const { outcome, opened } = yield* openWith(changedRun(), "c9");
+      assert.deepStrictEqual(outcome, { ok: true });
+      assert.deepStrictEqual(opened.map((o) => [o.fix, o.pull.branch, o.pull.title, o.token]), [
+        [{ cwd: CHANGE.cwd, repository: "acme/app", headRef: "main", headSha: "base1", commitSha: "c9" }, "live-todo/0b6c2f1e", "DLv2 の分岐を消す", "tok"],
+      ]);
+      assert.include(opened[0]!.pull.body, "分岐を消した");
+    }));
+
+  it.effect("承認した版が、直した commit と違えば作らない（見せたものと違う変更を出さない）", () =>
+    Effect.gen(function* () {
+      const { outcome, opened } = yield* openWith(changedRun(), "other");
+      assert.deepStrictEqual([outcome.ok, opened], [false, []]);
+    }));
+
+  it.effect("書き込み先のリポジトリと、直したリポジトリが違えば作らない", () =>
+    Effect.gen(function* () {
+      const { inspection, outcome, opened } = yield* openWith(changedRun(), "c9", "github://me@github.com/acme/other");
+      assert.deepStrictEqual([inspection.ready, outcome.ok, opened], ["書き込めない", false, []]);
+    }));
+
+  it.effect("終わっていない作業の変更では作らない", () =>
+    Effect.gen(function* () {
+      const { outcome, opened } = yield* openWith(changedRun({ status: "やっている" }), "c9");
+      assert.deepStrictEqual([outcome.ok, opened], [false, []]);
+    }));
+});
+
+describe("PR のブランチを取り出して直した内容の push（依頼から直したもの）", () => {
+  it.effect("直したリポジトリ・PR が書き込み先と合えば、取り出したときの head と比べてから push する", () =>
+    Effect.gen(function* () {
+      const run = doneRun({ subjectUri: null, fix: undefined, changes: [{ ...CHANGE, ref: "fix-login", sha: "head1", pullRequest: 42, commitSha: "c2" }] });
+      const pushed: Array<{ commitSha: string }> = [];
+      const workspace = Layer.succeed(
+        FixWorkspace,
+        FixWorkspace.of({ pathOf: () => "/w", checkout: () => Effect.die("呼ばない"), commit: () => Effect.die("呼ばない"), push: (fix) => Effect.sync(() => void pushed.push({ commitSha: fix.commitSha })), openPullRequest: () => Effect.die("呼ばない") }),
+      );
+      const docs = DocumentStore.layer.pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
+      const layer = WriteProvider.live().pipe(Layer.provide(SecretVault.memory({ LIVE_TODO_SECRET_GITHUB_WORK_TOKEN: "tok" })), Layer.provideMerge(Layer.mergeAll(docs, workspace)));
+      const outcome = yield* Effect.gen(function* () {
+        yield* accounts.save({ id: "github-work", status: "つないでいる", origin: "github://me@github.com", label: "会社", scope: { kind: "github", secret: "LIVE_TODO_SECRET_GITHUB_WORK_TOKEN", login: "me", teams: [] }, problem: null });
+        yield* agentRuns.save(run);
+        return yield* (yield* WriteProvider).execute(PR, "github.push", { runId: run.id, repository: "acme/app" }, "head1");
+      }).pipe(Effect.provide(layer));
+      assert.deepStrictEqual([outcome, pushed], [{ ok: true }, [{ commitSha: "c2" }]]);
     }));
 });

@@ -1,4 +1,6 @@
+import { Effect } from "effect";
 import type { PlanGroup } from "../../domain/plan/plan.js";
+import type { SourceItemStore } from "../../store/source-item-store.js";
 import type { SourceItem } from "../../domain/source-item/source-item.js";
 import type { Task } from "../../domain/task/task.js";
 import type { FactContent, FactMaterial, PlanLine, TaskMaterial } from "../../llm/shared/materials.js";
@@ -8,18 +10,58 @@ import type { FactView } from "../shared/api.js";
 
 export const sourceOf = (uri: string) => uri.split("://")[0] ?? "";
 
+/**
+ * アプリが書いた行どうしから導ける事情を、AI に渡す行として書き添える（判定が、行どうしの組み合わせを読み落とすため）。
+ * 外の人が書いた本文からは導かない（書けば判定を動かせてしまうため）
+ */
+function derivedLines(trusted: ReadonlyArray<{ readonly key: string; readonly value: string }>): string[] {
+  const value = (key: string) => trusted.find((line) => line.key === key)?.value;
+  const state = value("状態");
+  // マージ済み・閉じた PR に残ったレビュー依頼は、もう誰も待っていない（依頼が外されずに残るだけ）
+  if ((state === "マージ済み" || state === "閉じた") && value("あなたへのレビュー依頼")?.startsWith("あり") === true) return [`あなたのレビューを待っているか: いいえ（PR はもう${state}）`];
+  return [];
+}
+
 export function factContentOf(item: SourceItem): FactContent {
   const kind = item.latest.fact.trusted.find((line) => line.key === "種類")?.value ?? "";
   return {
     source: sourceOf(item.uri),
     kind,
     title: item.latest.title,
-    appLines: item.latest.fact.trusted.map((line) => `${line.key}: ${line.value}`),
+    appLines: [...item.latest.fact.trusted.map((line) => `${line.key}: ${line.value}`), ...derivedLines(item.latest.fact.trusted)],
     external: item.latest.fact.body === "" ? [] : [{ author: item.latest.author ?? "", at: item.latest.sourceUpdatedAt, text: item.latest.fact.body }],
   };
 }
 
 export const factMaterialOf = (item: SourceItem): FactMaterial => ({ ...factContentOf(item), id: item.id, url: item.url });
+
+/** 自分で To-do・Saved にした事実か（アプリが書いた行で見分ける。どの Source でも、自分で残したものは同じに扱う） */
+export const isSelfSaved = (item: SourceItem) => item.latest.fact.trusted.some((line) => line.key === "あなたが残した" && line.value === "あり");
+
+/** 自分で残した To-do・Saved を、もう完了にしたか（routing.spec: 完了にしたものからは新しい Task を作らない） */
+export const isCompletedSaved = (item: SourceItem) => isSelfSaved(item) && item.latest.fact.trusted.some((line) => line.key === "状態" && line.value === "完了にした");
+
+const NEARBY_HOURS = 1;
+const NEARBY_LIMIT = 10;
+
+/**
+ * 自分で残した事実の前後 1 時間に、Source で作られた・変わったほかの事実（近い順に上限まで）。何のための To-do かの手がかりにする参考で、Task には紐づけない（routing.spec）。
+ * 残した時刻が分からなければ、探さない
+ */
+export const nearbyFactsOf = (store: SourceItemStore["Service"], item: SourceItem) =>
+  Effect.gen(function* () {
+    const at = item.latest.sourceUpdatedAt;
+    if (at === null || !isSelfSaved(item)) return [] as FactMaterial[];
+    const center = Date.parse(at);
+    const hour = NEARBY_HOURS * 3600 * 1000;
+    const found = yield* store.changedAtSourceBetween(new Date(center - hour).toISOString(), new Date(center + hour).toISOString());
+    const distance = (other: SourceItem) => Math.min(...other.history.flatMap((entry) => (entry.sourceAt === null ? [] : [Math.abs(Date.parse(entry.sourceAt) - center)])));
+    return found
+      .filter((other) => other.id !== item.id)
+      .toSorted((a, b) => distance(a) - distance(b))
+      .slice(0, NEARBY_LIMIT)
+      .map(factMaterialOf);
+  });
 
 /**
  * 計画のうち、まだ済んでいない Action Item と完了条件だけを渡す（routing.spec 判定 2 の入力）。済んだ完了条件も渡すのは、完了条件をもう満たしたかを問いの側が読むため。
@@ -39,7 +81,7 @@ export function planLinesOf(plan: PlanGroup | null): PlanLine[] {
   return walk(plan, 0);
 }
 
-export const taskMaterialOf = (task: Task, facts: ReadonlyArray<SourceItem> = []): TaskMaterial => ({
+export const taskMaterialOf = (task: Task, facts: ReadonlyArray<SourceItem> = [], options: { readonly withUrls?: boolean } = {}): TaskMaterial => ({
   id: task.id,
   title: task.title,
   brief: task.brief ?? "",
@@ -48,7 +90,7 @@ export const taskMaterialOf = (task: Task, facts: ReadonlyArray<SourceItem> = []
   due: task.due,
   blocksOthers: task.blocksOthers,
   plan: planLinesOf(task.plan),
-  facts: facts.map((fact) => ({ id: fact.id, source: sourceOf(fact.uri), kind: factContentOf(fact).kind, title: fact.latest.title })),
+  facts: facts.map((fact) => ({ id: fact.id, source: sourceOf(fact.uri), kind: factContentOf(fact).kind, title: fact.latest.title, ...(options.withUrls === true ? { url: fact.url } : {}) })),
 });
 
 /** 画面に見せる事実（本文は出さず、アプリが書いた行だけ） */

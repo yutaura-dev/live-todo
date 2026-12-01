@@ -125,6 +125,28 @@ describe("Slack のメンション・DM・スレッドの返信の取り込み",
       assert.notInclude(slack.queries.join(" "), "<!here>");
     }));
 
+  it.effect("グループへのメンションの検索に出ても、本文にそのグループへのメンションがなければ取り込まない（検索が条件を絞らずに、関係ない投稿まで返すことがあるため）", () =>
+    Effect.gen(function* () {
+      const client = slackClientStub({
+        authTest: Effect.succeed({ userId: ME, user: "me", team: "Home" }),
+        myUserGroups: () => Effect.succeed([{ id: "S1", handle: "dev" }]),
+        searchMessages: (query) =>
+          Effect.succeed(
+            query.startsWith("<!subteam^S1>")
+              ? { total: 2, pages: 1, matches: [msg({ ts: "1.0", text: "<!subteam^S1|@dev> 確認を" }), msg({ ts: "2.0", text: "関係ない投稿" })] }
+              : { total: 0, pages: 1, matches: [] },
+          ),
+      });
+      const binding = yield* makeSlackInboxBinding({ accountId: "home", workspace: "home.slack.com" }).pipe(Effect.provideService(SlackClient, client));
+
+      const { changes } = yield* binding.adapter.fetchChanges(null);
+
+      assert.deepStrictEqual(
+        changes.map((change) => (change.kind === "upserted" ? change.item.externalId : "")),
+        ["C1:1.0"],
+      );
+    }));
+
   it.effect("変わったものだけを変化として返し、タイトルはチャンネル名つきの読める 1 行にする", () =>
     Effect.gen(function* () {
       const slack = recording([]);

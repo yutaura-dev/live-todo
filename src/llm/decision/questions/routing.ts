@@ -12,14 +12,14 @@ const TRUST = "入力のうち appLines は live-todo が書いた信頼でき�
 /** 判定 1 の手前: この事実は、自分に何か作業を求めているか。低ければ、事実として持つだけにして Generation（作業の切り出し）を呼ばない */
 export const factRequestsWorkQuestion = defineQuestion({
   purpose: "routing.fact-requests-work",
-  version: 2,
+  version: 4,
   input: Schema.Struct({ fact: FactContent }),
   decisions: () => ({
     requestsWork: Decision.probability({
-      instructions: `この事実（Source Item）は、ユーザー本人に何かの作業（返信・レビュー・作業・判断・手続き）を求めているか。${TRUST}`,
+      instructions: `この事実（Source Item）は、ユーザー本人に何かの作業（返信・レビュー・作業・判断・手続き）を求めているか。アプリが書いた行に「あなたの〜での名前」「あなたのメールアドレス」「あなたについて」があれば、それがユーザー本人で、名指し・宛先・担当がほかの人なら、ほかの人への依頼として読む。${TRUST}`,
       criteria: {
         true: "ユーザー本人が何かをする必要がある（明示の依頼文がなくても、招待への返事・PR の取り込み・申請の承認のように、本人の対応を待っているものを含む）",
-        false: "知らせ・共有だけ、ほかの人への依頼、すでに済んでいる",
+        false: "知らせ・共有だけ、ほかの人への依頼（本人は cc・Cc・念のための共有）、すでに済んでいる",
       },
     }),
   }),
@@ -28,14 +28,14 @@ export const factRequestsWorkQuestion = defineQuestion({
 /** 判定 1: この事実は、候補の Task の事実か（候補ごと。緩めに紐づける） */
 export const factBelongsToTaskQuestion = defineQuestion({
   purpose: "routing.fact-belongs-to-task",
-  version: 2,
+  version: 5,
   input: Schema.Struct({ fact: FactMaterial, task: TaskMaterial }),
   decisions: () => ({
     belongs: Decision.probability({
-      instructions: `この事実（fact）は、この Task（task）を進める・終えるための事実か。同じ件の続き・同じ相手との同じ用件・Task の計画に関わる知らせなら当てはまる。${TRUST}`,
+      instructions: `この事実（fact）は、この Task（task）の件そのものについての事実か。同じ件の続き・同じ相手との同じ用件・Task が扱う対象（task.facts のもの）が変わった・済んだという知らせなら当てはまる。大勢あての告知や、同じ場所・同じ人・同じリポジトリからの別の話は、Task の作業に影響しそうに見えても、この Task の件を扱っていなければ当てはまらない。言葉が Task の今の状況と噛み合って見えても、何の件かが書かれていない別の会話の書き込みは当てはまらない。${TRUST}`,
       criteria: {
-        true: "この Task の事実である（ユーザー本人の作業が要るかは問わない。その件が済んだ・不要になった・取りやめになったという知らせも含む）",
-        false: "この Task とは別の用件",
+        true: "この Task の件そのものの事実である（ユーザー本人の作業が要るかは問わない。その件が済んだ・不要になった・取りやめになったという知らせも含む）",
+        false: "この Task とは別の用件（同じ場所・同じ人・同じリポジトリからでも、別の話や大勢あての告知）",
       },
     }),
   }),
@@ -73,12 +73,12 @@ export const workOutlivesTaskQuestion = defineQuestion({
 /** 判定 3: どの Task の計画にも入らない作業ごとに、自分が新しく行動する必要があるか。識別子（URL・スレッド）は渡さない */
 export const workNeedsNewActionQuestion = defineQuestion({
   purpose: "routing.work-needs-new-action",
-  version: 2,
+  version: 3,
   input: Schema.Struct({ work: Work, fact: FactContent }),
   decisions: () => ({
     needsAction: Decision.probability({
-      instructions: `この作業（work）のために、ユーザー本人が新しく行動する必要があるか（fact はその作業が出てきた事実）。作業の書き方ではなく、事実から、その作業が本人に向けられているか（全員あての依頼でも、本人が条件に当てはまるなら向けられている）・本人がしないと進まないかで決める。${TRUST}`,
-      criteria: { true: "本人が行動しないと進まない", false: "本人の行動は要らない（知らせだけ・ほかの人の作業・もう済んだ）" },
+      instructions: `この作業（work）のために、ユーザー本人が新しく行動する必要があるか（fact はその作業が出てきた事実）。作業の書き方ではなく、事実から、その作業が本人に向けられているか（全員あての依頼でも、本人が条件に当てはまるなら向けられている）・本人がしないと進まないかで決める。アプリが書いた行に「あなたの〜での名前」「あなたのメールアドレス」「あなたについて」があれば、それがユーザー本人で、名指し・宛先・担当がほかの人なら、ほかの人の作業として読む。${TRUST}`,
+      criteria: { true: "本人が行動しないと進まない", false: "本人の行動は要らない（知らせだけ・ほかの人の作業（本人は cc・Cc・念のための共有）・もう済んだ）" },
     }),
   }),
 });
@@ -115,7 +115,8 @@ const thresholds: Record<string, Thresholds> = {
   // 緩めに紐づける（中間でも紐づける）ので、低いの幅を狭くする
   [factBelongsToTaskQuestion.purpose]: makeThresholds({ highAtLeast: 0.7, lowBelow: 0.3 }),
   [workOutlivesTaskQuestion.purpose]: makeThresholds({ highAtLeast: 0.75, lowBelow: 0.35 }),
-  [workNeedsNewActionQuestion.purpose]: makeThresholds({ highAtLeast: 0.8, lowBelow: 0.4 }),
+  // 中間（提案）の幅を狭めた: 見送られた新しい Task の提案が多く、どれも 0.55 未満だった（task-proposal.spec）
+  [workNeedsNewActionQuestion.purpose]: makeThresholds({ highAtLeast: 0.8, lowBelow: 0.55 }),
   // 中間と低いはどちらも別の提案にするので、低いの境は読まない。高いの境は、黙って Task を作る閾値（判定 3）と揃える
   [factSameAsProposalQuestion.purpose]: makeThresholds({ highAtLeast: 0.8, lowBelow: 0.4 }),
 };

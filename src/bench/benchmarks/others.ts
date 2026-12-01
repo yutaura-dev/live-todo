@@ -6,8 +6,10 @@ import { blockingNowQuestion, interpretBlockingNow, interpretPriorityLevel, prio
 import { arrivalImpactQuestion, blocksOthersBand, blocksOthersQuestion, detachNeedsReplanQuestion, interpretArrivalImpact, interpretDetach } from "../../llm/decision/questions/task.js";
 import type { Aspect } from "../../llm/shared/vocabulary.js";
 import { type AnyBenchmark, eraseBenchmark } from "../any-benchmark.js";
+import type { RealCase } from "./routing.js";
 import { defineBenchmark } from "../dataset.js";
 import { arrivalImpactCases } from "../datasets/others/arrival-impact.js";
+import { arrivalImpactNothingLeftCases } from "../datasets/others/arrival-impact.nothing-left.js";
 import { detachNeedsReplanCases } from "../datasets/others/detach-needs-replan.js";
 import { detachNeedsReplanHeldoutExtraCases } from "../datasets/others/detach-needs-replan.heldout-extra.js";
 import { blocksOthersCases } from "../datasets/others/blocks-others.js";
@@ -22,7 +24,9 @@ import { itemEffortCases } from "../datasets/others/item-effort.js";
 export function arrivalImpactOutcome(answers: DecisionAnswers<ReturnType<typeof arrivalImpactQuestion.decisions>>): string {
   const impact = interpretArrivalImpact(answers);
   if (impact === "関係ない") return "何も変えない";
-  if (impact === "列・終わり方が変わる") return "列を変え、今の状況は Generation が書く";
+  if (impact === "やることがなくなった") return "もう要らなくなったとして終える";
+  // また開いた・どちらとも言えない列の変化は、ユーザーに確かめてもらう（task.spec の判断表）
+  if (impact === "列・終わり方が変わる") return "列が変わるかを確かめる";
   if (impact === "文章・計画が変わる") return "Generation が書く";
   return "今の状況に「確かめる」を書く";
 }
@@ -65,15 +69,16 @@ export const itemEffortOutcome = (answers: DecisionAnswers<ReturnType<typeof ite
 const ASPECT_LABELS = ["得るもの", "失うもの", "出さない", "判断できなかった"];
 const twoOptionLabels = ASPECT_LABELS.flatMap((a) => ASPECT_LABELS.map((b) => `0:${a} / 1:${b}`));
 
-export function otherBenchmarks(): ReadonlyArray<AnyBenchmark> {
+export function otherBenchmarks(options: { readonly real?: ReadonlyArray<RealCase> } = {}): ReadonlyArray<AnyBenchmark> {
+  const real = (name: string) => (options.real ?? []).filter((r) => r.benchmark === name).map((r) => r.case as (typeof arrivalImpactCases)[number]);
   return [
     eraseBenchmark(
       defineBenchmark({
         name: arrivalImpactQuestion.purpose,
         question: arrivalImpactQuestion,
-        labels: { decisive: ["何も変えない", "列を変え、今の状況は Generation が書く", "Generation が書く"], deferred: "今の状況に「確かめる」を書く" },
+        labels: { decisive: ["何も変えない", "もう要らなくなったとして終える", "列が変わるかを確かめる", "Generation が書く"], deferred: "今の状況に「確かめる」を書く" },
         outcomeOf: arrivalImpactOutcome,
-        cases: arrivalImpactCases,
+        cases: [...arrivalImpactCases, ...arrivalImpactNothingLeftCases, ...real(arrivalImpactQuestion.purpose)],
       }),
     ),
     eraseBenchmark(

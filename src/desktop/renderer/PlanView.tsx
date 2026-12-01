@@ -19,6 +19,8 @@ export function dueOfDate(value: string): DueDate | null {
 
 const TURN_LABELS = { 番が来ている: "今できる", 番待ち: "番待ち", 済んだ: "済んだ", やらない: "やらない" } as const;
 const STATE_CLASS = { 番が来ている: "now", 番待ち: "waiting", 済んだ: "done", やらない: "skipped" } as const;
+/** 自分で済ませたときのボタン。Claude Code に任せられる項目は、任せずに自分でやったことが分かる言葉にする */
+const doneLabelOf = (row: PlanRow) => (row.how !== "claude" ? "済んだ" : "自分でやった");
 const HOW_LABELS = { human: null, claude: "Claude Code", condition: "待つ", write: "書き込み", decision: null } as const;
 
 /**
@@ -157,22 +159,32 @@ export function PlanView(props: {
                     {row.how && HOW_LABELS[row.how] && <span className="ui-sub">{HOW_LABELS[row.how]}</span>}
                     {row.added && <Pill tone="seiji">事実から足した</Pill>}
                   </div>
-                  {props.open && row.kind === "item" && row.turn === "番が来ている" && (row.how === "human" || row.how === "claude") && (
+                  {props.open && row.kind === "item" && (row.how === "human" || row.how === "claude") && (row.turn === "番が来ている" || row.turn === "番待ち") && (
                     <div className="ui-row">
-                      <Button size="sm" tone="primary" onClick={() => props.onCommand({ _tag: "PlanAction", action: { _tag: "CompleteItem", itemId: row.id } })}>
-                        済んだ
-                      </Button>
-                      <Button size="sm" tone="quiet" onClick={() => props.onCommand({ _tag: "PlanAction", action: { _tag: "SkipItem", itemId: row.id } })}>
-                        やらない
-                      </Button>
+                      {/* Claude Code には番が来る前でも頼める（果たすのは番が来てから。action-item.spec） */}
+                      {row.how === "claude" && props.onRequestAgent && !props.busyItems?.has(row.id) && (
+                        <Button size="sm" tone="primary" onClick={() => props.onRequestAgent?.(row.id)}>
+                          Claude Code に任せる
+                        </Button>
+                      )}
+                      {row.turn === "番が来ている" && (
+                        <>
+                          <Button size="sm" tone={row.how === "claude" ? "secondary" : "primary"} onClick={() => props.onCommand({ _tag: "PlanAction", action: { _tag: "CompleteItem", itemId: row.id } })}>
+                            {doneLabelOf(row)}
+                          </Button>
+                          <Button size="sm" tone="quiet" onClick={() => props.onCommand({ _tag: "PlanAction", action: { _tag: "SkipItem", itemId: row.id } })}>
+                            やらない
+                          </Button>
+                        </>
+                      )}
                     </div>
                   )}
                   {props.open && (row.kind === "item" || row.kind === "decision") && (row.turn === "番が来ている" || row.turn === "番待ち") && (
-                    <div className="ui-row ui-sub">
+                    <div className="ui-due-edit">
                       <span aria-hidden="true">期日</span>
                       <input
                         type="date"
-                        className="ui-input"
+                        className="ui-input ui-input--compact"
                         aria-label={`「${row.title}」の期日`}
                         value={row.due ? localDateOf(row.due.earliest) : ""}
                         onChange={(event) => props.onCommand({ _tag: "PlanAction", action: { _tag: "SetItemDue", itemId: row.id, due: dueOfDate(event.target.value) } })}
@@ -191,12 +203,6 @@ export function PlanView(props: {
                   {props.open && row.kind === "item" && row.turn === "番が来ている" && row.how === "write" && props.onRequestWrite && (
                     <Button size="sm" tone="primary" className="ui-self-start" onClick={() => props.onRequestWrite?.(row.id)}>
                       書き込みを頼む
-                    </Button>
-                  )}
-                  {/* Claude Code には番が来る前でも頼める（果たすのは番が来てから。action-item.spec） */}
-                  {props.open && row.kind === "item" && row.how === "claude" && (row.turn === "番が来ている" || row.turn === "番待ち") && props.onRequestAgent && !props.busyItems?.has(row.id) && (
-                    <Button size="sm" tone="secondary" className="ui-self-start" onClick={() => props.onRequestAgent?.(row.id)}>
-                      Claude Code に頼む
                     </Button>
                   )}
                   {props.open && row.kind === "item" && row.turn === "済んだ" && (row.how === "human" || row.how === "claude") && (

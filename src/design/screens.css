@@ -150,6 +150,50 @@
   font-weight: var(--fw-bold);
 }
 
+.ui-rail-sync {
+  display: grid;
+  gap: 2px;
+  inline-size: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--c-ink-sub);
+  font-size: var(--fs-12);
+  line-height: var(--lh-tight);
+  text-align: start;
+  cursor: pointer;
+}
+
+.ui-rail-sync:hover {
+  background: var(--c-hover);
+  color: var(--c-ink);
+}
+
+.ui-rail-sync[aria-current="page"] {
+  background: var(--c-sheet);
+  color: var(--c-ink);
+  box-shadow: 0 0 0 1px var(--c-rule);
+}
+
+.ui-rail-sync-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-rail-sync-sub {
+  color: var(--c-ink);
+  font-weight: var(--fw-bold);
+}
+
+.ui-rail-sync--problem,
+.ui-rail-sync--problem:hover,
+.ui-rail-sync--problem[aria-current="page"] {
+  color: var(--c-bengara);
+  font-weight: var(--fw-bold);
+}
+
 .ui-rail-status--stopped {
   color: var(--c-ink);
   font-weight: var(--fw-bold);
@@ -830,21 +874,79 @@ details.ui-section > summary.ui-section-title {
   gap: 2px;
 }
 
+.ui-due-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  align-self: flex-start;
+  color: var(--c-ink-sub);
+  font-size: 0.8em;
+}
+
+.ui-input--compact {
+  padding-block: 0;
+  padding-inline: var(--sp-1);
+  min-height: 0;
+  font-size: inherit;
+  width: auto;
+}
+
+.ui-task-number {
+  color: var(--c-ink-sub);
+  font-size: 0.85em;
+  font-weight: normal;
+}
+
+.ui-fact-link {
+  color: var(--c-ruri);
+  text-decoration: underline;
+  text-decoration-color: var(--c-ruri-line);
+  text-underline-offset: 2px;
+}
+
+.ui-fact-link:hover {
+  text-decoration-color: currentColor;
+}
+
+/* 時刻・誰がの幅は中身で決め、全行でそろえるため列は ol に持たせて li は subgrid で受ける（固定の em 幅だと「11/28 19:00」が収まらない） */
 .ui-history {
   display: grid;
-  gap: var(--sp-1);
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+  gap: var(--sp-1) var(--sp-3);
   padding-inline-start: var(--sp-6);
 }
 
 .ui-history li {
   display: grid;
-  grid-template-columns: 3.5em 3.5em minmax(0, 1fr);
-  gap: var(--sp-2);
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   font-size: var(--fs-13);
+}
+
+.ui-history-what {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
 }
 
 .ui-history-by {
   color: var(--c-ink-sub);
+}
+
+.ui-agent-scope {
+  display: grid;
+  gap: var(--sp-1);
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: var(--fs-13);
+}
+
+.ui-agent-scope-option {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
 }
 
 .ui-thread {
@@ -2497,4 +2599,346 @@ details.ui-section > summary.ui-section-title {
 
 .ui-role-secret.ui-keychain {
   flex-wrap: nowrap;
+}
+
+/*
+ * 取り込みの様子。予定は白抜きの点と破線、終わったものは塗りの点と実線にする（まだ起きていないことを色に頼らず示す）。
+ * 変化なしの回は淡く詰める（あることは見えるが、変化があった回より先に目に入らないように）。
+ */
+.ui-sync-summary {
+  display: flex;
+  gap: var(--sp-10);
+}
+
+.ui-sync-summary dt {
+  color: var(--c-ink-sub);
+  font-size: var(--fs-12);
+}
+
+.ui-sync-summary dd {
+  margin: 0;
+  font-size: var(--fs-20);
+  font-weight: var(--fw-bold);
+}
+
+.ui-sync-summary .ui-sub {
+  max-inline-size: 32em;
+}
+
+.ui-sync-trend {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.ui-sync-trend-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.ui-sync-trend-windows {
+  display: inline-flex;
+  border: 1px solid var(--c-rule);
+  border-radius: var(--r-control);
+  overflow: hidden;
+}
+
+.ui-sync-trend-window {
+  padding: 0 var(--sp-2);
+  border: 0;
+  background: none;
+  color: var(--c-ink-sub);
+  font: inherit;
+  font-size: var(--fs-12);
+  cursor: pointer;
+}
+
+.ui-sync-trend-window + .ui-sync-trend-window {
+  border-inline-start: 1px solid var(--c-rule);
+}
+
+.ui-sync-trend-window[aria-selected="true"] {
+  background: var(--c-ruri);
+  color: var(--c-on-ruri);
+  font-weight: var(--fw-bold);
+}
+
+.ui-sync-trend-figure {
+  display: flex;
+  gap: var(--sp-2);
+  margin: 0;
+}
+
+.ui-sync-trend-figure svg {
+  background: var(--c-sunken);
+}
+
+.ui-sync-trend-figure polyline {
+  fill: none;
+  stroke: var(--c-ink);
+  stroke-width: 1.5;
+}
+
+.ui-sync-trend-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--c-ink-sub);
+  font-size: var(--fs-12);
+  text-align: end;
+}
+
+.ui-sync-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.ui-sync-intervals {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-inline-start: auto;
+}
+
+.ui-sync-interval {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-sync-interval select {
+  inline-size: 76px;
+}
+
+.ui-timeline-label {
+  margin-block-start: var(--sp-2);
+  color: var(--c-ink-sub);
+  font-size: var(--fs-12);
+  font-weight: var(--fw-bold);
+}
+
+.ui-timeline-none {
+  padding-inline-start: 104px;
+}
+
+.ui-timeline {
+  display: grid;
+}
+
+.ui-timeline-row {
+  display: grid;
+  grid-template-columns: 88px 16px minmax(0, 18rem) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-2);
+  min-block-size: 32px;
+  font-size: var(--fs-13);
+}
+
+.ui-timeline-time {
+  color: var(--c-ink-sub);
+  text-align: end;
+}
+
+.ui-timeline-what {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.ui-timeline-what > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ui-timeline-dot {
+  position: relative;
+  align-self: stretch;
+}
+
+.ui-timeline-dot::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 7px;
+  border-inline-start: 2px solid var(--c-rule);
+}
+
+.ui-timeline--plan .ui-timeline-dot::before {
+  border-inline-start-style: dashed;
+  border-color: var(--c-rule-strong);
+}
+
+.ui-timeline-dot::after {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(50% - 5px);
+  inset-inline-start: 3px;
+  inline-size: 10px;
+  block-size: 10px;
+  border: 2px solid var(--c-ink);
+  border-radius: 50%;
+  background: var(--c-ink);
+}
+
+.ui-timeline--plan .ui-timeline-dot::after {
+  background: var(--c-sheet);
+  border-color: var(--c-ink-sub);
+}
+
+.ui-timeline--now .ui-timeline-dot::after {
+  border-color: var(--c-ruri);
+  background: var(--c-ruri);
+}
+
+.ui-timeline--plan .ui-timeline-text {
+  color: var(--c-ink-sub);
+}
+
+.ui-timeline-row--quiet {
+  min-block-size: 24px;
+  color: var(--c-ink-sub);
+  font-size: var(--fs-12);
+}
+
+.ui-timeline-row--quiet .ui-timeline-dot::after {
+  inset-block-start: calc(50% - 3px);
+  inset-inline-start: 5px;
+  inline-size: 6px;
+  block-size: 6px;
+  border: 0;
+  background: var(--c-rule-strong);
+}
+
+.ui-timeline-quiet {
+  grid-column: 3 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--sp-3);
+}
+
+.ui-timeline-quiet-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0.85;
+}
+
+.ui-timeline-row--late .ui-timeline-text {
+  color: var(--c-ink);
+  font-weight: var(--fw-bold);
+}
+
+.ui-timeline-row--trouble .ui-timeline-text {
+  color: var(--c-bengara);
+  font-weight: var(--fw-bold);
+}
+
+.ui-timeline-now {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-block: var(--sp-2);
+  padding: 6px 0 6px 40px;
+  border-block: 1px solid var(--c-ruri-line);
+  background: var(--c-ruri-wash);
+  color: var(--c-ruri);
+  font-size: var(--fs-13);
+  font-weight: var(--fw-bold);
+}
+
+.ui-timeline-now-sub {
+  color: var(--c-ink-sub);
+  font-weight: var(--fw-regular);
+}
+
+.ui-link-button {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-ruri);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ui-proposal-work {
+  overflow-wrap: anywhere;
+}
+
+/* AI の答え（Markdown）。ドロワーを横にスクロールさせないため、長い行やコードは折り返す */
+.ui-markdown {
+  line-height: var(--lh-body);
+  overflow-wrap: anywhere;
+}
+
+.ui-markdown > :first-child {
+  margin-block-start: 0;
+}
+
+.ui-markdown > :last-child {
+  margin-block-end: 0;
+}
+
+.ui-markdown :is(h1, h2, h3, h4) {
+  margin: var(--sp-3) 0 var(--sp-1);
+  font-size: var(--fs-14);
+  font-weight: var(--fw-bold);
+}
+
+.ui-markdown :is(p, ul, ol, blockquote) {
+  margin-block: var(--sp-2);
+}
+
+.ui-markdown :is(ul, ol) {
+  padding-inline-start: 1.4em;
+}
+
+.ui-markdown code {
+  padding: 1px 4px;
+  background: var(--c-sunken);
+  border-radius: 3px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.ui-markdown pre {
+  margin-block: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--c-sunken);
+  border-radius: var(--r-control);
+}
+
+.ui-markdown pre code {
+  padding: 0;
+  background: none;
+}
+
+.ui-markdown table {
+  inline-size: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.ui-markdown :is(th, td) {
+  padding: 2px var(--sp-2);
+  border: 1px solid var(--c-rule);
+  text-align: start;
+}
+
+.ui-markdown blockquote {
+  padding-inline-start: var(--sp-3);
+  border-inline-start: 2px solid var(--c-rule);
+  color: var(--c-ink-sub);
+}
+
+.ui-markdown-image {
+  color: var(--c-ink-sub);
 }

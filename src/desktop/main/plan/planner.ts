@@ -22,6 +22,7 @@ import type { DueDate } from "../../../domain/values.js";
 import { addFact, propose } from "../../../domain/proposal/task-proposal.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { proposals } from "../ingest/router.js";
+import { withdrawProposalsOfEnded } from "../proposals/withdraw-for-ended.js";
 import type { Denied } from "../../../domain/denied.js";
 import type { Decisions } from "../../../llm/decision/decisions.js";
 import {
@@ -44,7 +45,8 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { Reply } from "../../shared/api.js";
 import { AiServices } from "../ai/ai-services.js";
-import { factMaterialOf, taskMaterialOf } from "../materials.js";
+import { factMaterialOf, isSelfSaved, nearbyFactsOf, taskMaterialOf } from "../materials.js";
+import { withYou, You } from "../you.js";
 import { Prioritizer } from "../prioritizer.js";
 import { effectsFact, TaskIds } from "../task-service.js";
 import { CONDITIONS } from "../watch/condition-checker.js";
@@ -75,7 +77,7 @@ const howOf = (how: HowDraft, effortOf: (item: ItemDraft) => Effort): How => {
     case "human":
       return { type: "human", place: how.place };
     case "claude":
-      return { type: "claude", tools: how.tools, trigger: how.trigger, subjectUri: how.subjectUri };
+      return { type: "claude", trigger: how.trigger, subjectUri: how.subjectUri };
     case "condition":
       return { type: "condition", subjectUri: how.subjectUri, name: how.name, label: how.label, afterStart: how.afterStart, expectedWait: how.expectedWait };
     case "write":
@@ -123,7 +125,7 @@ export function keepOwnEffects(tree: DraftTree, own: ReadonlySet<string>): Draft
         const allowed = own.has(entry.how.subjectUri) && CONDITIONS.some((condition) => condition.name === (entry.how as { name: string }).name);
         return [allowed ? entry : { ...entry, how: { type: "human" } }];
       }
-      // 直す対象も同じ線で絞る。関係のないリポジトリを直させないため（対象を外した直す Action Item は、頼んでも始まらない）
+      // 追う元の項目も同じ線で絞る（関係のない対象が片付いたことで、作業をやめさせないため）
       if (entry.how.type === "claude") return [entry.how.subjectUri == null || own.has(entry.how.subjectUri) ? entry : { ...entry, how: { ...entry.how, subjectUri: null } }];
       if (entry.how.type !== "decision") return [entry];
       return [
@@ -243,7 +245,7 @@ export const catalogOf = (factUris: ReadonlyArray<string>) =>
   factUris.some((uri) => uri.startsWith("github://")) ? { operations: [...WRITE_OPERATIONS], conditions: [...CONDITIONS] } : { operations: [], conditions: [] };
 
 const summaryOfHow = (how: HowDraft) =>
-  how.type === "human" ? "人がやる" : how.type === "claude" ? `Claude Code が${how.tools === "直す" ? "直す" : "調べる"}` : how.type === "write" ? "外へ書き込む" : how.type === "condition" ? "待つ" : "分かれ道";
+  how.type === "human" ? "人がやる" : how.type === "claude" ? "Claude Code に任せる" : how.type === "write" ? "外へ書き込む" : how.type === "condition" ? "待つ" : "分かれ道";
 
 /** 計画を立て（Generation）、Action Item を進め、完了条件をすべて満たしたら Task を終える */
 export class Planner extends Context.Service<
@@ -277,12 +279,17 @@ export class Planner extends Context.Service<
           const decisions = yield* ai.decisions;
           if (Option.isNone(generation) || Option.isNone(decisions)) return null;
           const facts = yield* items.findMany(task.sourceItemIds);
+          // 自分で残した To-do は、前後 1 時間の事実を何のための To-do かの手がかりにする（task.spec の revisePlan）。持っている事実は除く
+          const nearby = (yield* Effect.forEach(facts, (fact) => nearbyFactsOf(items, fact))).flat().filter((other, i, all) => !task.sourceItemIds.includes(other.id) && all.findIndex((x) => x.id === other.id) === i);
+          const you = yield* You;
+          const withYouAll = (list: ReadonlyArray<SourceItem>) => Effect.forEach(list, (fact) => Effect.map(you.linesFor(fact.uri), (lines) => withYou(factMaterialOf(fact), lines)));
           const written = yield* generation.value.write(planWriting, {
             task: taskMaterialOf(task, facts),
-            facts: facts.map(factMaterialOf),
+            facts: yield* withYouAll(facts),
             // 書き込めるのは、つないでいる Source の操作だけ（ないものは、人がやる Action Item にさせる）
             catalog: catalogOf(facts.map((fact) => fact.uri)),
             direction,
+            ...(facts.some(isSelfSaved) ? { nearby } : {}),
           });
           if (written.answer._tag === "Unanswered") return null;
           return yield* treeFromDraft(task, facts, written.answer.value.plan, decisions.value, generation.value);
@@ -322,11 +329,15 @@ export class Planner extends Context.Service<
         Effect.gen(function* () {
           yield* tasks.save(task);
           yield* tasks.update(task.id, prioritizer.refresh);
+          if (task.status === "終わった") yield* withdrawEnded(task.id);
         });
+
+      const withdrawEnded = (taskId: string) => withdrawProposalsOfEnded(tasks, taskId).pipe(Effect.provideService(DocumentStore, docs));
 
       /** AI を待ち終えてから、読み直した Task に change を当てて優先度を決め直す（待つあいだに入った変更を、読んだときの写しで消さないため） */
       const updateAndPrioritize = (taskId: string, change: (task: Task) => Effect.Effect<Task, Denied | TaskDenied | StoreCorrupted>) =>
         tasks.update(taskId, (latest) => Effect.flatMap(change(latest), prioritizer.refresh)).pipe(
+          Effect.tap((updated) => (Option.isSome(updated) && updated.value.status === "終わった" ? withdrawEnded(taskId) : Effect.void)),
           Effect.map((updated) => (Option.isSome(updated) ? ({ ok: true, value: null } as const) : ({ ok: false, reason: "計画が見つかりません" } as const))),
           Effect.catchTags({ Denied: (denied) => Effect.succeed({ ok: false, reason: denied.reason } as const), TaskDenied: (denied) => Effect.succeed({ ok: false, reason: denied.reason } as const) }),
         );

@@ -1,9 +1,9 @@
 import type { Effect } from "effect";
 import type { QuestionInput, TextDecision } from "../llm/decision/question.js";
-import { type BenchCase, type Benchmark, checkBenchmark, type Difficulty, type Split } from "./dataset.js";
+import { type BenchCase, type Benchmark, checkBenchmark } from "./dataset.js";
 import type { Price } from "./pricing.js";
 import { estimateRunUsd } from "./report.js";
-import { type RunOptions, runBenchmark, selectCases, type TrialResult } from "./runner.js";
+import { type CaseFilter, type RunOptions, runBenchmark, selectCases, type TrialResult } from "./runner.js";
 
 /**
  * 問いごとに入力の型が違うベンチマークを、まとめて扱うための形。
@@ -14,7 +14,7 @@ export interface AnyBenchmark {
   readonly cases: ReadonlyArray<BenchCase<unknown>>;
   check(): string[];
   run(options: RunOptions): Effect.Effect<TrialResult[]>;
-  estimateUsd(trials: number, price: Price, filter: { readonly split?: Split; readonly difficulty?: Difficulty }): number;
+  estimateUsd(trials: number, price: Price, filter: CaseFilter): number;
 }
 
 export const eraseBenchmark = <S extends QuestionInput, D extends Record<string, TextDecision>>(benchmark: Benchmark<S, D>): AnyBenchmark => ({

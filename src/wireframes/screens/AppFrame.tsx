@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { proposals, undecidedFacts, writeRequests, writeTroubles } from "../fixtures.js";
 import "../wireframe.css";
 
-export type View = "見通し" | "提案" | "承認" | "カンバン" | "設定";
+/** 取り込みの様子は、レールの項目には並べず、レールの下端の様子を押して開く */
+export type View = "見通し" | "提案" | "承認" | "カンバン" | "設定" | "取り込みの様子";
 
 const VIEWS: View[] = ["見通し", "提案", "承認", "カンバン", "設定"];
 
@@ -14,7 +15,8 @@ const DEFAULT_COUNTS: Counts = {
   承認: writeRequests.length + writeTroubles.length,
 };
 
-export type SyncView = { state: "ok" | "problem"; text: string };
+/** 取り込みの様子。sub は 2 行目（振り分け待ちの数など）。ok でも出す（specs/sync.spec.ts の判断表「レールに出す取り込みの様子」） */
+export type SyncView = { state: "ok" | "problem"; text: string; sub?: string };
 
 /**
  * 画面の骨組み。左のレールで画面を切り替え、右に詳細（inspector）を出す。
@@ -31,7 +33,7 @@ export function AppFrame(props: {
   inspector?: ReactNode;
   children: ReactNode;
 }) {
-  // 同期がうまくいっているときは何も出さない（問題があるときだけ知らせる）
+  // sync を渡さない画面は、取り込みの様子を描かない（その画面の検討に関係しないため）
   const sync = props.sync ?? null;
   const counts = props.counts ?? DEFAULT_COUNTS;
   return (
@@ -57,14 +59,18 @@ export function AppFrame(props: {
         <div className="wf-rail-foot">
           {props.locked ? (
             <p className="wf-pill wf-pill--mine">AI を設定するまで止めています</p>
+          ) : sync?.state === "problem" ? (
+            <button type="button" className="wf-rail-sync wf-rail-sync--problem" role="alert" aria-current={props.current === "取り込みの様子" ? "page" : undefined} onClick={() => props.onNavigate?.("取り込みの様子")}>
+              ⚠ {sync.text}
+            </button>
           ) : (
-            sync?.state === "problem" && (
-              <p className="wf-pill wf-pill--mine" role="alert">
-                取り込めていません
-              </p>
+            sync && (
+              <button type="button" className="wf-rail-sync" aria-current={props.current === "取り込みの様子" ? "page" : undefined} onClick={() => props.onNavigate?.("取り込みの様子")}>
+                {sync.text}
+                {sync.sub && <span className="wf-rail-sync-sub">{sync.sub}</span>}
+              </button>
             )
-          )}
-        </div>
+          )}        </div>
       </nav>
       <main className="wf-main">{props.children}</main>
       {props.inspector && (

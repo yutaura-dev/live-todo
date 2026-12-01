@@ -4,14 +4,14 @@ import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { SlackClient } from "./slack-client.js";
 import { SlackClientLive } from "./slack-client-live.js";
 
-type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
+type Reply = { status?: number; body?: unknown; headers?: Record<string, string>; text?: string };
 
 const TOKEN = "xoxc-test-token";
 const COOKIE = "xoxd-test/cookie+value";
 const USER_AGENT = "Mozilla/5.0 (Macintosh) TestBrowser/1.0";
 
 /** 受け取ったリクエストを記録し、メソッドに応じた応答を返す偽の Slack */
-function fakeSlack(route: (method: string, form: URLSearchParams) => Reply) {
+function fakeSlack(route: (method: string, form: URLSearchParams) => Reply, workspace = "acme.slack.com") {
   const requests: { url: URL; headers: Record<string, string>; form: URLSearchParams }[] = [];
   const http = HttpClient.make((request, url) =>
     Effect.sync(() => {
@@ -21,15 +21,15 @@ function fakeSlack(route: (method: string, form: URLSearchParams) => Reply) {
       const reply = route(url.pathname.replace("/api/", ""), form);
       return HttpClientResponse.fromWeb(
         request,
-        new Response(JSON.stringify(reply.body ?? { ok: true }), {
+        new Response(reply.text ?? JSON.stringify(reply.body ?? { ok: true }), {
           status: reply.status ?? 200,
-          headers: { "content-type": "application/json", ...reply.headers },
+          headers: { "content-type": reply.text === undefined ? "application/json" : "text/html", ...reply.headers },
         }),
       );
     }),
   );
   const layer = SlackClientLive({
-    workspace: "acme.slack.com",
+    workspace,
     token: Redacted.make(TOKEN),
     cookie: Redacted.make(COOKIE),
     userAgent: USER_AGENT,
@@ -184,6 +184,22 @@ describe("SlackClientLive", () => {
       );
     }));
 
+  it.effect("ボットのメッセージのように user・text・チャンネル名が null の検索結果も、なしとして読む（null で取り込み全体を止めない）", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(() => ({
+        body: { ok: true, messages: { total: 1, paging: { pages: 1 }, matches: [{ channel: { id: "C1", name: null, is_im: null, is_mpim: null }, ts: "2.0", text: null, user: null, permalink: null }] } },
+      }));
+      const result = yield* withClient(layer, (client) => client.searchMessages("q"));
+      assert.deepStrictEqual(result.matches, [{ channel: "C1", channelName: "", isDirect: false, ts: "2.0", threadTs: undefined, user: undefined, text: "" }]);
+    }));
+
+  it.effect("会話のメッセージの user・text が null でも、なしとして読む", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(() => ({ body: { ok: true, messages: [{ ts: "1.0", text: null, user: null }] } }));
+      const lines = yield* withClient(layer, (client) => client.conversation("C1", { latestTs: "1.0" }));
+      assert.deepStrictEqual(lines, [{ ts: "1.0", user: undefined, text: "" }]);
+    }));
+
   it.effect("自分が入っているユーザーグループを、ハンドルつきで返す", () =>
     Effect.gen(function* () {
       const { requests, layer } = fakeSlack(() => ({
@@ -228,6 +244,13 @@ describe("SlackClientLive", () => {
 });
 
 describe("SlackClientLive の失敗の種類（取り込みの失敗を見分けられるように）", () => {
+  it.effect("Slack が断ったら、理由のコードと、断ったメソッドを持つ", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(() => ({ body: { ok: false, error: "missing_argument" } }));
+      const error = yield* withClient(layer, (client) => client.canvases({ tsFrom: 1, page: 1 })).pipe(Effect.flip);
+      assert.deepStrictEqual(error._tag === "SlackRequestError" ? [error.error, error.method] : null, ["missing_argument", "files.list"]);
+    }));
+
   it.effect("Slack に接続できなければ、接続の失敗にする（トークンも Cookie も文に入れない）", () =>
     Effect.gen(function* () {
       const http = HttpClient.make((request) => Effect.fail(new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request }) })));
@@ -242,6 +265,13 @@ describe("SlackClientLive の失敗の種類（取り込みの失敗を見分け
       assert.notInclude(error.message, COOKIE);
     }));
 
+  it.effect("応答の形が想定と違えば、どのメソッドの、どの項目が違ったかを持つ（値は持たない）", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(() => ({ body: { ok: true, messages: { total: 1, matches: [{ ts: "2.0", text: "秘密の本文" }] } } }));
+      const error = yield* withClient(layer, (client) => client.searchMessages("q")).pipe(Effect.flip);
+      assert.deepStrictEqual(error._tag === "SlackRequestError" ? [error.kind, error.method, error.path] : null, ["応答の形", "search.messages", "messages.matches.channel"]);
+    }));
+
   it.effect("応答の形が想定と違えば、応答の形の失敗にする", () =>
     Effect.gen(function* () {
       const { layer } = fakeSlack(() => ({ body: { ok: true } }));
@@ -249,5 +279,114 @@ describe("SlackClientLive の失敗の種類（取り込みの失敗を見分け
       const error = yield* withClient(layer, (client) => client.savedList({})).pipe(Effect.flip);
 
       assert.deepStrictEqual([error._tag, error._tag === "SlackRequestError" ? error.kind : null], ["SlackRequestError", "応答の形"]);
+    }));
+});
+
+describe("SlackClientLive の canvas（ADR-0010 の追記）", () => {
+  const canvasFile = {
+    id: "F1",
+    title: "週次の huddle",
+    permalink: "https://acme.slack.com/docs/T1/F1",
+    created: 1764000000,
+    updated: 1764003600,
+    channels: ["C1"],
+    groups: ["G1"],
+    ims: [],
+    is_huddle_canvas: true,
+    huddle_date_start: 1763996400,
+    huddle_date_end: 1763998200,
+    url_private_download: "https://files.slack.com/files-pri/T1-F1/download/canvas",
+  };
+
+  it.effect("canvas の一覧を files.list の types=canvas で取り、共有先・時刻・huddle の時刻を返す", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ body: { ok: true, files: [canvasFile, { id: "F2", title: "メモ", permalink: "p", created: 1, updated: 2 }], paging: { pages: 3 } } }));
+      const page = yield* withClient(layer, (client) => client.canvases({ tsFrom: 1763000000, page: 2 }));
+      assert.deepStrictEqual(
+        [requests[0]!.url.pathname, requests[0]!.form.get("types"), requests[0]!.form.get("ts_from"), requests[0]!.form.get("page"), requests[0]!.form.get("count")],
+        ["/api/files.list", "canvas", "1763000000", "2", "100"],
+      );
+      assert.deepStrictEqual(page, {
+        pages: 3,
+        files: [
+          { id: "F1", title: "週次の huddle", permalink: "https://acme.slack.com/docs/T1/F1", created: 1764000000, updated: 1764003600, conversations: ["C1", "G1"], huddle: { start: 1763996400, end: 1763998200 }, downloadUrl: "https://files.slack.com/files-pri/T1-F1/download/canvas" },
+          { id: "F2", title: "メモ", permalink: "p", created: 1, updated: 2, conversations: [], huddle: null, downloadUrl: null },
+        ],
+      });
+    }));
+
+  it.effect("ふつうのワークスペースでは、canvas を探すワークスペースを指さない（Slack に問い合わせない）", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ body: { ok: true } }));
+      const teams = yield* withClient(layer, (client) => client.canvasTeams);
+      assert.deepStrictEqual([teams, requests.length], [[null], 0]);
+    }));
+
+  it.effect("Enterprise Grid では、入っているワークスペースを auth.teams.list のページをたどって取る（組織のトークンの files.list は team_id が要るため）", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(
+        (method, form) =>
+          method !== "auth.teams.list"
+            ? { body: { ok: false, error: "unknown_method" } }
+            : form.get("cursor") === "next"
+              ? { body: { ok: true, teams: [{ id: "T3", name: "c" }], response_metadata: { next_cursor: "" } } }
+              : { body: { ok: true, teams: [{ id: "T1", name: "a" }, { id: "T2", name: "b" }], response_metadata: { next_cursor: "next" } } },
+        "acme.enterprise.slack.com",
+      );
+      const teams = yield* withClient(layer, (client) => client.canvasTeams);
+      assert.deepStrictEqual(teams, ["T1", "T2", "T3"]);
+      assert.deepStrictEqual(requests.map((request) => request.url.pathname), ["/api/auth.teams.list", "/api/auth.teams.list"]);
+    }));
+
+  it.effect("auth.teams.list を断られたら（ブラウザのセッションでは enterprise_is_restricted）、入っている会話の context_team_id からワークスペースを集める", () =>
+    Effect.gen(function* () {
+      const { layer } = fakeSlack(
+        (method, form) =>
+          method === "auth.teams.list"
+            ? { body: { ok: false, error: "enterprise_is_restricted" } }
+            : form.get("cursor") === "next"
+              ? { body: { ok: true, channels: [{ id: "C3", context_team_id: "T2" }, { id: "D1", context_team_id: "E1" }], response_metadata: { next_cursor: "" } } }
+              : { body: { ok: true, channels: [{ id: "C1", context_team_id: "T1" }, { id: "C2", context_team_id: "T1" }, { id: "C4" }], response_metadata: { next_cursor: "next" } } },
+        "acme.enterprise.slack.com",
+      );
+      const teams = yield* withClient(layer, (client) => client.canvasTeams);
+      // E で始まるのは組織そのもの（組織で共有した会話・DM）で、files.list に渡すワークスペースではない
+      assert.deepStrictEqual(teams, ["T1", "T2"]);
+    }));
+
+  it.effect("ワークスペースを指したときは、files.list に team_id を付ける", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ body: { ok: true, files: [] } }), "acme.enterprise.slack.com");
+      yield* withClient(layer, (client) => Effect.all([client.canvases({ tsFrom: 1, page: 1, teamId: "T2" }), client.canvases({ tsFrom: 1, page: 1, teamId: null })]));
+      assert.deepStrictEqual([requests[0]!.form.get("team_id"), requests[1]!.form.has("team_id")], ["T2", false]);
+    }));
+
+  it.effect("自分が入っている会話を、users.conversations のページをたどって取る", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack((_method, form) =>
+        form.get("cursor") === "next"
+          ? { body: { ok: true, channels: [{ id: "D1" }], response_metadata: { next_cursor: "" } } }
+          : { body: { ok: true, channels: [{ id: "C1" }, { id: "G1" }], response_metadata: { next_cursor: "next" } } },
+      );
+      const ids = yield* withClient(layer, (client) => client.myConversationIds);
+      assert.deepStrictEqual([...ids], ["C1", "G1", "D1"]);
+      assert.strictEqual(requests[0]!.form.get("types"), "public_channel,private_channel,mpim,im");
+    }));
+
+  it.effect("canvas の本文は files.slack.com から、Cookie とトークンを付けて取る", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ text: "<h1>議事録</h1><p>請求書を送る</p>" }));
+      const content = yield* withClient(layer, (client) => client.canvasContent("https://files.slack.com/files-pri/T1-F1/download/canvas"));
+      assert.deepStrictEqual(content, Option.some("<h1>議事録</h1><p>請求書を送る</p>"));
+      assert.strictEqual(requests[0]!.url.host, "files.slack.com");
+      assert.strictEqual(requests[0]!.headers["cookie"], `d=${encodeURIComponent(COOKIE)}`);
+      assert.strictEqual(requests[0]!.headers["authorization"], `Bearer ${TOKEN}`);
+    }));
+
+  it.effect("files.slack.com ではない URL には、認証情報を付けず、取りにも行かない（外部のファイルはほかのホストを指すことがあるため）", () =>
+    Effect.gen(function* () {
+      const { requests, layer } = fakeSlack(() => ({ text: "x" }));
+      const content = yield* withClient(layer, (client) => client.canvasContent("https://evil.example.com/files-pri/T1-F1/download/canvas"));
+      assert.deepStrictEqual([content, requests.length], [Option.none(), 0]);
     }));
 });

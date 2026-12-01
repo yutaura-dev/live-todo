@@ -27,18 +27,21 @@ const SavedListBody = Schema.Struct({
   counts: Schema.optional(Schema.Struct({ total_count: Schema.optional(Schema.Number) })),
   response_metadata: Schema.optional(Schema.Struct({ next_cursor: Schema.optional(Schema.String) })),
 });
+/** 項目なしと null を同じに読む（Slack はボットのメッセージなどで user・text・name を null で返すことがある） */
+const Nullable = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema));
+
 const MessagesBody = Schema.Struct({
-  messages: Schema.optional(Schema.Array(Schema.Struct({ ts: Schema.String, text: Schema.optional(Schema.String), user: Schema.optional(Schema.String) }))),
+  messages: Schema.optional(Schema.Array(Schema.Struct({ ts: Schema.String, text: Nullable(Schema.String), user: Nullable(Schema.String) }))),
 });
 const UserBody = Schema.Struct({
   user: Schema.Struct({
     name: Schema.String,
-    real_name: Schema.optional(Schema.String),
-    profile: Schema.optional(Schema.Struct({ display_name: Schema.optional(Schema.String) })),
+    real_name: Nullable(Schema.String),
+    profile: Nullable(Schema.Struct({ display_name: Nullable(Schema.String) })),
   }),
 });
 const ChannelBody = Schema.Struct({
-  channel: Schema.Struct({ name: Schema.optional(Schema.String), is_im: Schema.optional(Schema.Boolean), is_mpim: Schema.optional(Schema.Boolean) }),
+  channel: Schema.Struct({ name: Nullable(Schema.String), is_im: Nullable(Schema.Boolean), is_mpim: Nullable(Schema.Boolean) }),
 });
 // 見られないものは失敗ではなく「なし」として扱う
 const NOT_VISIBLE = new Set(["channel_not_found", "user_not_found", "not_in_channel", "missing_scope"]);
@@ -52,19 +55,63 @@ const SearchBody = Schema.Struct({
     paging: Schema.optional(Schema.Struct({ pages: Schema.optional(Schema.Number) })),
     matches: Schema.Array(
       Schema.Struct({
-        channel: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String), is_im: Schema.optional(Schema.Boolean), is_mpim: Schema.optional(Schema.Boolean) }),
+        channel: Schema.Struct({ id: Schema.String, name: Nullable(Schema.String), is_im: Nullable(Schema.Boolean), is_mpim: Nullable(Schema.Boolean) }),
         ts: Schema.String,
-        text: Schema.optional(Schema.String),
-        user: Schema.optional(Schema.String),
-        permalink: Schema.optional(Schema.String),
+        text: Nullable(Schema.String),
+        user: Nullable(Schema.String),
+        permalink: Nullable(Schema.String),
       }),
     ),
   }),
 });
+/**
+ * Schema のエラーの文（Expected string | undefined at ["messages"]["matches"][0]["user"]）から、項目の道筋（messages.matches.user）だけを取り出す。
+ * 値は入れない（応答の中身を記録や画面に出さないため）。配列の番号は落とす
+ */
+export const pathOf = (message: string): string | undefined => {
+  const at = /at ((?:\[[^\]]*\])+)/.exec(message)?.[1];
+  if (at === undefined) return undefined;
+  const keys = [...at.matchAll(/\["([A-Za-z0-9_]+)"\]/g)].map((match) => match[1]);
+  return keys.length === 0 ? undefined : keys.join(".");
+};
+
 // 検索の結果には thread_ts がないので、permalink の thread_ts から読む
-const threadTsOf = (permalink: string | undefined) =>
-  permalink !== undefined && URL.canParse(permalink) ? (new URL(permalink).searchParams.get("thread_ts") ?? undefined) : undefined;
+const threadTsOf = (permalink: string | null | undefined) =>
+  permalink != null && URL.canParse(permalink) ? (new URL(permalink).searchParams.get("thread_ts") ?? undefined) : undefined;
 const AuthTestBody = Schema.Struct({ user_id: Schema.String, user: Schema.String, team: Schema.String });
+const ConversationsBody = Schema.Struct({
+  channels: Schema.Array(Schema.Struct({ id: Schema.String, context_team_id: Schema.optional(Schema.String) })),
+  response_metadata: Schema.optional(Schema.Struct({ next_cursor: Schema.optional(Schema.String) })),
+});
+/** auth.teams.list を断られたときの理由（ブラウザのセッションでは使えない）。これらなら、入っている会話からワークスペースを集める */
+const TEAMS_LIST_REFUSED = new Set(["enterprise_is_restricted", "not_allowed_token_type", "unknown_method", "missing_scope"]);
+const TeamsBody = Schema.Struct({
+  teams: Schema.Array(Schema.Struct({ id: Schema.String })),
+  response_metadata: Schema.optional(Schema.Struct({ next_cursor: Schema.optional(Schema.String) })),
+});
+const FilesBody = Schema.Struct({
+  files: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.optional(Schema.String),
+      permalink: Schema.optional(Schema.String),
+      created: Schema.optional(Schema.Number),
+      updated: Schema.optional(Schema.Number),
+      channels: Schema.optional(Schema.Array(Schema.String)),
+      groups: Schema.optional(Schema.Array(Schema.String)),
+      ims: Schema.optional(Schema.Array(Schema.String)),
+      is_huddle_canvas: Schema.optional(Schema.Boolean),
+      huddle_date_start: Schema.optional(Schema.Number),
+      huddle_date_end: Schema.optional(Schema.Number),
+      url_private_download: Schema.optional(Schema.String),
+    }),
+  ),
+  paging: Schema.optional(Schema.Struct({ pages: Schema.optional(Schema.Number) })),
+});
+// 自分の会話を数えきるまでのページの上限（1 ページ 1000 件）。想定外に多いときに、回数の上限を使い切らないため
+const MAX_CONVERSATION_PAGES = 10;
+/** canvas の本文を取りに行ってよいホスト。外部のファイルはほかのホストを指すことがあり、そこへトークンと Cookie を送らないため */
+const FILES_HOST = "files.slack.com";
 
 export const isSlackWorkspace = (domain: string) => /^[a-z0-9][a-z0-9-]*(\.enterprise)?\.slack\.com$/.test(domain);
 
@@ -116,13 +163,44 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
             if (envelope === undefined || !envelope.ok) {
               const code = envelope?.error ?? `HTTP ${response.status}`;
               const hint = SLACK_SESSION_ERRORS.has(code) ? "。Slack のセッションが切れたか、Cookie が合っていない。設定画面でトークンと Cookie を入れ直してください" : "";
-              return yield* new SlackRequestError({ message: `Slack API（${method}）が失敗した: ${code}${hint}`, error: code });
+              return yield* new SlackRequestError({ message: `Slack API（${method}）が失敗した: ${code}${hint}`, error: code, method });
             }
             return yield* Schema.decodeUnknownEffect(schema)(json).pipe(
-              Effect.mapError((error) => new SlackRequestError({ message: `Slack API（${method}）の応答の形が想定と違う: ${error.message}`, kind: "応答の形" })),
+              Effect.mapError((error) => {
+                const path = pathOf(error.message);
+                return new SlackRequestError({ message: `Slack API（${method}）の応答の形が想定と違う: ${error.message}`, kind: "応答の形", method, ...(path === undefined ? {} : { path }) });
+              }),
             );
           }),
         ) as Effect.Effect<S["Type"], SlackClientError>;
+
+      const myConversations = Effect.gen(function* () {
+        const channels: Array<typeof ConversationsBody.Type["channels"][number]> = [];
+        let cursor = "";
+        for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
+          const body = yield* call(
+            "users.conversations",
+            { types: "public_channel,private_channel,mpim,im", exclude_archived: "true", limit: "1000", ...(cursor === "" ? {} : { cursor }) },
+            ConversationsBody,
+          );
+          channels.push(...body.channels);
+          cursor = body.response_metadata?.next_cursor ?? "";
+          if (cursor === "") break;
+        }
+        return channels;
+      });
+
+      const teamsListed = Effect.gen(function* () {
+        const ids: string[] = [];
+        let cursor = "";
+        for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
+          const body = yield* call("auth.teams.list", { limit: "100", ...(cursor === "" ? {} : { cursor }) }, TeamsBody);
+          ids.push(...body.teams.map((team) => team.id));
+          cursor = body.response_metadata?.next_cursor ?? "";
+          if (cursor === "") break;
+        }
+        return ids as ReadonlyArray<string | null>;
+      });
 
       const message = Effect.fnUntraced(function* (channel: string, ts: string) {
         const history = yield* call(
@@ -133,7 +211,7 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
         const found = history.messages?.find((candidate) => candidate.ts === ts);
         // スレッドの返信は history に出ないので、replies で探す（仕様書）
         const reply = found ?? (yield* call("conversations.replies", { channel, ts, limit: "200" }, MessagesBody)).messages?.find((candidate) => candidate.ts === ts);
-        return reply === undefined ? Option.none() : Option.some({ text: reply.text ?? "", user: reply.user });
+        return reply === undefined ? Option.none() : Option.some({ text: reply.text ?? "", user: reply.user ?? undefined });
       });
 
       const orNone = <A>(effect: Effect.Effect<A, SlackClientError>) =>
@@ -159,10 +237,61 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
           ).pipe(
             Effect.map((body) =>
               (body.messages ?? [])
-                .map((message) => ({ ts: message.ts, user: message.user, text: message.text ?? "" }))
+                .map((message) => ({ ts: message.ts, user: message.user ?? undefined, text: message.text ?? "" }))
                 .toSorted((a, b) => Number(a.ts) - Number(b.ts)),
             ),
           ),
+        myConversationIds: Effect.map(myConversations, (channels) => new Set(channels.map((channel) => channel.id)) as ReadonlySet<string>),
+        canvasTeams: Effect.gen(function* () {
+          // 組織（*.enterprise.slack.com）のセッションで files.list を呼ぶと team_id が要る（ないと missing_argument で断られる）
+          if (!options.workspace.endsWith(".enterprise.slack.com")) return [null];
+          const listed = yield* teamsListed.pipe(Effect.catchTag("SlackRequestError", (error) => (error.error !== undefined && TEAMS_LIST_REFUSED.has(error.error) ? Effect.succeed(null) : Effect.fail(error))));
+          if (listed !== null) return listed;
+          // auth.teams.list は組織にインストールしたアプリのためのもので、ブラウザのセッションでは断られる。入っている会話の持ち主のワークスペースから集める
+          const teams = new Set((yield* myConversations).flatMap((channel) => (channel.context_team_id?.startsWith("T") === true ? [channel.context_team_id] : [])));
+          return [...teams];
+        }),
+        canvases: ({ tsFrom, page, teamId }) =>
+          call("files.list", { types: "canvas", ts_from: String(tsFrom), page: String(page), count: "100", ...(teamId == null ? {} : { team_id: teamId }) }, FilesBody).pipe(
+            Effect.map((body) => ({
+              pages: body.paging?.pages ?? 1,
+              files: body.files.map((file) => ({
+                id: file.id,
+                title: file.title ?? "",
+                permalink: file.permalink ?? "",
+                created: file.created ?? 0,
+                updated: file.updated ?? file.created ?? 0,
+                conversations: [...(file.channels ?? []), ...(file.groups ?? []), ...(file.ims ?? [])],
+                huddle: file.is_huddle_canvas === true && file.huddle_date_start !== undefined ? { start: file.huddle_date_start, end: file.huddle_date_end ?? file.huddle_date_start } : null,
+                downloadUrl: file.url_private_download ?? null,
+              })),
+            })),
+          ),
+        canvasContent: (url) =>
+          !URL.canParse(url) || new URL(url).protocol !== "https:" || new URL(url).host !== FILES_HOST
+            ? Effect.succeed(Option.none<string>())
+            : Semaphore.withPermits(
+                queue,
+                1,
+                Effect.gen(function* () {
+                  const wait = (yield* Ref.get(lastSentAt)) + minInterval - DateTime.toEpochMillis(yield* DateTime.now);
+                  if (wait > 0) yield* Effect.sleep(wait);
+                  yield* Ref.set(lastSentAt, DateTime.toEpochMillis(yield* DateTime.now));
+                  const request = HttpClientRequest.get(url).pipe(
+                    HttpClientRequest.setHeader("authorization", `Bearer ${Redacted.value(options.token)}`),
+                    HttpClientRequest.setHeader("cookie", `d=${encodeURIComponent(Redacted.value(options.cookie))}`),
+                    HttpClientRequest.setHeader("user-agent", options.userAgent),
+                  );
+                  // 元のエラーを入れない理由: 送ったリクエスト（トークンと Cookie）を持っていて、ログに出すと漏れるため
+                  const response = yield* http.execute(request).pipe(Effect.mapError((error) => new SlackRequestError({ message: `Slack に接続できない（${error.reason._tag}）: canvas の本文`, kind: "接続" })));
+                  if (response.status === 429) {
+                    const retryAfter = Number.parseInt(Option.getOrElse(Headers.get(response.headers, "retry-after"), () => "60"), 10) || 60;
+                    return yield* new SlackRateLimitedError({ resetAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: retryAfter })) });
+                  }
+                  if (response.status !== 200) return Option.none<string>();
+                  return Option.some(yield* response.text.pipe(Effect.mapError(() => new SlackRequestError({ message: "canvas の本文を読めない", kind: "応答の形" }))));
+                }),
+              ),
         searchMessages: (query, page = 1) =>
           call("search.messages", { query, sort: "timestamp", sort_dir: "desc", count: "100", page: String(page) }, SearchBody).pipe(
             Effect.map((body) => ({
@@ -174,7 +303,7 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
                 isDirect: match.channel.is_im === true || match.channel.is_mpim === true,
                 ts: match.ts,
                 threadTs: threadTsOf(match.permalink),
-                user: match.user,
+                user: match.user ?? undefined,
                 text: match.text ?? "",
               })),
             })),

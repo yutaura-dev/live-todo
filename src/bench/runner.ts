@@ -26,6 +26,8 @@ export type RunOptions = {
   readonly trials: number;
   readonly split?: Split;
   readonly difficulty?: Difficulty;
+  /** 実データ（匿名化したもの）か合成のケースだけを走らせる */
+  readonly origin?: Origin;
   /** 同時に走らせるケースの数（既定は 1） */
   readonly concurrency?: number;
   /** 試行ごとの Decisions。試行の番号を渡す理由: キャッシュを試行ごとに分け、答えの揺れを測るため */
@@ -34,8 +36,13 @@ export type RunOptions = {
   readonly generationFor?: (trial: number) => Layer.Layer<Generation>;
 };
 
-export const selectCases = <C extends { readonly split: Split; readonly difficulty: Difficulty }>(cases: ReadonlyArray<C>, filter: { readonly split?: Split; readonly difficulty?: Difficulty }) =>
-  cases.filter((c) => (filter.split === undefined || c.split === filter.split) && (filter.difficulty === undefined || c.difficulty === filter.difficulty));
+export type Origin = BenchCase<unknown>["origin"];
+export type CaseFilter = { readonly split?: Split; readonly difficulty?: Difficulty; readonly origin?: Origin };
+
+export const selectCases = <C extends { readonly split: Split; readonly difficulty: Difficulty; readonly origin: Origin }>(cases: ReadonlyArray<C>, filter: CaseFilter) =>
+  cases.filter(
+    (c) => (filter.split === undefined || c.split === filter.split) && (filter.difficulty === undefined || c.difficulty === filter.difficulty) && (filter.origin === undefined || c.origin === filter.origin),
+  );
 
 /**
  * ケース × 試行ごとに問いを聞き、アプリの振る舞いが通ったとする振る舞いに入っていれば通ったとする。答えなかったら「判断できなかった」で落ちる。

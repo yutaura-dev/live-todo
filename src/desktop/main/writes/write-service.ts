@@ -12,24 +12,22 @@ import {
 import { autoRequestWrite, completeByWrite, effectsOf, itemsOf, type PlanGroup, replaceEffect, turnOf } from "../../../domain/plan/plan.js";
 import { confirmCompletion, finishCompletion, noteEffects, receive, type Task } from "../../../domain/task/task.js";
 import { abandon, approve, cancel, fail, interrupt, requestWrite, settle, succeed, withdraw, type Write } from "../../../domain/write/write.js";
-import { DocumentStore, documentsOf } from "../../../store/document-store.js";
+import { DocumentStore } from "../../../store/document-store.js";
+import { withdrawProposalsOfEnded } from "../proposals/withdraw-for-ended.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import type { AutonomyView, Reply, WriteView } from "../../shared/api.js";
 import { Planner } from "../plan/planner.js";
 import { TaskIds } from "../task-service.js";
 import { paramsOf, WRITE_OPERATIONS, WriteProvider, type WriteOutcome } from "./write-provider.js";
-import { PUSH_OPERATION } from "./push-fix.js";
-import { allowed, AutonomyPolicy, clearOperationLimit, type Level, limitOf, setOperationLimit } from "../../../domain/autonomy/autonomy-policy.js";
+import { allowed, clearOperationLimit, type Level, limitOf, setOperationLimit } from "../../../domain/autonomy/autonomy-policy.js";
+import { currentPolicy, lockPolicy, policies } from "./autonomy.js";
+import { ALL_OPERATIONS, listedInPolicy, operationsOf, ownerOf, UNBOUND_OPERATIONS } from "./autonomy-operations.js";
+import { accounts } from "../sources/account-service.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
-import { AGENT_OPERATIONS } from "../agent/agent-operations.js";
 import { Denied } from "../../../domain/denied.js";
 import { lockWrite, toAccount, withdrawPending, writes } from "./writes.js";
 
-export { writes };
-// PC に 1 つなので、決まった ID で 1 件だけ持つ
-const policies = documentsOf("autonomy-policy", Schema.Struct({ id: Schema.String, policy: AutonomyPolicy }));
-export const currentPolicy = Effect.map(policies.find("current"), (found): AutonomyPolicy => (Option.isSome(found) ? found.value.policy : { limits: [] }));
-const OPERATIONS = [...WRITE_OPERATIONS, PUSH_OPERATION, ...AGENT_OPERATIONS];
+export { currentPolicy, writes };
 
 export type ShownEffect = { readonly id: string; readonly checked: boolean; readonly target: string; readonly operation: string };
 /** チェックリストに出すもの（まだ頼んでいない・書き込めなかったもの） */
@@ -74,9 +72,10 @@ export class WriteService extends Context.Service<
     confirmCompletion(taskId: string, shown: ReadonlyArray<ShownEffect>): Effect.Effect<Reply<null>, StoreCorrupted>;
     /** チェックリストの ☑ を付ける・外す、書き込めなかったものをもう一度頼む（押したことが承認） */
     effectAction(taskId: string, effectId: string, action: "check" | "uncheck" | "retry"): Effect.Effect<Reply<null>, StoreCorrupted>;
-    /** 自動でやってよい範囲（操作ごとの上限） */
+    /** 自動でやってよい範囲（つないでいるアカウントごとの、その Source の操作の上限と、アカウントに属さない操作の上限） */
     autonomy(): Effect.Effect<ReadonlyArray<AutonomyView>, StoreCorrupted>;
-    setLimit(operation: string, limit: Level | null): Effect.Effect<Reply<null>, StoreCorrupted>;
+    /** account が null なら、アカウントに属さない操作（Claude Code の作業）の上限 */
+    setLimit(account: string | null, operation: string, limit: Level | null): Effect.Effect<Reply<null>, StoreCorrupted>;
     /** 番が来た「自動でやる」書き込みの Action Item のうち、範囲に入るものを、ユーザーが範囲を決めたことを承認として書き込む */
     autoRun(): Effect.Effect<ReadonlyArray<string>, StoreCorrupted>;
     /** 起動したとき、書き込み中のまま残っていた書き込みを、やり直さずに「書けたか分からない」から確かめる */
@@ -330,6 +329,7 @@ export class WriteService extends Context.Service<
             }
             if (next.status === "完了待ち" && next.plan !== null && allSettled(effectsOf(next.plan))) next = yield* Effect.orDie(finishCompletion(next, app, "すべて済んだ"));
             if (next !== latest.value) yield* tasks.save(next);
+            if (next.status === "終わった" && latest.value.status !== "終わった") yield* withdrawProposalsOfEnded(tasks, taskId);
           }),
         );
 
@@ -393,24 +393,52 @@ export class WriteService extends Context.Service<
 
       const policyOf = currentPolicy;
 
+      const rowsOf = (policy: Effect.Success<typeof currentPolicy>, account: string | null, operations: ReadonlyArray<{ name: string; label: string; level: Level }>) =>
+        operations.map((op) => {
+          const limit = limitOf(policy, account, op.name);
+          return { operation: op.name, label: op.label, level: op.level, limit: limit === "決めていない" ? null : limit };
+        });
+
       const autonomyOf = () =>
         Effect.gen(function* () {
           const policy = yield* policyOf;
-          return OPERATIONS.map((op) => ({ operation: op.name, label: op.label, level: op.level, limit: limitOf(policy, op.name) === "決めていない" ? null : (limitOf(policy, op.name) as Level) }));
+          const listed = (yield* accounts.all()).filter(listedInPolicy);
+          return [
+            ...listed.map((account) => ({
+              account: { id: account.id, label: account.label, origin: account.origin, status: account.status as "つないでいる" | "つなぎ直しが要る" },
+              rows: rowsOf(policy, account.id, operationsOf(account)),
+            })),
+            { account: null, rows: rowsOf(policy, null, UNBOUND_OPERATIONS) },
+          ];
         });
 
-      const setLimitOf = (operation: string, limit: Level | null) =>
-        Effect.gen(function* () {
-          if (!OPERATIONS.some((op) => op.name === operation)) return { ok: false, reason: "その操作はありません" } as const;
-          const policy = yield* policyOf;
-          const next = yield* (limit === null ? clearOperationLimit(policy, user, operation) : setOperationLimit(policy, user, operation, limit)).pipe(Effect.orDie);
-          yield* policies.save({ id: "current", policy: next });
-          return { ok: true, value: null } as const;
-        });
+      const setLimitOf = (accountId: string | null, operation: string, limit: Level | null) =>
+        lockPolicy("current")(
+          Effect.gen(function* () {
+            if (!ALL_OPERATIONS.some((op) => op.name === operation)) return { ok: false, reason: "その操作はありません" } as const;
+            const key = { account: accountId, operation };
+            const policy = yield* policyOf;
+            let next;
+            if (limit === null) next = yield* Effect.orDie(clearOperationLimit(policy, user, key));
+            else {
+              // 外したばかりのアカウントに上限を書き戻さないよう、鍵の中で今のアカウントを読む
+              const account = accountId === null ? Option.none() : yield* accounts.find(accountId);
+              if (accountId !== null && Option.isNone(account)) return { ok: false, reason: "アカウントが見つかりません" } as const;
+              const held = Option.match(account, { onNone: () => UNBOUND_OPERATIONS, onSome: operationsOf }).some((op) => op.name === operation);
+              const state = Option.match(account, { onNone: () => "アカウントに属さない操作" as const, onSome: (a) => a.status });
+              const result = yield* setOperationLimit(policy, user, key, limit, state, held ? "その Source が持つ操作" : "その Source が持たない操作").pipe(Effect.result);
+              if (result._tag === "Failure") return { ok: false, reason: result.failure.reason } as const;
+              next = result.success;
+            }
+            yield* policies.save({ id: "current", policy: next });
+            return { ok: true, value: null } as const;
+          }),
+        );
 
       const autoRunOf = () =>
         Effect.gen(function* () {
           const policy = yield* policyOf;
+          const known = yield* accounts.all();
           const touched: string[] = [];
           for (const task of (yield* tasks.listForBoard()).filter((t) => t.status === "やること" && t.plan !== null)) {
             const own = new Set((yield* items.findMany(task.sourceItemIds)).map((fact) => fact.uri));
@@ -419,8 +447,9 @@ export class WriteService extends Context.Service<
               if (how.type !== "write") continue;
               if (Option.isNone(yield* autoRequestWrite(task.plan!, item.id, app).pipe(Effect.option))) continue;
               const level = WRITE_OPERATIONS.find((op) => op.name === how.operation)?.level ?? "外への書き込み（本番）";
-              const limit = limitOf(policy, how.operation);
-              const decision = allowed(level, limit, own.has(how.subjectUri) ? "その Task の事実そのもの" : "ほかの対象（同じアカウントでも）");
+              const owner = ownerOf(known, how.subjectUri);
+              const limit = owner === undefined ? "決めていない" : limitOf(policy, owner.id, how.operation);
+              const decision = allowed(level, owner === undefined ? "特定できない" : "特定できた", limit, own.has(how.subjectUri) ? "その Task の事実そのもの" : "ほかの対象（同じアカウントでも）");
               if (decision !== "自動でやる") continue;
               const decoded = paramsFromJson(how.operation, how.paramsJson);
               if (Option.isNone(decoded)) continue;
@@ -542,7 +571,7 @@ export class WriteService extends Context.Service<
         withdrawSkipped: (taskId) => withDocs(withdrawSkippedOf(taskId)),
         forgetAccount: (origin) => withDocs(forgetAccountOf(origin)),
         autonomy: () => withDocs(autonomyOf()),
-        setLimit: (operation, limit) => withDocs(setLimitOf(operation, limit)),
+        setLimit: (account, operation, limit) => withDocs(setLimitOf(account, operation, limit)),
         autoRun: () => withDocs(autoRunOf()),
         confirmCompletion: (taskId, shown) => withDocs(confirmCompletionOf(taskId, shown)),
         effectAction: (taskId, effectId, action) => withDocs(effectActionOf(taskId, effectId, action)),

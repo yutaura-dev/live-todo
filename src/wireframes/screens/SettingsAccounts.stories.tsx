@@ -35,6 +35,9 @@ export const Microsoftにサインインしている: Story = { name: "Microsoft
 
 export const 範囲と名前: Story = { args: { flow: { kind: "足す", step: "範囲と名前" } } };
 
+/** Slack は、canvas を取り込むかだけを選べる */
+export const Slackの範囲と名前: Story = { name: "Slack の範囲と名前", args: { flow: { kind: "足す", step: "範囲と名前", source: "slack" } } };
+
 /** 外したのと同じアカウントを足そうとしたら、前のアカウントに戻す */
 export const 外したアカウントと同じ: Story = { args: { flow: { kind: "足す", step: "同じアカウント", which: "外した" } } };
 
@@ -45,5 +48,11 @@ export const 範囲を狭める: Story = { args: { flow: { kind: "範囲を変�
 
 /** 権限が増える範囲に広げると、サインインし直しが要る（ADR-0017） */
 export const 権限が増える範囲に広げる: Story = { args: { flow: { kind: "範囲を変える", source: "outlook" } } };
+
+/** canvas を外すと、取り込んだ canvas の事実を範囲の外として消す */
+export const Slackのcanvasを外す: Story = { name: "Slack の canvas を外す", args: { flow: { kind: "範囲を変える", source: "slack", canvas: "外す" } } };
+
+/** canvas を足すと、canvas の取り込みを初めからやり直す（つなぎ直しは要らない） */
+export const Slackのcanvasを足す: Story = { name: "Slack の canvas を足す", args: { flow: { kind: "範囲を変える", source: "slack", canvas: "足す" } } };
 
 export const 外す: Story = { args: { flow: { kind: "外す" } } };

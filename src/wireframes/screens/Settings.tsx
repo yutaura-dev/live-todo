@@ -38,7 +38,8 @@ export const CHECK_FAILED_ROLES: AiRole[] = KEY_NEEDED_ROLES.map((role) =>
 export const SUSPENDED_ROLES: AiRole[] = ROLES.map((role) => (role.name === "Generation" ? { ...role, problem: "API キーが切れた" } : role));
 
 /**
- * 自動でやってよい範囲（specs/autonomy-policy.spec.ts）。
+ * 自動でやってよい範囲（specs/autonomy-policy.spec.ts）。つないでいる（つなぎ直しが要るを含む）アカウントごとに、その Source の操作を並べる。
+ * 足したアカウントの操作が並び、外したアカウント（会社の Notion）とまだつないでいないアカウント（会社の Outlook）は並ばない。外したアカウントの設定は消える。
  * 操作の段は provider が決めていて、上限と比べた答えは「自動でやる」か「承認してから」の 2 つしかない。
  * 段の表（4 段 + 決めない の 5 択）をやめた理由: どの列を選んでも答えは 2 通りで、
  * 「下書きまで」と「本番まで」のどちらを選ぶべきかを、操作の段を覚えて比べないと決められなかったため。
@@ -54,14 +55,19 @@ const LEVEL_LABELS: Record<Level, string> = {
 };
 
 const OPERATIONS: Operation[] = [
+  // 同じ GitHub でも、アカウントごとに決める（会社は PR へのコメントまで自動、私用は merge まで自動）
+  { group: "会社の GitHub", source: "github", name: "draft の PR を作る", level: "外への書き込み（下書き）", setting: "自動でやる" },
+  { group: "会社の GitHub", source: "github", name: "issue・PR にコメントする", level: "外への書き込み（本番）", setting: "自動でやる" },
+  { group: "会社の GitHub", source: "github", name: "PR を merge する", level: "外への書き込み（本番）", setting: null },
+  { group: "私用の GitHub", source: "github", name: "draft の PR を作る", level: "外への書き込み（下書き）", setting: null },
+  { group: "私用の GitHub", source: "github", name: "issue・PR にコメントする", level: "外への書き込み（本番）", setting: null },
+  { group: "私用の GitHub", source: "github", name: "PR を merge する", level: "外への書き込み（本番）", setting: "自動でやる" },
+  { group: "会社の Slack", source: "slack", name: "スレッドに返信する", level: "外への書き込み（本番）", setting: "承認してから" },
+  { group: "私用の Gmail", source: "gmail", name: "返信の下書きを作る", level: "外への書き込み（下書き）", setting: "自動でやる" },
+  { group: "私用の Gmail", source: "gmail", name: "メールを送る", level: "外への書き込み（本番）", setting: null },
+  // アカウントに属さない Claude Code の作業は、最後にまとめる
   { group: "Claude Code", source: null, name: "調べる（コード・ログを読む）", level: "調べる", setting: null },
   { group: "Claude Code", source: null, name: "直す（作業場所でファイルを書き換える）", level: "ローカルの書き込み", setting: null },
-  { group: "GitHub", source: "github", name: "draft の PR を作る", level: "外への書き込み（下書き）", setting: "自動でやる" },
-  { group: "GitHub", source: "github", name: "issue・PR にコメントする", level: "外への書き込み（本番）", setting: "自動でやる" },
-  { group: "GitHub", source: "github", name: "PR を merge する", level: "外への書き込み（本番）", setting: null },
-  { group: "Slack", source: "slack", name: "スレッドに返信する", level: "外への書き込み（本番）", setting: "承認してから" },
-  { group: "Gmail", source: "gmail", name: "返信の下書きを作る", level: "外への書き込み（下書き）", setting: "自動でやる" },
-  { group: "Gmail", source: "gmail", name: "メールを送る", level: "外への書き込み（本番）", setting: null },
 ];
 
 /** 決めていない操作は、手元で書くまでを自動でやる（新しく足された操作が、知らないうちに外へ書かないように） */
@@ -208,6 +214,27 @@ export function Settings(props: { roles?: AiRole[]; annotate?: boolean; onNaviga
                 />
               ))}
             </div>
+            {!setup && (
+            <div className="wf-stack" style={{ gap: 8 }}>
+              <span className="wf-task-top">
+                <strong>あなたについて</strong>
+                <M n={8} />
+              </span>
+              <p className="wf-sub">AI が、事実の中の誰があなたか・あなたが担当かを読み違えないよう、判定や Task を書くときに渡します</p>
+              <ul className="wf-stack" style={{ gap: 4 }}>
+                <li className="wf-task-reason">GitHub（会社）: @yutaura　Slack（会社）: @kenji　Gmail（私用）: me@gmail.com</li>
+                <li className="wf-task-reason">アカウントをつないだときに分かった名前を、自動で渡します</li>
+              </ul>
+              <label className="wf-field">
+                <span>役割・担当・所属など（500 字まで）</span>
+                <textarea rows={3} defaultValue={"サポート Web チームのエンジニア。移行チームのリードではない。経費の精算は自分の担当"} />
+                <span className="wf-task-reason">42 / 500 字</span>
+              </label>
+              <span className="wf-button-row">
+                <Button>保存する</Button>
+              </span>
+            </div>
+            )}
           </section>
 
           {!setup && (
@@ -310,7 +337,7 @@ function AutonomyPolicy({ mark }: { mark: ReactNode }) {
         自動でやってよい範囲 {mark}
       </h2>
       <p className="wf-sub">
-        自動にした操作は、計画の項目の番が来たら、確かめずにやります。自動で書き込むのは、その Task が追っている事実（その PR・そのスレッド）だけで、ほかへの書き込みは自動にしていても承認を求めます
+        自動にした操作は、計画の項目の番が来たら、確かめずにやります。自動で書き込むのは、その Task が追っている事実（その PR・そのスレッド）だけで、ほかへの書き込みは自動にしていても承認を求めます。アカウントごとに決め、外したアカウントの設定は消えます
       </p>
       <table className="wf-policy">
         <thead>
@@ -325,6 +352,7 @@ function AutonomyPolicy({ mark }: { mark: ReactNode }) {
             <tr>
               <th scope="rowgroup" colSpan={3} className="wf-policy-group">
                 {group}
+                {ACCOUNTS.find((account) => account.label === group)?.status === "つなぎ直しが要る" && <span className="wf-sub">（つなぎ直すまで自動ではしません）</span>}
               </th>
             </tr>
             {OPERATIONS.map((operation, row) => {
@@ -432,11 +460,12 @@ function Accounts({ mark, troubleMark }: { mark: ReactNode; troubleMark: ReactNo
 export const SETTINGS_NOTES = [
   { n: 1, text: "AI の認証が通らない間は、ほかの画面を開けない。同期・判定・AI の作業も止める。「〇〇を直す」でその使い道のカードへ飛び、キーの置き換えや選び直しはそこでする" },
   { n: 2, text: "3 つは役割の違いで、確かさの段ではない。それぞれ選んで、認証が通ったときだけ使える。API キーは保存済みかだけを見せ、中身は出さない（置き換えはできる）" },
-  { n: 3, text: "操作の段は provider が決めているので、上限と比べた答えは「自動でやる／承認してから」の 2 つだけ。段は「この操作がすること」として見せ、選ぶのは 2 択にする。読むだけの操作は止められない" },
+  { n: 3, text: "つないでいるアカウントごとに決める（会社の GitHub と私用の GitHub で変えられる）。アカウントを足すと並び、外すと設定ごと消える。操作の段は provider が決めているので、上限と比べた答えは「自動でやる／承認してから」の 2 つだけ。段は「この操作がすること」として見せ、選ぶのは 2 択にする。読むだけの操作は止められない" },
   { n: 4, text: "状態ごとに出す操作が変わる。今の状態で最初にやること（つなぐ・つなぎ直す）だけを主要操作にし、外すはどの行でも控えめに置く" },
   { n: 5, text: "取り込みの困りごと（3 回続けて取り込めない・一度に大量に消えた）は、アカウントの行に出し、その場で片付けられるようにする。見通しの「取り込めていない」からここへ来る" },
   { n: 6, text: "困っているアカウントの数を目次に出す。長い画面を下までスクロールしなくても、直すものがあると分かるように" },
   { n: 7, text: "決まりごとに、次にいつ何を作るかを出す（決まりの文だけでは、次の回がいつかを頭で数えないと分からない）。足す・直すは［定期の Task］のダイアログ" },
+  { n: 8, text: "AI に渡すあなたの情報（ai-settings.spec の describeYourself）。アカウントごとの名前は、つないだときに分かったものを自動で渡すので、見せるだけ。役割・担当は自分で書く（cc で名前が挙がっただけなのに担当と読み違える、などを防ぐ）。AI に毎回渡すので 500 字まで" },
 ];
 
 export const SETUP_NOTES = [
@@ -449,6 +478,4 @@ export const SETUP_NOTES = [
   { n: 7, text: "選んだプラットフォームのつなぎ先のキーがまだなければ、カードの中で貼り付けてもらう。「確かめて保存する」で、通ったときだけキーチェーンに保存する" },
 ];
 
-export const SETTINGS_QUESTIONS = [
-  "自動でやってよい範囲を、アカウントごとではなく PC で 1 つにしているが、会社の GitHub と私用の GitHub で変えたくならないか？",
-];
+export const SETTINGS_QUESTIONS: string[] = [];

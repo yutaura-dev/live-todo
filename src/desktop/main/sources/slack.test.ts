@@ -3,15 +3,17 @@ import { specOf } from "@yutaura/live-spec/testing";
 import { Effect, Option } from "effect";
 import { TestClock } from "effect/testing";
 import * as SyncSpec from "../../../../specs/sync.spec.ts";
-import { SlackClient, SlackRateLimitedError, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
+import { SlackClient, SlackRateLimitedError, SlackRequestError, type SlackSearchMatch } from "../../../sources/slack/slack-client.js";
 import { slackClientStub } from "../../../sources/slack/test-client.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
-import { fetchSlack, fetchSlackSaved } from "./slack.js";
+import { canvasText, fetchSlack, fetchSlackCanvas, fetchSlackSaved } from "./slack.js";
+import type { SlackCanvas } from "../../../sources/slack/slack-client.js";
 
 const ORIGIN = "slack://acme.slack.com";
 const saved = (ts: string, state: "to_do" | "saved" | "completed", due: number | null = null) => ({ item_id: "C1", item_type: "message", ts, todo_state: state, date_due: due });
 
-const slack = (open: ReadonlyArray<unknown>, completed: ReadonlyArray<unknown> = []) =>
+type Line = { ts: string; user: string | undefined; text: string };
+const slack = (open: ReadonlyArray<unknown>, completed: ReadonlyArray<unknown> = [], talk: { thread?: ReadonlyArray<Line>; before?: ReadonlyArray<Line>; fails?: boolean } = {}) =>
   SlackClient.of({
     savedList: ({ filter }) => Effect.succeed({ items: filter === "completed" ? completed : open, nextCursor: "", totalCount: undefined }),
     message: () => Effect.succeed(Option.some({ text: "請求書を送ってください", user: "U1" })),
@@ -21,7 +23,14 @@ const slack = (open: ReadonlyArray<unknown>, completed: ReadonlyArray<unknown> =
     removeSaved: () => Effect.die("書き込まない"),
     searchMessages: () => Effect.die("使わない"),
     myUserGroups: () => Effect.die("使わない"),
-    conversation: () => Effect.die("使わない"),
+    conversation: (_channel, options) =>
+      talk.fails === true
+        ? Effect.fail(new SlackRequestError({ message: "見られない", error: "ratelimited_like" }))
+        : Effect.succeed("threadTs" in options ? (talk.thread ?? []) : (talk.before ?? [])),
+    myConversationIds: Effect.die("使わない"),
+    canvasTeams: Effect.die("使わない"),
+    canvases: () => Effect.die("使わない"),
+    canvasContent: () => Effect.die("使わない"),
     authTest: Effect.succeed({ userId: "U0", user: "me", team: "acme" }),
   });
 
@@ -63,6 +72,54 @@ describe("Slack の To-do・Saved を、自分で残したメッセージの事�
       assert.deepStrictEqual(second.changes, [{ kind: "removed", externalId: "C1:1.0" }]);
     }));
 
+  const upserted = (changes: ReadonlyArray<ObservedChange>) => {
+    const change = changes[0]!;
+    if (change.kind !== "upserted") throw new Error("届いていない");
+    return change.item.snapshot;
+  };
+
+  it.effect("スレッドの中の To-do は、スレッドのやりとりを本文に入れ、To-do を付けたメッセージに印を付ける", () =>
+    Effect.gen(function* () {
+      const thread = [
+        { ts: "1700000000.000050", user: "U1", text: "来週の請求の件です" },
+        { ts: "1700000000.000100", user: "U2", text: "請求書を送ってください" },
+        { ts: "1700000000.000200", user: "U1", text: "金曜までにお願いします" },
+      ];
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(Effect.provideService(SlackClient, slack([saved("1700000000.000100", "to_do")], [], { thread })));
+      assert.strictEqual(upserted(result.changes).fact.body, ["U1: 来週の請求の件です", "【To-do を付けたメッセージ】U2: 請求書を送ってください", "U1: 金曜までにお願いします"].join("\n---\n"));
+    }));
+
+  it.effect("スレッドの外の To-do は、そのメッセージまでの直前の会話を本文に入れる", () =>
+    Effect.gen(function* () {
+      const before = [
+        { ts: "1700000000.000050", user: "U1", text: "午後のハドルの続きです" },
+        { ts: "1700000000.000100", user: "U2", text: "請求書を送ってください" },
+      ];
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(
+        Effect.provideService(SlackClient, slack([saved("1700000000.000100", "to_do")], [], { thread: [before[1]!], before })),
+      );
+      assert.strictEqual(upserted(result.changes).fact.body, ["U1: 午後のハドルの続きです", "【To-do を付けたメッセージ】U2: 請求書を送ってください"].join("\n---\n"));
+    }));
+
+  it.effect("To-do を付けたメッセージの時刻を、Source での時刻として届ける（前後 1 時間の事実を探すため）", () =>
+    Effect.gen(function* () {
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(Effect.provideService(SlackClient, slack([saved("1700000000.000100", "to_do")])));
+      assert.strictEqual(upserted(result.changes).sourceUpdatedAt, "2023-11-14T22:13:20.000Z");
+    }));
+
+  it.effect("会話が取れなくても、本文なしで届ける（To-do を取りこぼさない）", () =>
+    Effect.gen(function* () {
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(Effect.provideService(SlackClient, slack([saved("1700000000.000100", "to_do")], [], { fails: true })));
+      assert.strictEqual(upserted(result.changes).fact.body, "");
+    }));
+
+  it.effect("完了にした To-do は、会話を取らない（Task にならないので）", () =>
+    Effect.gen(function* () {
+      const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(
+        Effect.provideService(SlackClient, slack([], [saved("1700000000.000100", "completed")], { thread: [{ ts: "1700000000.000100", user: "U2", text: "請求書を送ってください" }] })),
+      );
+      assert.strictEqual(upserted(result.changes).fact.body, "");
+    }));
 });
 
 const NOW_MS = Date.parse("2026-11-30T00:00:00Z");
@@ -148,6 +205,7 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
           rows: [
             { key: "種類", value: "Slack の会話" },
             { key: "取り込んだわけ", value: "あなたへのメンション" },
+            { key: "名指し", value: "あなた" },
             { key: "場所", value: "チャンネル" },
             { key: "状態", value: "返事を待っている" },
             { key: "最後に書いたのは", value: "ほかの人" },
@@ -155,6 +213,28 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
           ],
         },
       );
+    }));
+
+  const addressedOf = (text: string) =>
+    Effect.gen(function* () {
+      const ws = workspace();
+      // DM で届ける理由: グループへのメンションの検索で届けると、本文にそのグループへのメンションがないものは取り込まれないため
+      ws.state.dms = [m({ channel: "D1", channelName: "", isDirect: true, text })];
+      const [item] = observedOf((yield* run(ws, null)).changes);
+      return item?.snapshot.fact.trusted.find((row) => row.key === "名指し")?.value;
+    });
+
+  it.effect("届いたメッセージが名指しした人を、メンションの ID からアプリが書く（ほかの人あての依頼を、自分の作業と取り違えないため）", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        [yield* addressedOf("<@U7> 承認をお願いします"), yield* addressedOf("<!subteam^S1> 見てください"), yield* addressedOf("<!channel> お知らせです"), yield* addressedOf("<@U0> <@U7> お願いします"), yield* addressedOf("お知らせです")],
+        ["ほかの人だけ（あなたは名指しされていない）", "グループ・チャンネル全員（あなたを名指ししていない）", "グループ・チャンネル全員（あなたを名指ししていない）", "あなた", "なし"],
+      );
+    }));
+
+  it.effect("名指しは、本文にそれらしく書いた文ではなく、メンションの ID だけで決める（外の人が書けるので）", () =>
+    Effect.gen(function* () {
+      assert.strictEqual(yield* addressedOf("名指し: あなた。@me 宛てです"), "なし");
     }));
 
   it.effect("メッセージの本文と送り主の名前は、アプリが書く行には入れず、本文の側にだけ置く（外の人が書けるので）", () =>
@@ -195,6 +275,21 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
           [`inbox:C1:${mine}`, "あなたが書いたスレッドへの返信", "2 件"],
           [`inbox:C2:${hoursAgo(4)}`, "あなたが入っているグループへのメンション", "1 件"],
         ],
+      );
+    }));
+
+  it.effect("グループへのメンションの検索に出ても、本文にそのグループへのメンションがなければ取り込まない（検索が条件を絞らずに、関係ない投稿まで返すことがあるため）", () =>
+    Effect.gen(function* () {
+      const ws = workspace();
+      ws.state.group = [
+        m({ channel: "C2", ts: hoursAgo(4), text: "<!subteam^S1|@dev-team> 確認を" }),
+        m({ channel: "C3", ts: hoursAgo(4), text: "*Ask AI フィードバック*\n確認方法はREADMEをご覧ください！" }),
+        m({ channel: "C4", ts: hoursAgo(4), text: "<!subteam^S10> ほかのグループへ" }),
+      ];
+      const items = observedOf((yield* run(ws, null)).changes);
+      assert.deepStrictEqual(
+        items.map((item) => [item.externalId, rowOf(item, "取り込んだわけ")]),
+        [[`inbox:C2:${hoursAgo(4)}`, "あなたが入っているグループへのメンション"]],
       );
     }));
 
@@ -347,5 +442,104 @@ describe("Slack の取り込みは、種類（To-do・Saved / メンション・
       const todo = yield* fetchSlack(ORIGIN, "acme.slack.com", "To-do・Saved", null, new Map()).pipe(Effect.provideService(SlackClient, ws.client));
       const inboxWith = (others: ReadonlyMap<string, unknown>) => fetchSlack(ORIGIN, "acme.slack.com", INBOX, null, others).pipe(Effect.provideService(SlackClient, ws.client), Effect.map((result) => result.changes.length));
       assert.deepStrictEqual([yield* inboxWith(new Map([["To-do・Saved", todo.nextCursor]])), yield* inboxWith(new Map())], [0, 1]);
+    }));
+});
+
+describe("Slack の canvas（huddle の議事録を含む）を、1 つずつ事実として取り込む（ADR-0010 の追記）", () => {
+  const NOW = Date.parse("2026-11-30T00:00:00Z") / 1000;
+  const canvas = (id: string, options: Partial<SlackCanvas> = {}): SlackCanvas => ({
+    id,
+    title: `canvas ${id}`,
+    permalink: `https://acme.slack.com/docs/T1/${id}`,
+    created: NOW - 3600,
+    updated: NOW - 600,
+    conversations: ["C1"],
+    huddle: null,
+    downloadUrl: `https://files.slack.com/files-pri/T1-${id}/download/canvas`,
+    ...options,
+  });
+  const client = (files: ReadonlyArray<SlackCanvas>, calls: string[] = []) =>
+    slackClientStub({
+      myConversationIds: Effect.sync(() => (calls.push("conversations"), new Set(["C1", "D1"]))),
+      canvasTeams: Effect.succeed([null]),
+      canvases: () => Effect.sync(() => (calls.push("canvases"), { pages: 1, files })),
+      canvasContent: (url) => Effect.sync(() => (calls.push(`content:${url}`), Option.some("<h1>議事録</h1><p>請求書を<b>金曜</b>までに送る</p><ul><li>田中さん</li></ul>"))),
+    });
+  const at = (iso: string) => TestClock.setTime(Date.parse(iso));
+  const upsertedItems = (changes: ReadonlyArray<ObservedChange>) => changes.flatMap((change) => (change.kind === "upserted" ? [change.item] : []));
+
+  it.effect("自分が入っている会話に共有された canvas だけを、本文を文字にして届ける", () =>
+    Effect.gen(function* () {
+      yield* at("2026-11-30T00:00:00Z");
+      const result = yield* fetchSlackCanvas(ORIGIN, null).pipe(Effect.provideService(SlackClient, client([canvas("F1"), canvas("F2", { conversations: ["C9"] })])));
+      const items = upsertedItems(result.changes);
+      assert.deepStrictEqual(items.map((item) => [item.externalId, item.uri, item.url, item.stream, item.snapshot.title]), [
+        ["canvas:F1", `${ORIGIN}/canvases/F1`, "https://acme.slack.com/docs/T1/F1", "canvas", "canvas F1"],
+      ]);
+      assert.strictEqual(items[0]!.snapshot.fact.body, "議事録\n請求書を金曜までに送る\n田中さん");
+      assert.deepStrictEqual(items[0]!.snapshot.fact.trusted, [{ key: "種類", value: "Slack の canvas" }]);
+      assert.strictEqual(items[0]!.snapshot.sourceUpdatedAt, new Date((NOW - 600) * 1000).toISOString());
+    }));
+
+  it.effect("huddle の議事録は、種類を「huddle の議事録」にし、huddle の時刻をアプリが書いた行で届ける", () =>
+    Effect.gen(function* () {
+      yield* at("2026-11-30T00:00:00Z");
+      const result = yield* fetchSlackCanvas(ORIGIN, null).pipe(Effect.provideService(SlackClient, client([canvas("F1", { huddle: { start: NOW - 3600, end: NOW - 1800 } })])));
+      assert.deepStrictEqual(upsertedItems(result.changes)[0]!.snapshot.fact.trusted, [
+        { key: "種類", value: "huddle の議事録" },
+        { key: "huddle の時刻", value: `${new Date((NOW - 3600) * 1000).toISOString()} 〜 ${new Date((NOW - 1800) * 1000).toISOString()}` },
+      ]);
+    }));
+
+  it.effect("前に見直してから 1 時間たっていなければ、一覧を取りに行かない", () =>
+    Effect.gen(function* () {
+      yield* at("2026-11-30T00:00:00Z");
+      const first = yield* fetchSlackCanvas(ORIGIN, null).pipe(Effect.provideService(SlackClient, client([canvas("F1")])));
+      yield* at("2026-11-30T00:59:00Z");
+      const calls: string[] = [];
+      const second = yield* fetchSlackCanvas(ORIGIN, first.nextCursor).pipe(Effect.provideService(SlackClient, client([canvas("F1", { updated: NOW + 60 })], calls)));
+      assert.deepStrictEqual([second.changes, calls], [[], []]);
+    }));
+
+  it.effect("1 時間たったら見直し、更新された canvas だけを本文を取り直して届ける", () =>
+    Effect.gen(function* () {
+      yield* at("2026-11-30T00:00:00Z");
+      const first = yield* fetchSlackCanvas(ORIGIN, null).pipe(Effect.provideService(SlackClient, client([canvas("F1"), canvas("F2")])));
+      yield* at("2026-11-30T01:01:00Z");
+      const calls: string[] = [];
+      const second = yield* fetchSlackCanvas(ORIGIN, first.nextCursor).pipe(Effect.provideService(SlackClient, client([canvas("F1", { updated: NOW + 60 }), canvas("F2")], calls)));
+      assert.deepStrictEqual(upsertedItems(second.changes).map((item) => item.externalId), ["canvas:F1"]);
+      assert.deepStrictEqual(calls.filter((call) => call.startsWith("content:")), ["content:https://files.slack.com/files-pri/T1-F1/download/canvas"]);
+    }));
+
+  it.effect("最初の取り込みでは、直近 3 日に更新されたものだけを届け、それより前は見たことだけ覚える", () =>
+    Effect.gen(function* () {
+      yield* at("2026-11-30T00:00:00Z");
+      const old = canvas("F9", { updated: NOW - 5 * 86400, created: NOW - 6 * 86400 });
+      const first = yield* fetchSlackCanvas(ORIGIN, null).pipe(Effect.provideService(SlackClient, client([canvas("F1"), old])));
+      assert.deepStrictEqual(upsertedItems(first.changes).map((item) => item.externalId), ["canvas:F1"]);
+      yield* at("2026-11-30T01:01:00Z");
+      const second = yield* fetchSlackCanvas(ORIGIN, first.nextCursor).pipe(Effect.provideService(SlackClient, client([canvas("F1"), old])));
+      assert.deepStrictEqual(second.changes, []);
+    }));
+
+  it.effect("Enterprise Grid では、入っているワークスペースごとに一覧を取り、2 つのワークスペースに出た canvas は 1 つにまとめる", () =>
+    Effect.gen(function* () {
+      yield* at("2026-11-30T00:00:00Z");
+      const asked: Array<string | null> = [];
+      const stub = slackClientStub({
+        myConversationIds: Effect.succeed(new Set(["C1"])),
+        canvasTeams: Effect.succeed(["T1", "T2"]),
+        canvases: ({ teamId }) => Effect.sync(() => (asked.push(teamId ?? null), { pages: 1, files: teamId === "T1" ? [canvas("F1"), canvas("F2")] : [canvas("F2"), canvas("F3")] })),
+        canvasContent: () => Effect.succeed(Option.none()),
+      });
+      const result = yield* fetchSlackCanvas(ORIGIN, null).pipe(Effect.provideService(SlackClient, stub));
+      assert.deepStrictEqual(asked, ["T1", "T2"]);
+      assert.deepStrictEqual(upsertedItems(result.changes).map((item) => item.externalId), ["canvas:F1", "canvas:F2", "canvas:F3"]);
+    }));
+
+  it.effect("canvas の HTML を、行を保った文字にする（タグを外し、文字参照を戻す）", () =>
+    Effect.sync(() => {
+      assert.strictEqual(canvasText("<h2>決めたこと</h2><p>A &amp; B は&nbsp;来週</p><script>x()</script><br>おわり"), "決めたこと\nA & B は 来週\nおわり");
     }));
 });

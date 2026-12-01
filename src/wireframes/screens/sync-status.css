@@ -1,0 +1,234 @@
+/* 取り込みの様子（SyncStatus.tsx）だけで使う。色は wireframe.css の変数だけを使う */
+.wf-rail-foot {
+  position: relative;
+}
+
+.wf-rail-sync {
+  display: grid;
+  gap: 0;
+  inline-size: 100%;
+  padding: 4px 8px;
+  border: var(--wf-line) dashed var(--wf-line-color);
+  border-radius: 4px;
+  background: none;
+  color: var(--wf-sub);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.wf-rail-sync[aria-current="page"] {
+  border: var(--wf-line) solid var(--wf-accent);
+  background: var(--wf-bg);
+  color: var(--wf-accent);
+}
+
+.wf-rail-sync--problem,
+.wf-rail-sync--problem[aria-current="page"] {
+  border: 2px solid var(--wf-error);
+  color: var(--wf-error);
+  font-weight: 700;
+}
+
+.wf-rail-sync-sub {
+  color: var(--wf-text);
+  font-weight: 700;
+}
+
+.wf-sync-late {
+  font-weight: 700;
+}
+
+.wf-sync-board {
+  display: grid;
+  grid-template-columns: repeat(4, 240px);
+  gap: 24px;
+}
+
+.wf-sync-board-cell {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.wf-sync-mini-rail {
+  display: grid;
+  gap: 8px;
+  align-content: end;
+  block-size: 120px;
+  padding: 8px;
+  border: var(--wf-line) solid var(--wf-line-color);
+  background: var(--wf-surface);
+}
+
+
+.wf-sync-summary {
+  display: flex;
+  gap: 40px;
+  margin-block-end: 24px;
+}
+
+.wf-sync-summary dt {
+  color: var(--wf-sub);
+  font-size: 12px;
+}
+
+.wf-sync-summary dd {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.wf-sync-held {
+  margin-block-end: 16px;
+}
+
+.wf-sync-intervals {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-inline-start: auto;
+}
+
+.wf-sync-interval {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wf-sync-interval .wf-placeholder-field {
+  inline-size: 72px;
+}
+
+.wf-timeline-label {
+  margin-block-start: 8px;
+  color: var(--wf-sub);
+  font-size: 12px;
+}
+
+.wf-timeline {
+  display: grid;
+}
+
+.wf-timeline-row {
+  display: grid;
+  grid-template-columns: 88px 16px 320px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-block-size: 32px;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.wf-timeline-time {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-timeline-what {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 縦の線と点。予定は破線と白抜き、終わったものは実線と塗りで、まだ起きていないことを線の種類で示す */
+.wf-timeline-dot {
+  position: relative;
+  align-self: stretch;
+}
+
+.wf-timeline-dot::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 7px;
+  border-inline-start: 2px solid var(--wf-line-color);
+}
+
+.wf-timeline--plan .wf-timeline-dot::before {
+  border-inline-start-style: dashed;
+}
+
+.wf-timeline-dot::after {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(50% - 5px);
+  inset-inline-start: 3px;
+  inline-size: 10px;
+  block-size: 10px;
+  border: 2px solid var(--wf-text);
+  border-radius: 50%;
+  background: var(--wf-text);
+}
+
+.wf-timeline--plan .wf-timeline-dot::after {
+  background: var(--wf-bg);
+}
+
+.wf-timeline--now .wf-timeline-dot::after {
+  border-color: var(--wf-accent);
+  background: var(--wf-accent);
+}
+
+.wf-timeline-row--quiet {
+  color: var(--wf-sub);
+}
+
+.wf-timeline-row--quiet .wf-timeline-dot::after {
+  border-color: var(--wf-line-color);
+  background: var(--wf-line-color);
+}
+
+.wf-timeline-row--late .wf-timeline-text {
+  font-weight: 700;
+}
+
+.wf-timeline-row--trouble .wf-timeline-text {
+  color: var(--wf-error);
+  font-weight: 700;
+}
+
+.wf-timeline-now {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-block: 8px;
+  padding-block: 4px;
+  border-block: 2px solid var(--wf-accent);
+  color: var(--wf-accent);
+  font-weight: 700;
+}
+
+.wf-timeline-quiet {
+  grid-column: 3 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+}
+
+.wf-timeline-quiet-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wf-timeline-row--quiet {
+  min-block-size: 24px;
+}
+
+.wf-timeline-row--quiet .wf-source {
+  opacity: 0.6;
+}
+
+
+.wf-sync-trend {
+  display: flex;
+  gap: 8px;
+  align-items: start;
+}
+
+.wf-sync-summary dt {
+  white-space: nowrap;
+}

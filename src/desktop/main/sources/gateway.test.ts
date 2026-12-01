@@ -79,6 +79,26 @@ describe("Slack の失敗を、取り込みの失敗の理由に振り分ける"
     assert.strictEqual(toSlackFetchError(new SlackCursorUnreadableError()).reason, "カーソルが使えない");
   });
 
+  it("Source のエラーには、Slack が返した理由のコードを添える（直し方がコードで違うので、画面で追えるように）", () => {
+    const error = toSlackFetchError(new SlackRequestError({ message: "x", error: "missing_argument" }));
+    assert.deepStrictEqual([error.reason, error.code], ["Source のエラー", "missing_argument"]);
+  });
+
+  it("どのメソッドが断ったかが分かれば、コードの前に添える（取り込みが複数のメソッドを呼ぶので、どこで断られたかを追えるように）", () => {
+    const error = toSlackFetchError(new SlackRequestError({ message: "x", error: "enterprise_is_restricted", method: "auth.teams.list" }));
+    assert.strictEqual(error.code, "auth.teams.list:enterprise_is_restricted");
+  });
+
+  it("想定外の応答には、どのメソッドの、どの項目が想定と違ったかを添える", () => {
+    const error = toSlackFetchError(new SlackRequestError({ message: "x", kind: "応答の形", method: "search.messages", path: "messages.matches.user" }));
+    assert.deepStrictEqual([error.reason, error.code], ["想定外の応答", "search.messages:messages.matches.user"]);
+  });
+
+  it("コードらしくない文字列は添えない（Slack の応答の中身をそのまま画面や記録に出さない）", () => {
+    const codes = ["missing argument: token=xoxc-1", "a".repeat(65), ""].map((error) => toSlackFetchError(new SlackRequestError({ message: "x", error })).code);
+    assert.deepStrictEqual(codes, [undefined, undefined, undefined]);
+  });
+
   it("Slack が返したそのほかの理由は Source のエラー、レート制限は回数の上限にする", () => {
     assert.deepStrictEqual(
       [toSlackFetchError(new SlackRequestError({ message: "x", error: "internal_error" })).reason, toSlackFetchError(new SlackRateLimitedError({ resetAt: "2026-11-28T00:00:00.000Z" })).reason],

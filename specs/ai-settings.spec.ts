@@ -26,6 +26,11 @@ export type AiSettings = {
   uses: { decisions: Choice | null; generation: Choice | null; agent: Choice | null };
   /** 認証が通らないとき、どの使い道で・なぜか */
   problem: { use: "Decisions" | "Generation" | "Agent"; reason: "API キーが切れた" | "権限がない" } | null;
+  /**
+   * あなたについて（ユーザーが書いた、自分の役割・担当・所属など）。AI に渡す材料の、アプリが書く行として添える（routing.spec）。
+   * 事実の中の誰が自分か、自分が担当かどうかを読み違えないようにするため。空なら渡さない
+   */
+  profile: string;
 };
 
 /** どれを使うか（プラットフォームとモデル。Agent はモデルを選ばないので null） */
@@ -52,7 +57,18 @@ export const actors: Record<string, Actor> = {
 /** アプリを初めて起動した（まだ何も設定していない） */
 export function initial(actor: Actor): AiSettings {
   ensure(actor.kind === "app", "アプリだけ");
-  return { status: "初期設定中", uses: { decisions: null, generation: null, agent: null }, problem: null };
+  return { status: "初期設定中", uses: { decisions: null, generation: null, agent: null }, problem: null, profile: "" };
+}
+
+/**
+ * あなたについてを書く・書き直す（空にすれば渡さない）
+ *
+ * AI に毎回渡すので、長すぎるもの（500 字を超える）は受け付けない。使える・使えないにかかわらず書ける
+ */
+export function describeYourself(settings: AiSettings, actor: Actor, text: "500 字以内" | "500 字を超える"): AiSettings {
+  ensure(actor.kind === "user", "ユーザーだけ");
+  ensure(text === "500 字以内", "500 字以内のときだけ（AI に毎回渡すので）");
+  return { ...settings, profile: "サポート Web チームのエンジニア。GM ではない" };
 }
 
 /**
@@ -82,7 +98,7 @@ export function configure(
   const complete = uses.decisions !== null && uses.generation !== null && uses.agent !== null;
   if (!complete) return { ...settings, uses };
   if (settings.status === "使えない" && settings.problem !== null && USE_KEY[settings.problem.use] !== use) return { ...settings, uses };
-  return { status: "使える", uses, problem: null };
+  return { ...settings, status: "使える", uses, problem: null };
 }
 
 const USE_KEY = { Decisions: "decisions", Generation: "generation", Agent: "agent" } as const;
@@ -105,6 +121,7 @@ export function reject(settings: AiSettings, actor: Actor): AiSettings {
 }
 
 export const inputs = {
+  describeYourself: { 書く: ["500 字以内"], 長すぎる: ["500 字を超える"] },
   configure: {
     Decisions: ["decisions", "選んだ・入れた", "いま入れた", "通った"],
     Generation: ["generation", "選んだ・入れた", "預かっている", "通った"],
@@ -128,6 +145,7 @@ export const reviewed = {
   "unused-field:uses": "どれを使うかは呼び出し先を決めるもので、操作の可否は変えない。3 つとも設定してあるときだけ使えることを、不変条件で確かめるために読んでいる",
   "anytime:configure": "どれを使うかは、いつでも選び直せる（初期設定中・使える・使えない のどれでも）。使えないときに直すのも、これで行う",
   "unused-field:problem": "どの使い道で・なぜ通らないかは、ユーザーに見せるもので、可否は変えない。使えないときだけあることを、不変条件で確かめるために読んでいる",
+  "anytime:describeYourself": "あなたについては、いつでも書き直せる（初期設定中・使える・使えない のどれでも）",
 };
 
 export const questions = [];
@@ -170,6 +188,12 @@ export const decisions = {
 };
 
 export const scenarios = {
+  "あなたについては、ユーザーが 500 字以内で書く": [
+    { do: initial, by: "アプリ" },
+    { do: describeYourself, by: "アプリ", input: "書く", denied: "ユーザーだけ" },
+    { do: describeYourself, by: "ユーザー", input: "長すぎる", denied: "500 字以内のときだけ（AI に毎回渡すので）" },
+    { do: describeYourself, by: "ユーザー", input: "書く", expect: { profile: "サポート Web チームのエンジニア。GM ではない" } },
+  ],
   "3 つとも設定したら、アプリを使えるようになる": [
     { do: initial, by: "アプリ", expect: { status: "初期設定中" } },
     { do: configure, by: "ユーザー", input: "通らない", denied: "認証を確かめて通ったときだけ" },

@@ -8,7 +8,7 @@ import { interpretOptionAspects, interpretRecommendation, optionAspectsQuestion,
 import { allQuestions } from "./index.js";
 import { interpretEffort } from "./plan.js";
 import { interpretBlockingNow, interpretPriorityLevel } from "./priority.js";
-import { factBelongsToTaskQuestion, factSameAsProposalQuestion, interpretSameCase, routingBand } from "./routing.js";
+import { factBelongsToTaskQuestion, factSameAsProposalQuestion, interpretSameCase, routingBand, workNeedsNewActionQuestion } from "./routing.js";
 import { detachNeedsReplanQuestion, interpretArrivalImpact, interpretDetach } from "./task.js";
 
 const task: TaskMaterial = {
@@ -99,24 +99,25 @@ describe("届いた事実が Task に効くか（状態が変わるか・書き�
   const p = (x: number) => answered({ probability: x });
 
   it("状態が変わる確率が高ければ、列・終わり方が変わる", () => {
-    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.9), needsRewrite: p(0.9) }), "列・終わり方が変わる");
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.1), stateChanges: p(0.9), needsRewrite: p(0.9) }), "列・終わり方が変わる");
   });
 
   it("状態は変わらず、書き直しが要る確率が高ければ、文章・計画が変わる", () => {
-    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.1), needsRewrite: p(0.9) }), "文章・計画が変わる");
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.1), stateChanges: p(0.1), needsRewrite: p(0.9) }), "文章・計画が変わる");
   });
 
   it("状態も変わらず、書き直しも要らなければ、関係ない", () => {
-    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.1), needsRewrite: p(0.1) }), "関係ない");
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.1), stateChanges: p(0.1), needsRewrite: p(0.1) }), "関係ない");
   });
 
   it("どちらかが閾値の間なら迷った（何も変えずに済ませない）", () => {
-    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.5), needsRewrite: p(0.1) }), "迷った");
-    assert.strictEqual(interpretArrivalImpact({ stateChanges: p(0.1), needsRewrite: p(0.5) }), "迷った");
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.1), stateChanges: p(0.5), needsRewrite: p(0.1) }), "迷った");
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.1), stateChanges: p(0.1), needsRewrite: p(0.5) }), "文章・計画が変わる");
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.1), stateChanges: p(0.1), needsRewrite: p(0.39) }), "関係ない");
   });
 
   it("断られたら迷った", () => {
-    assert.strictEqual(interpretArrivalImpact({ stateChanges: unanswered("Refused"), needsRewrite: p(0.9) }), "迷った");
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.1), stateChanges: unanswered("Refused"), needsRewrite: p(0.9) }), "迷った");
   });
 });
 
@@ -254,5 +255,27 @@ describe("選択肢の観点の問い", () => {
   it("観点の語に、spec の観点の意味を添えて聞く（重なる観点の境目で迷わないため）", () => {
     const decisions = optionAspectsQuestion.decisions({ task: {} as never, question: "q", options: [{ label: "a", then: "x" }, { label: "b", then: "y" }], aspects: ["あとの負担"] });
     assert.include(JSON.stringify(decisions), "あとで払う手間（保守・やり直し・手入れ）");
+  });
+});
+
+describe("新しく行動が要るかの区分（task-proposal.spec: 0.55 以上 0.8 未満が中間）", () => {
+  it("0.55 未満は低い（作らない）、0.55 以上 0.8 未満は中間（提案）、0.8 以上は高い（自動で作る）", () => {
+    assert.deepStrictEqual(
+      [0.54, 0.55, 0.79, 0.8].map((p) => routingBand(workNeedsNewActionQuestion, answered({ probability: p }))),
+      ["低い", "中間", "中間", "高い"],
+    );
+  });
+});
+
+describe("interpretArrivalImpact（やることがなくなったか）", () => {
+  const p = (probability: number) => answered({ probability });
+  it("やることがなくなったとはっきり答えたら（0.7 以上）、やることがなくなったにする（ほかの答えより先に見る）", () => {
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.9), stateChanges: p(0.9), needsRewrite: p(0.9) }), "やることがなくなった");
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.85), stateChanges: p(0.1), needsRewrite: p(0.1) }), "やることがなくなった");
+  });
+
+  it("はっきりしなければ（0.7 未満）、終えずに今までどおり決める", () => {
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: p(0.69), stateChanges: p(0.9), needsRewrite: p(0.1) }), "列・終わり方が変わる");
+    assert.strictEqual(interpretArrivalImpact({ nothingLeft: unanswered("Refused"), stateChanges: p(0.1), needsRewrite: p(0.1) }), "関係ない");
   });
 });

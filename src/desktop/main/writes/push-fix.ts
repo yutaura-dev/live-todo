@@ -2,12 +2,20 @@ import { Effect, Option, Schema } from "effect";
 import { GitHubClient } from "../../../sources/github/github-adapter.js";
 import type { Inspection } from "./write-provider.js";
 
-/** 直した内容を PR のブランチに push する（直す作業の成果からアプリが計画に足す。Generation の計画には書かせない） */
+/** 直した内容を PR のブランチに push する（Claude Code が PR のブランチを取り出して直したときに、アプリが計画に足す。Generation の計画には書かせない） */
 export const PUSH_OPERATION = {
   name: "github.push",
   label: "直した内容を PR のブランチに push する",
   level: "外への書き込み（本番）",
   description: "Claude Code が直した commit を、PR のブランチに push する",
+} as const;
+
+/** 直した内容で draft の PR を作る（PR のブランチではないところを直したとき。新しいブランチに push してから PR を作る。ADR-0027） */
+export const OPEN_PULL_REQUEST_OPERATION = {
+  name: "github.pull_request.draft",
+  label: "直した内容で draft の PR を作る",
+  level: "外への書き込み（下書き）",
+  description: "Claude Code が直した commit を新しいブランチに push し、draft の PR を作る",
 } as const;
 
 export type FixRecord = { readonly cwd: string; readonly repository: string; readonly headRef: string; readonly headSha: string; readonly commitSha: string; readonly files: ReadonlyArray<string> };

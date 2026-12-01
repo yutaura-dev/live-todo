@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { addFact, TaskProposal, propose } from "../../../domain/proposal/task-proposal.js";
 import { createTask, linkTo, placeWork, Routing, route, startRouting } from "../../../domain/routing/routing.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
@@ -25,8 +25,11 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import type { StoreCorrupted } from "../../../store/task-store.js";
 import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { TaskStore } from "../../../store/task-store.js";
+import { ImprovementLog } from "../improvement/improvement-log.js";
+import { clearKeptInputsInStore, type Noted, packDecisionInput } from "./decision-inputs.js";
 import { AiServices } from "../ai/ai-services.js";
-import { factContentOf, factMaterialOf, sourceOf, taskMaterialOf } from "../materials.js";
+import { factContentOf, factMaterialOf, isCompletedSaved, isSelfSaved, nearbyFactsOf, sourceOf, taskMaterialOf } from "../materials.js";
+import { withYou, You } from "../you.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
 
@@ -39,6 +42,8 @@ const BROKEN_RESPONSE_LIMIT = 3;
 
 const agent = { kind: "agent" } as const;
 const sync = { kind: "sync" } as const;
+/** 1 つの事実について、判定 1 を同時に聞く Task の数（事実も並べて振り分けるので、掛け合わせて AI の流量制限に当たらない程度にする） */
+const BELONGS_CONCURRENCY = 4;
 
 /** 振り分けで決めたこと（AI を呼び終えてから、まとめて書く） */
 type Plan = {
@@ -57,6 +62,8 @@ type Plan = {
   }>;
   undecided: boolean;
   records: CallRecord[];
+  /** AI に渡した材料と答えの写し（decision-inputs） */
+  inputs: Noted[];
 };
 
 const summaryOf = (records: ReadonlyArray<CallRecord>) =>
@@ -94,50 +101,93 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
       const items = yield* SourceItemStore;
+      const improvement = yield* ImprovementLog;
+      yield* clearKeptInputsInStore.pipe(Effect.provideService(DocumentStore, docs));
+      const writing = yield* Semaphore.make(1);
 
       const materialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts));
+      // 判定 1 だけには、Task が持つ事実の開く先も渡す（別の PR・別のスレッドを、同じ件と取り違えないため。routing.spec: 識別子は判定 1 の材料）
+      const linkMaterialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts, { withUrls: true }));
 
       const decide = (item: SourceItem, open: ReadonlyArray<Task>) =>
         Effect.gen(function* () {
           const decisionsOption = yield* ai.decisions;
           const generationOption = yield* ai.generation;
           if (Option.isNone(decisionsOption) || Option.isNone(generationOption)) return null;
-          const decisions = decisionsOption.value;
-          const generation = generationOption.value;
-          const plan: Plan = { links: [], add: [], create: [], propose: [], undecided: false, records: [] };
+          const plan: Plan = { links: [], add: [], create: [], propose: [], undecided: false, records: [], inputs: [] };
+          // 渡した材料と答えの写しを取る（判定をあとからやり直せるように。ADR-0026）
+          const decisions: typeof decisionsOption.value = {
+            ...decisionsOption.value,
+            ask: ((question: { purpose: string; version: number }, input: Record<string, unknown>) =>
+              (decisionsOption.value.ask as (q: unknown, i: unknown) => Effect.Effect<{ record: CallRecord }, AiUnreachableError>)(question, input).pipe(
+                Effect.tap((result) => Effect.sync(() => plan.inputs.push({ role: "Decisions", purpose: question.purpose, version: question.version, input, answers: result.record.answers }))),
+              )) as unknown as typeof decisionsOption.value.ask,
+          };
+          const generation: typeof generationOption.value = {
+            ...generationOption.value,
+            write: ((writing: { purpose: string; version: number }, input: Record<string, unknown>) =>
+              (generationOption.value.write as (w: unknown, i: unknown) => Effect.Effect<{ record: CallRecord; answer: { _tag: string; value?: unknown } }, AiUnreachableError>)(writing, input).pipe(
+                Effect.tap((result) =>
+                  Effect.sync(() =>
+                    plan.inputs.push({ role: "Generation", purpose: writing.purpose, version: writing.version, input, answers: result.record.answers, output: result.answer._tag === "Answered" ? result.answer.value : null }),
+                  ),
+                ),
+              )) as unknown as typeof generationOption.value.write,
+          };
           const noted = <D extends Record<string, never>>(result: DecisionResult<D> | { record: CallRecord }) => {
             plan.records.push(result.record);
             return result;
           };
-          const fact = factMaterialOf(item);
+          // 事実の中の誰が自分かを添える（cc で名前が挙がっただけの人を、担当と読み違えないため）
+          const youLines = yield* (yield* You).linesFor(item.uri);
+          const fact = withYou(factMaterialOf(item), youLines);
+          const content = withYou(factContentOf(item), youLines);
+          // 自分で残した To-do・Saved は、それ自体が自分の todo（routing.spec）。何のための To-do かは、前後 1 時間の事実を手がかりにする
+          const selfSaved = isSelfSaved(item);
+          const nearby = selfSaved ? { nearby: yield* nearbyFactsOf(items, item) } : {};
 
           // 判定 1: 開いている Task ごとに、緩めに紐づける（識別子が一致するものは、もう持っている）
-          for (const task of open) {
-            if (task.sourceItemIds.includes(item.id)) {
-              plan.links.push(task);
-              continue;
-            }
-            const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: yield* materialOf(task) });
-            noted(result as never);
-            const band = routingBand(factBelongsToTaskQuestion, result.answers.belongs);
-            const decided = linkTo({ 識別子: "一致しない", 関係するかの確率: band === "中間" ? "中くらい" : band });
-            if (decided === "紐づける") plan.links.push(task);
-            if (decided === "判断できなかった") return { ...plan, undecided: true };
+          // Task ごとに並べて聞く（開いている Task の数だけ待ち時間が延びるため）。
+          // 1 回でまとめて聞かないのは、並んだ中で一番近い Task に紐づけてしまい、精度が落ちたため（src/bench/README.md の記録）
+          const belongs = yield* Effect.forEach(
+            open,
+            (task) =>
+              task.sourceItemIds.includes(item.id)
+                ? Effect.succeed("紐づける" as const)
+                : Effect.gen(function* () {
+                    const result = yield* decisions.ask(factBelongsToTaskQuestion, { fact, task: yield* linkMaterialOf(task) });
+                    noted(result as never);
+                    const band = routingBand(factBelongsToTaskQuestion, result.answers.belongs);
+                    return linkTo({ 識別子: "一致しない", 関係するかの確率: band === "中間" ? "中くらい" : band });
+                  }),
+            { concurrency: BELONGS_CONCURRENCY },
+          );
+          if (belongs.includes("判断できなかった")) return { ...plan, undecided: true };
+          plan.links.push(...open.filter((_, index) => belongs[index] === "紐づける"));
+
+          // もう完了にした To-do・Saved は、既存の Task の事実にするだけで、作業を切り出さず新しい Task も作らない（routing.spec の判定 3）
+          if (isCompletedSaved(item)) return plan;
+
+          // 作業を求めない事実は、切り出しを呼ばずに持たせるだけ（迷ったときは切り出して確かめる）。自分で残した To-do は問わない（備忘録のつもりでも Task にする）
+          if (!selfSaved) {
+            const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: content });
+            noted(asks as never);
+            const requests = routingBand(factRequestsWorkQuestion, asks.answers.requestsWork);
+            if (requests === "低い") return plan;
+            // 答えなかったのに切り出しへ進むと、作業が 0 個なら「対象外」で黙って終わってしまう（fail open）
+            if (requests === "判断できなかった") return { ...plan, undecided: true };
           }
 
-          // 作業を求めない事実は、切り出しを呼ばずに持たせるだけ（迷ったときは切り出して確かめる）
-          const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: factContentOf(item) });
-          noted(asks as never);
-          const requests = routingBand(factRequestsWorkQuestion, asks.answers.requestsWork);
-          if (requests === "低い") return plan;
-          // 答えなかったのに切り出しへ進むと、作業が 0 個なら「対象外」で黙って終わってしまう（fail open）
-          if (requests === "判断できなかった") return { ...plan, undecided: true };
-
-          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: yield* Effect.forEach(plan.links, materialOf), today: yield* calendar.today });
+          const extracted = yield* generation.write(extractWorkWriting, { fact, linkedTasks: yield* Effect.forEach(plan.links, materialOf), today: yield* calendar.today, ...nearby });
           plan.records.push(extracted.record);
           if (extracted.answer._tag === "Unanswered") return { ...plan, undecided: true };
 
-          for (const work of extracted.answer.value.works) {
+          const works =
+            selfSaved && extracted.answer.value.works.length === 0 && plan.links.length === 0
+              ? // 作業が切り出せなくても、自分で残した To-do はどこにも入らなければ 1 つの Task にする（題は Task を書くときに、事実と前後の事実から書き直す）
+                [{ title: item.latest.title, detail: "ユーザーが自分で To-do・Saved にしたメッセージ。何をするかは、事実と nearby から読み取る", due: null }]
+              : extracted.answer.value.works;
+          for (const work of works) {
             // 判定 2: 紐づけた Task ごとに、完了条件を満たしたあとも残るかで、その Task で受けるかを決める
             let placed = false;
             for (const task of plan.links) {
@@ -171,12 +221,16 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             if (placed) continue;
 
             // 判定 3: どの Task にも入らない作業ごとに、確信が高ければ作り、迷えば提案にする（識別子は渡さない）
-            const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work, fact: factContentOf(item) });
-            noted(needs as never);
-            const decision = createTask({ 行動が要るかの確率: routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) });
+            const decision = selfSaved
+              ? createTask({ 事実: "自分で残した To-do・Saved", 行動が要るかの確率: "問わない" })
+              : yield* Effect.gen(function* () {
+                  const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work, fact: content });
+                  noted(needs as never);
+                  return createTask({ 行動が要るかの確率: routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) });
+                });
             if (decision === "判断できなかった") return { ...plan, undecided: true };
             if (decision === "作らない") continue;
-            const draft = yield* generation.write(taskDraftWriting, { work, facts: [fact] });
+            const draft = yield* generation.write(taskDraftWriting, { work, facts: [fact], ...nearby });
             plan.records.push(draft.record);
             // 書けなかったときに外の文の題のまま作ると、Task の言葉ではなく Source の言葉の Task ができる
             if (draft.answer._tag === "Unanswered") return { ...plan, undecided: true };
@@ -327,8 +381,13 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             return { status: next.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
           }
           if (plan === null) return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+          if (plan.inputs.length > 0) {
+            const { id: _id, at: _at, ...kept } = packDecisionInput(item.id, "", plan.inputs);
+            yield* improvement.append({ type: "decision-input", ...kept });
+          }
           if (broken > 0) yield* brokenResponses.save({ id: item.id, count: 0 });
-          return yield* apply(item, routing, plan);
+          // 書き込みは 1 件ずつにする（AI を待つのは並べてよいが、提案を読んでから足すあいだに別の事実が同じ提案へ足すと、片方の事実が消える）
+          return yield* writing.withPermits(1)(apply(item, routing, plan));
         });
 
       return Router.of({ route: (item) => routeItem(item).pipe(Effect.provideService(DocumentStore, docs)) });

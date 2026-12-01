@@ -14,6 +14,9 @@ import { unanswered } from "../../llm/shared/answer.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar, Prioritizer } from "./prioritizer.js";
 import { create, revisePlan, setDue } from "../../domain/task/task.js";
+import { decline, propose } from "../../domain/proposal/task-proposal.js";
+import * as ProposalSpec from "../../../specs/task-proposal.spec.ts";
+import { proposals } from "./ingest/router.js";
 import { chooseOption, fillBranch, fromDrafts, itemsOf, rechooseOption } from "../../domain/plan/plan.js";
 import { prioritizations } from "../../store/schema.js";
 import { blockingNowQuestion, priorityLevelQuestion } from "../../llm/decision/questions/index.js";
@@ -44,7 +47,7 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       const service = yield* TaskService;
       const created = yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       assert.deepStrictEqual(created.ok ? { id: created.value.id, status: created.value.status, mark: created.value.mark } : created, { id: "t1", status: "やること", mark: "新着" });
-      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", title: "請求書を送る", status: "やること", mark: "新着", due: null, blocksOthers: false, priority: undecided, sources: [] }] });
+      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", number: 1, title: "請求書を送る", status: "やること", mark: "新着", due: null, blocksOthers: false, priority: undecided, sources: [] }] });
     }).pipe(Effect.provide(layer)));
 
   it.effect("開くと新着が消え、完了にすると終わった列に移る", () =>
@@ -53,7 +56,16 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
       yield* service.command({ _tag: "ViewTask", id: "t1" });
       yield* service.command({ _tag: "CompleteTask", id: "t1" });
-      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", title: "請求書を送る", status: "終わった", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] }] });
+      assert.deepStrictEqual(yield* service.board(), { ok: true, value: [{ id: "t1", number: 1, title: "請求書を送る", status: "終わった", mark: "なし", due: null, blocksOthers: false, priority: { status: "決めるのをやめた", level: null, reason: null }, sources: [] }] });
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("Task の画面にも、作った順の番号を出す", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      yield* service.command({ _tag: "CreateTask", title: "請求書を送る", brief: null });
+      const second = yield* service.command({ _tag: "CreateTask", title: "PR を見る", brief: null });
+      const viewed = yield* service.task("t2");
+      assert.deepStrictEqual([second.ok && second.value.number, viewed.ok && viewed.value.number], [2, 2]);
     }).pipe(Effect.provide(layer)));
 
   it.effect("やらないことにした Task は、ボードから消える", () =>
@@ -171,6 +183,28 @@ describe("TaskService（画面からの操作を、ユーザーの操作とし�
       assert.strictEqual(Option.getOrThrow(yield* store.find("t2")).status, "終わった");
     }).pipe(Effect.provide(blocking));
   });
+});
+
+describe(specOf(ProposalSpec.withdraw) + "（寄せ先の Task を画面から終えた）", () => {
+  const proposalTo = (id: string, targetTaskId: string) =>
+  propose({ id, kind: "既存の Task に足す", title: "告知する", brief: "頼まれた", targetTaskId, sourceItemId: "s9", judgment: "j" }, { kind: "agent" });
+const statusOf = (id: string) => Effect.map(proposals.find(id), Option.map((p) => p.status));
+
+  it.effect("やり終えた・やらないことにした・別の Task にまとめた Task を寄せ先にした提案（提案中・見送った）を取り下げ、開いている Task の提案は残す", () =>
+    Effect.gen(function* () {
+      const service = yield* TaskService;
+      for (const title of ["請求書を送る", "PR を見る", "リリースする", "告知する"]) yield* service.command({ _tag: "CreateTask", title, brief: null });
+      yield* proposals.save(yield* proposalTo("p1", "t1"));
+      yield* proposals.save(yield* decline(yield* proposalTo("p2", "t2"), { kind: "user" }));
+      yield* proposals.save(yield* proposalTo("p3", "t3"));
+      yield* proposals.save(yield* proposalTo("p4", "t4"));
+
+      yield* service.command({ _tag: "CompleteTask", id: "t1" });
+      yield* service.command({ _tag: "DismissTask", id: "t2" });
+      yield* service.command({ _tag: "MergeInto", id: "t3", into: "t4" });
+
+      assert.deepStrictEqual([yield* statusOf("p1"), yield* statusOf("p2"), yield* statusOf("p3"), yield* statusOf("p4")], [Option.some("取り下げた"), Option.some("取り下げた"), Option.some("取り下げた"), Option.some("提案中")]);
+    }).pipe(Effect.provide(withStores())));
 });
 
 describe("計画の行（planRowsOf）", () => {

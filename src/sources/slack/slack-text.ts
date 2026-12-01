@@ -5,6 +5,11 @@ export function mentionedIds(text: string): string[] {
   return [...new Set([...text.matchAll(/<@([UW][A-Z0-9]+)>/g)].map((match) => match[1]!))];
 }
 
+/** 本文にそのユーザーグループへのメンション（<!subteam^ID> か <!subteam^ID|@handle>）があるか */
+export function mentionsGroup(text: string, groupId: string): boolean {
+  return text.includes(`<!subteam^${groupId}>`) || text.includes(`<!subteam^${groupId}|`);
+}
+
 function readable(line: string, names: { users: ReadonlyMap<string, string> }): string {
   return line
     .replace(/<@([UW][A-Z0-9]+)(?:\|([^>]+))?>/g, (_, id: string, label?: string) => `@${label ?? names.users.get(id) ?? id}`)

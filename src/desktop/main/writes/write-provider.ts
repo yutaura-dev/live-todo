@@ -3,9 +3,12 @@ import { GitHubClient, type GitHubClientError } from "../../../sources/github/gi
 import { DocumentStore } from "../../../store/document-store.js";
 import { githubClient, isTokenRejected, locatePullRequest, rejectTokenOf } from "../sources/pull-request.js";
 import { agentRuns } from "../agent/agent-runs.js";
-import { FixWorkspace } from "../agent/fix-workspace.js";
+import { FixWorkspace, newBranchOf, type PreparedFix } from "../agent/fix-workspace.js";
 import { SecretVault } from "../secrets/secret-vault.js";
-import { inspectPush, PUSH_OPERATION } from "./push-fix.js";
+import { inspectPush, OPEN_PULL_REQUEST_OPERATION, PUSH_OPERATION } from "./push-fix.js";
+import { accounts } from "../sources/account-service.js";
+import { GitHubScope } from "../sources/gateway.js";
+import type { AgentRun } from "../../../domain/agent/agent-run.js";
 
 /** 書き込む前に確かめた、今の姿（版・書き込める状態・見せる説明） */
 export type Inspection = { ready: "書き込める" | "書き込めない"; version: string | null; summary: string; reason: string | null; detail?: string | null };
@@ -45,23 +48,69 @@ export class WriteProvider extends Context.Service<
       Effect.gen(function* () {
         const docs = yield* DocumentStore;
         const workspace = yield* FixWorkspace;
-        const locate = locatePullRequest(yield* SecretVault, docs);
+        const vault = yield* SecretVault;
+        const locate = locatePullRequest(vault, docs);
         const rejectToken = rejectTokenOf(docs);
-        const RunRef = Schema.Struct({ runId: Schema.String });
-        /** push する直した結果。頼んだ PR を直した、終わった作業のものだけ（ほかの PR を直した結果を push させない） */
+        const RunRef = Schema.Struct({ runId: Schema.String, repository: Schema.optional(Schema.String) });
+        type Change = NonNullable<AgentRun["changes"]>[number];
+        /** 終わった作業と、その作業で直したリポジトリの変更（書き込み先と合うものだけ） */
+        const changeOf = (params: unknown, matches: (change: Change) => boolean) =>
+          Effect.gen(function* () {
+            const ref = yield* Schema.decodeUnknownEffect(RunRef)(params).pipe(Effect.option);
+            if (Option.isNone(ref) || ref.value.repository === undefined) return null;
+            const run = yield* agentRuns.find(ref.value.runId).pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isNone(run) || run.value.status !== "終わった") return null;
+            const change = (run.value.changes ?? []).find((entry) => entry.repository === ref.value.repository && matches(entry));
+            return change === undefined ? null : { run: run.value, change };
+          }).pipe(Effect.provideService(DocumentStore, docs));
+        const asFix = (change: Change) => ({ cwd: change.cwd, repository: change.repository, headRef: change.ref, headSha: change.sha, commitSha: change.commitSha, diff: change.diff, files: change.files });
+        /**
+         * push する直した結果。書き込み先の PR を取り出して直した、終わった作業のものだけ（ほかの PR を直した結果を push させない）。
+         * 前の版の PR を直す作業（run.fix）は、頼んだ PR が書き込み先と同じときだけ
+         */
         const fixOf = (subjectUri: string, params: unknown) =>
           Effect.gen(function* () {
+            const found = yield* changeOf(params, (change) => change.pullRequest !== null && subjectUri.endsWith(`/${change.repository}/pull/${change.pullRequest}`));
+            if (found !== null) return asFix(found.change);
             const ref = yield* Schema.decodeUnknownEffect(RunRef)(params).pipe(Effect.option);
             if (Option.isNone(ref)) return null;
             const run = yield* agentRuns.find(ref.value.runId).pipe(Effect.orElseSucceed(() => Option.none()));
             if (Option.isNone(run) || run.value.status !== "終わった" || run.value.subjectUri !== subjectUri || run.value.fix === undefined) return null;
             return run.value.fix;
           }).pipe(Effect.provideService(DocumentStore, docs));
+        /** リポジトリの uri（github://login@host/owner/repo）の owner/repo */
+        const repositoryOfUri = (uri: string) => /^github:\/\/[^/]+\/([^/]+\/[^/]+)$/.exec(uri)?.[1] ?? null;
+        /** draft の PR を作る直した結果。書き込み先のリポジトリを、PR のブランチではないところから直したものだけ */
+        const openOf = (subjectUri: string, params: unknown) => changeOf(params, (change) => change.pullRequest === null && repositoryOfUri(subjectUri) === change.repository);
+        /** リポジトリの uri から、つないでいるアカウントのトークンを引く（引けなければ null） */
+        const tokenOfRepository = (uri: string) =>
+          Effect.gen(function* () {
+            const origin = /^(github:\/\/[^/]+)\/[^/]+\/[^/]+$/.exec(uri)?.[1];
+            if (origin === undefined) return null;
+            const account = (yield* accounts.all().pipe(Effect.orElseSucceed(() => []))).find((a) => a.origin === origin && a.status === "つないでいる");
+            if (account === undefined) return null;
+            const scope = yield* Schema.decodeUnknownEffect(GitHubScope)(account.scope).pipe(Effect.option);
+            const token = Option.isSome(scope) ? yield* vault.get(scope.value.secret) : Option.none<Redacted.Redacted<string>>();
+            return Option.isSome(token) ? token.value : null;
+          }).pipe(Effect.provideService(DocumentStore, docs));
+        const pullOf = (run: AgentRun, change: Change) => ({
+          branch: newBranchOf(run.id),
+          title: run.request.slice(0, 120),
+          body: `${run.result ?? ""}\n\n---\nlive-todo から Claude Code が作業し、承認を経て作った PR です（${change.files.length} ファイル）。`,
+        });
         const client = options.client ?? githubClient;
         const Pull = Schema.Struct({ state: Schema.String, merged: Schema.optional(Schema.Boolean), head: Schema.Struct({ sha: Schema.String }), title: Schema.String });
 
         const inspect = (subjectUri: string, operation: string, params: unknown): Effect.Effect<Inspection> =>
           Effect.gen(function* () {
+            if (operation === OPEN_PULL_REQUEST_OPERATION.name) {
+              const found = yield* openOf(subjectUri, params);
+              if (found === null) return { ready: "書き込めない", version: null, summary: "draft の PR を作る", reason: "PR にする直した結果が見つかりません" } as Inspection;
+              if ((yield* tokenOfRepository(subjectUri)) === null) return { ready: "書き込めない", version: null, summary: "draft の PR を作る", reason: "このリポジトリのアカウントがつながっていません" } as Inspection;
+              const { change, run } = found;
+              const summary = `${change.repository} の ${change.ref}（${change.sha.slice(0, 7)}）から、ブランチ ${newBranchOf(run.id)} を作って直した commit ${change.commitSha.slice(0, 7)} を push し、draft の PR を作る（${change.files.join(", ")}）`;
+              return { ready: "書き込める", version: change.commitSha, summary, reason: null, detail: change.diff } as Inspection;
+            }
             if (operation === PUSH_OPERATION.name) {
               const fix = yield* fixOf(subjectUri, params);
               const target = yield* locate(subjectUri);
@@ -91,6 +140,17 @@ export class WriteProvider extends Context.Service<
 
         const execute = (subjectUri: string, operation: string, params: unknown, version: string | null): Effect.Effect<WriteOutcome> =>
           Effect.gen(function* () {
+            if (operation === OPEN_PULL_REQUEST_OPERATION.name) {
+              const found = yield* openOf(subjectUri, params);
+              const token = yield* tokenOfRepository(subjectUri);
+              // 承認したときの版（見せた commit）と同じ変更だけを PR にする
+              if (found === null || token === null || version !== found.change.commitSha) return { ok: false, kind: "書き込み先のエラー", message: "PR にする直した結果が見つかりません" } as WriteOutcome;
+              const fix: PreparedFix & { commitSha: string } = { cwd: found.change.cwd, repository: found.change.repository, headRef: found.change.ref, headSha: found.change.sha, commitSha: found.change.commitSha };
+              return yield* workspace.openPullRequest(fix, pullOf(found.run, found.change), Redacted.value(token)).pipe(
+                Effect.as({ ok: true } as WriteOutcome),
+                Effect.catch((error) => Effect.succeed({ ok: false, kind: "書き込み先のエラー", message: error.message } as WriteOutcome)),
+              );
+            }
             const target = yield* locate(subjectUri);
             if (operation === PUSH_OPERATION.name) {
               const fix = yield* fixOf(subjectUri, params);

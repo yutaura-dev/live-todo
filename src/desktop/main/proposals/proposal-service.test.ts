@@ -4,7 +4,10 @@ import { TestClock } from "effect/testing";
 import { propose } from "../../../domain/proposal/task-proposal.js";
 import { route, startRouting } from "../../../domain/routing/routing.js";
 import { capture } from "../../../domain/source-item/source-item.js";
-import { create } from "../../../domain/task/task.js";
+import { complete, create, dismiss, mergeInto } from "../../../domain/task/task.js";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as ProposalSpec from "../../../../specs/task-proposal.spec.ts";
+import { decline } from "../../../domain/proposal/task-proposal.js";
 import { appendItem, fromDrafts, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
@@ -17,6 +20,7 @@ import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { ProposalService } from "./proposal-service.js";
 import { Planner } from "../plan/planner.js";
+import { improvementLogMemory } from "../improvement/improvement-log.js";
 
 const stores = Layer.mergeAll(TaskStore.layer, PrioritizationStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
 const prioritizer = Prioritizer.layer.pipe(Layer.provide(AiServices.fromContext), Layer.provide(Calendar.fixed({ today: "2026-11-28", timeZone: "Asia/Tokyo" })));
@@ -122,4 +126,95 @@ describe("ProposalService（提案を受け入れる・見送る、決められ�
       assert.isTrue(reply.ok && reply.value.taskId !== null);
       assert.deepStrictEqual(yield* (yield* ProposalService).undecided(), []);
     }).pipe(Effect.provide(layer)));
+});
+
+describe(specOf(ProposalSpec.withdraw) + "（アプリを起動したとき）", () => {
+  it.effect("前から終わっている（やらないことにした・やり終えた・まとめた）Task を寄せ先にした提案を取り下げ、開いている Task の提案は残す", () =>
+    Effect.gen(function* () {
+      yield* seed("既存の Task に足す");
+      const store = yield* TaskStore;
+      const user = { kind: "user" } as const;
+      const open = (id: string) => create({ id, title: id, actor: user, origin: "手で足した" });
+      const proposalTo = (id: string, targetTaskId: string) => propose({ id, kind: "既存の Task に足す", title: "告知する", brief: "頼まれた", targetTaskId, sourceItemId: "s1", judgment: "j" }, { kind: "agent" });
+      yield* store.save(yield* dismiss(Option.getOrThrow(yield* store.find("t0")), user, "自分で片付けた", "頼んだものはない"));
+      yield* store.save(yield* complete(yield* open("t5"), user, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
+      yield* store.save(yield* mergeInto(yield* open("t6"), user, "作業していない", "t7"));
+      yield* store.save(yield* open("t7"));
+      yield* proposals.save(yield* decline(yield* proposalTo("p5", "t5"), user));
+      yield* proposals.save(yield* proposalTo("p6", "t6"));
+      yield* proposals.save(yield* proposalTo("p7", "t7"));
+
+      yield* Effect.provide(Effect.void, ProposalService.layer);
+
+      const statuses = (yield* proposals.all()).map((p) => [p.id, p.status]).sort();
+      assert.deepStrictEqual(statuses, [["p1", "取り下げた"], ["p5", "取り下げた"], ["p6", "取り下げた"], ["p7", "提案中"]]);
+    }).pipe(Effect.provide(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core))))));
+});
+
+describe("ProposalService.list（受け入れるか見送るかを決める材料。task-proposal.spec の画面）", () => {
+  it.effect("提案の作業の中身と、足す提案なら寄せ先の Task の番号・今の計画（まだの手順と完了条件）を見せる", () =>
+    Effect.gen(function* () {
+      yield* seed("既存の Task に足す", { planned: true });
+      const [shown] = yield* (yield* ProposalService).list();
+      assert.deepStrictEqual(
+        { work: shown?.work, targetNumber: shown?.targetNumber, targetPlan: shown?.targetPlan },
+        { work: { title: "PR #42 をレビューする", detail: "頼まれた" }, targetNumber: 1, targetPlan: [{ title: "原因を調べる", status: "まだ", completes: false }] },
+      );
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("新しい Task の提案には、寄せ先の計画はない", () =>
+    Effect.gen(function* () {
+      yield* seed("新しい Task");
+      const [shown] = yield* (yield* ProposalService).list();
+      assert.deepStrictEqual({ targetNumber: shown?.targetNumber, targetPlan: shown?.targetPlan }, { targetNumber: null, targetPlan: [] });
+    }).pipe(Effect.provide(layer)));
+});
+
+describe("改善の記録（ADR-0026）: ユーザーが提案や振り分けをどう決めたかを残す", () => {
+  const withLog = () => {
+    const improvement = improvementLogMemory();
+    return { improvement, layer: layer.pipe(Layer.provide(improvement.layer)) };
+  };
+
+  it.effect("提案を見送ると、どの提案か（種類・寄せ先）を書く", () => {
+    const { improvement, layer } = withLog();
+    return Effect.gen(function* () {
+      yield* seed("既存の Task に足す", { planned: true });
+      yield* (yield* ProposalService).decline("p1");
+      assert.deepStrictEqual(improvement.entries, [
+        { type: "correction", action: "提案を見送った", sourceItemIds: ["s1"], taskId: null, proposal: { id: "p1", kind: "既存の Task に足す", targetTaskId: "t0" } },
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("提案を受け入れると、できた（足した）Task と一緒に書く", () => {
+    const { improvement, layer } = withLog();
+    return Effect.gen(function* () {
+      yield* seed("新しい Task");
+      const reply = yield* (yield* ProposalService).accept("p1");
+      assert.deepStrictEqual(improvement.entries, [
+        { type: "correction", action: "提案を受け入れた", sourceItemIds: ["s1"], taskId: reply.ok ? reply.value.taskId : "?", proposal: { id: "p1", kind: "新しい Task", targetTaskId: null } },
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("AI が決められなかった事実をユーザーが振り分けると、どう振り分けたかを書く", () => {
+    const { improvement, layer } = withLog();
+    return Effect.gen(function* () {
+      yield* seed("新しい Task");
+      yield* routings.save({ ...(yield* route(yield* startRouting("s1", { kind: "sync" }), { kind: "agent" }, "判断できなかった", "j")), id: "s1" });
+      yield* (yield* ProposalService).routeFact("s1", { _tag: "AttachTo", taskId: "t0" });
+      assert.deepStrictEqual(improvement.entries, [{ type: "correction", action: "事実を振り分けた", sourceItemIds: ["s1"], taskId: "t0", routedTo: "既存の Task の事実にする" }]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("提案中でなく見送れなかったら書かない", () => {
+    const { improvement, layer } = withLog();
+    return Effect.gen(function* () {
+      yield* seed("新しい Task");
+      yield* (yield* ProposalService).decline("p1");
+      yield* (yield* ProposalService).decline("p1");
+      assert.strictEqual(improvement.entries.length, 1);
+    }).pipe(Effect.provide(layer));
+  });
 });

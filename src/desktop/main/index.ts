@@ -1,18 +1,19 @@
 import { execFile, spawn } from "node:child_process";
+import { improvementLogLive } from "./improvement/improvement-log.js";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, BrowserWindow, ipcMain, shell } from "electron";
-import { isAllowedExternalUrl } from "./external-links.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { Duration, Schedule } from "effect";
 import { StoreDatabase } from "../../store/database.js";
 import { CHANNELS } from "../shared/api.js";
 import { liveConnector } from "./ai/connector-live.js";
 import { slackLoginLive } from "./sources/slack-login-live.js";
-import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, recurringOnce, syncOnce } from "./ipc.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, opensExternally, recurringOnce, routeOnce, syncOnce } from "./ipc.js";
 import { SourceGateway } from "./sources/gateway.js";
 import { SyncRunner } from "./sources/sync-runner.js";
+import { AccountService } from "./sources/account-service.js";
 import { WriteProvider } from "./writes/write-provider.js";
 import { ConditionChecker } from "./watch/condition-checker.js";
 import { InvolvedProvider } from "./watch/involved.js";
@@ -21,6 +22,9 @@ import { AgentService } from "./agent/agent-service.js";
 import { AiSettingsService } from "./ai/ai-settings-service.js";
 import { ClaudeCodeRunner } from "./agent/claude-code-runner.js";
 import { FixWorkspace } from "./agent/fix-workspace.js";
+import { handleMcp } from "./agent/mcp-endpoint.js";
+import { MCP_SERVER } from "./agent/claude-code-runner.js";
+import { startMcpServer } from "./agent/mcp-server.js";
 import { safeStorageCipher } from "./secrets/safe-storage.js";
 import { SecretVault } from "./secrets/secret-vault.js";
 import { desktopLayer } from "./layer.js";
@@ -52,8 +56,23 @@ const commandSucceeds = (command: string, args: ReadonlyArray<string>) =>
     execFile(command, [...args], { timeout: 10_000 }, (error) => resume(Effect.succeed(error === null)));
   });
 
-// 直す作業の作業場所（用意・commit）と、承認したあとの push で同じものを使う
+// Task の作業場所（取り出し・commit）と、承認したあとの push・PR で同じものを使う
 const fixWorkspace = FixWorkspace.live(join(app.getPath("userData"), "agent-work"));
+
+/**
+ * Claude Code に渡す MCP サーバー（GitHub を読む・リポジトリを取り出す。ADR-0027）。起動したあとに 127.0.0.1 で受け始めるので、受け始めるまでは渡さない。
+ * 接続の鍵は起動ごとに作り、アプリのデータ（sandbox から読めない場所）に置いた設定ファイルで渡す（引数に書くと ps で見えるため）
+ */
+const mcpKey = randomUUID();
+let mcpUrlOf: ((taskId: string) => string) | null = null;
+const mcpConfigDir = join(app.getPath("userData"), "agent-mcp");
+const mcpConfigOf = (taskId: string) => {
+  if (mcpUrlOf === null) return null;
+  mkdirSync(mcpConfigDir, { recursive: true, mode: 0o700 });
+  const path = join(mcpConfigDir, `${taskId}.json`);
+  writeFileSync(path, JSON.stringify({ mcpServers: { [MCP_SERVER]: { type: "http", url: mcpUrlOf(taskId), headers: { Authorization: `Bearer ${mcpKey}` } } } }), { mode: 0o600 });
+  return path;
+};
 
 const runtime = ManagedRuntime.make(
   desktopLayer({
@@ -73,14 +92,16 @@ const runtime = ManagedRuntime.make(
     checker: (stores) => ConditionChecker.live.pipe(Layer.provide(stores)),
     involved: (stores) => InvolvedProvider.live.pipe(Layer.provide(stores)),
     workspace: fixWorkspace,
+    improvement: improvementLogLive(join(app.getPath("userData"), "improvement")),
     agent: ClaudeCodeRunner.live({
       env: process.env,
       // Claude Code の会話は作業場所に結び付くので、Task ごとに決まった場所で動かす
       workRoot: join(app.getPath("userData"), "agent-work"),
-      // アプリのソース（dev ではリポジトリの直下。開発用の .env.local もある）を、直す作業の Bash から読ませない
+      // アプリのソース（dev ではリポジトリの直下。開発用の .env.local もある）を、Claude Code の Bash から読ませない
       denyRead: [join(import.meta.dirname, "../..")],
       newSessionId: randomUUID,
       ensureDir: (path) => void mkdirSync(path, { recursive: true }),
+      mcpConfigOf,
       spawn: (command, args, options) => spawn(command, [...args], { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "ignore"] }),
     }),
   }),
@@ -89,6 +110,10 @@ const runtime = ManagedRuntime.make(
 // 日が変わったら期日までの日数が変わるので、起動したときと 1 時間おきに優先度を決め直す（変わらなければ何も起きない）
 const REFRESH_EVERY = Duration.hours(1);
 const SYNC_TICK = Duration.seconds(30);
+// 振り分けは取り込みとは別に回す。未振り分けを片付け終えたら、次に取り込まれた分を待つ間隔
+const ROUTE_TICK = Duration.seconds(10);
+
+const broadcastChanged = () => BrowserWindow.getAllWindows().forEach((window) => window.webContents.send(CHANNELS.changed));
 
 function createWindow() {
   const window = new BrowserWindow({
@@ -119,7 +144,10 @@ function createWindow() {
   // renderer の中からほかのページへ移らせない（外のページに preload の API を渡さないため）
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedExternalUrl(url)) void shell.openExternal(url);
+    // 取り込んだ事実かを DB で確かめるので、ウィンドウは開かずに断ってから、確かめ終えたら既定のブラウザで開く
+    void runtime.runPromise(opensExternally(url)).then((opens) => {
+      if (opens) void shell.openExternal(url);
+    });
     return { action: "deny" };
   });
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL);
@@ -129,6 +157,8 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   if (smokeTest) app.dock?.hide();
+  // 配る版はアプリのアイコン（build/icon.icns）が Dock に出る。開発中は Electron のアイコンになるので、同じ絵に差し替える
+  else if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(join(import.meta.dirname, "../../build/icon.png"));
   if (app.isPackaged && process.platform === "darwin" && !smokeTest) await loadLoginShellPath();
   ipcMain.handle(CHANNELS.command, (_event, raw: unknown) => runtime.runPromise(handleCommand(raw)));
   ipcMain.handle(CHANNELS.query, (_event, raw: unknown) => runtime.runPromise(handleQuery(raw)));
@@ -136,15 +166,19 @@ app.whenReady().then(async () => {
   ipcMain.handle(CHANNELS.inbox, (_event, raw: unknown) => runtime.runPromise(handleInbox(raw)));
   ipcMain.handle(CHANNELS.account, (_event, raw: unknown) => runtime.runPromise(handleAccount(raw)));
   ipcMain.handle(CHANNELS.recurring, (_event, raw: unknown) => runtime.runPromise(handleRecurring(raw)));
+  if (!smokeTest) {
+    const mcp = await startMcpServer({ key: mcpKey, handle: (taskId, body) => runtime.runPromise(handleMcp(taskId, body)) });
+    mcpUrlOf = mcp.urlOf;
+    app.on("will-quit", () => void mcp.close());
+  }
   await runtime.runPromise(
     Effect.gen(function* () {
       const service = yield* TaskService;
-      const broadcast = () => BrowserWindow.getAllWindows().forEach((window) => window.webContents.send(CHANNELS.changed));
-      yield* service.onChanged(broadcast);
+      yield* service.onChanged(broadcastChanged);
       // Claude Code の答え・途中経過はあとから届くので、届いたら画面に知らせる
-      yield* (yield* AgentService).onChanged(broadcast);
+      yield* (yield* AgentService).onChanged(broadcastChanged);
       // 認証が通らなくて AI 設定を使えないにしたら、画面を設定だけにするよう知らせる
-      yield* (yield* AiSettingsService).onChanged(broadcast);
+      yield* (yield* AiSettingsService).onChanged(broadcastChanged);
     }),
   );
   // 書き込み中のまま止まっていた書き込みを、やり直さずに確かめる（二重に書き込まないため。write.spec）
@@ -161,6 +195,12 @@ app.whenReady().then(async () => {
       yield* (yield* SyncRunner).recover();
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("取り込みの後始末ができなかった", cause))),
   );
+  // 表示名を持つ前に足した Slack に、表示名を覚えさせる（AI に、事実の中の誰が自分かを渡すため。routing.spec）。取れなくても止めない
+  runtime.runFork(
+    Effect.gen(function* () {
+      yield* (yield* AccountService).fillSlackNames();
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("Slack の表示名を取れなかった", cause))),
+  );
   runtime.runFork(
     Effect.gen(function* () {
       yield* (yield* TaskService).refreshAll();
@@ -169,7 +209,15 @@ app.whenReady().then(async () => {
   // 定期の Task は、起動したときと 1 時間おきに、直近の回をまだ作っていなければ作る（recurring-task.spec）
   runtime.runFork(recurringOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("定期の Task を作れなかった", cause)), Effect.repeat(Schedule.spaced(REFRESH_EVERY))));
   // 取り込みは 30 秒おきに見に行く（アカウントごとの間隔と失敗のときの延ばし方は SyncRunner が決める）
-  runtime.runFork(syncOnce.pipe(Effect.catchCause((cause) => Effect.logWarning("取り込めなかった", cause)), Effect.repeat(Schedule.spaced(SYNC_TICK))));
+  // 取りに行った回があれば画面に知らせる（Task が変わらなくても、取り込みの様子の時刻と回の記録は進むため）
+  runtime.runFork(
+    syncOnce.pipe(
+      Effect.tap((outcomes) => (outcomes.some((outcome) => outcome.result !== "まだ") ? Effect.sync(broadcastChanged) : Effect.void)),
+      Effect.catchCause((cause) => Effect.logWarning("取り込めなかった", cause)),
+      Effect.repeat(Schedule.spaced(SYNC_TICK)),
+    ),
+  );
+  runtime.runFork(routeOnce(Effect.sync(broadcastChanged)).pipe(Effect.catchCause((cause) => Effect.logWarning("振り分けられなかった", cause)), Effect.repeat(Schedule.spaced(ROUTE_TICK))));
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

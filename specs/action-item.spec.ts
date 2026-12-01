@@ -88,8 +88,8 @@ export const inputs = {
   autoRequestWrite: { 番が来ている: ["番が来ている"], 番待ち: ["番待ち"] },
   initial: {
     人がやる: [{ title: "年末調整の書類を出す", effort: "normal", due: null, completes: false, how: { type: "human", place: null } }],
-    頼めばやる: [{ title: "型エラーを直す", effort: "normal", due: null, completes: false, how: { type: "claude", trigger: "on_request", workspace: null, tools: "直す", subject: null } }],
-    自動でやる: [{ title: "変更点を読んでまとめる", effort: "easy", due: null, completes: false, how: { type: "claude", trigger: "auto", workspace: null, tools: "読むだけ", subject: null } }],
+    頼めばやる: [{ title: "型エラーを直す", effort: "normal", due: null, completes: false, how: { type: "claude", trigger: "on_request", workspace: null, subject: null } }],
+    自動でやる: [{ title: "変更点を読んでまとめる", effort: "easy", due: null, completes: false, how: { type: "claude", trigger: "auto", workspace: null, subject: null } }],
     条件で果たす: [{ title: "PR が merge されるのを待つ", effort: "easy", due: null, completes: true, how: { type: "condition", condition: { subject: { uri: "github://yutaura@github.com/acme/app/pull/42" }, name: "github.merged", afterStart: false, label: "PR #42 が merge される" }, expectedWait: { text: "2〜3 営業日でレビューすると言われている", minDays: 2, maxDays: 3, businessDays: true } } }],
     書き込みで果たす: [{ title: "merge する", effort: "easy", due: null, completes: false, how: { type: "write", subject: { uri: "github://yutaura@github.com/acme/app/pull/42" }, operation: "github.merge", params: { method: "squash" }, version: "abc1234", trigger: "on_request", place: null } }],
     自動で書き込む: [{ title: "issue にコメントする", effort: "easy", due: null, completes: false, how: { type: "write", subject: { uri: "github://yutaura@github.com/acme/app/issues/12" }, operation: "github.comment", params: { body: "直しました" }, version: null, trigger: "auto", place: null } }],
@@ -175,7 +175,7 @@ export function completeByWrite(item: ActionItem, actor: Actor, turn: Turn): Act
 /**
  * Claude Code に頼む（ボタンで）
  *
- * Agent Thread に作業（Agent Run）を頼み、その ID を持つ。作業がやっているか・止まったか・成果は Agent Run が持ち、Action Item は持たない（同じことを 2 か所で持たないため）。渡す道具（読むだけ・直す）は、Action Item の中身が決める。
+ * Agent Thread に作業（Agent Run）を頼み、その ID を持つ。作業がやっているか・止まったか・成果は Agent Run が持ち、Action Item は持たない（同じことを 2 か所で持たないため）。渡す道具は、どの Action Item でも同じ（ADR-0027）。
  */
 export function request(item: ActionItem, actor: Actor, running: "終わっていない作業はない" | "終わっていない作業がある", task: "開いている" | "開いていない"): ActionItem {
   ensure(actor.kind === "user", "ユーザーだけ");

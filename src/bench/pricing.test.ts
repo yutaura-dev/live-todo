@@ -50,9 +50,9 @@ describe("単価表", () => {
 });
 
 describe("使ってよいモデル", () => {
-  it("Decisions・Generation とも gpt-6-luna だけ（ほかのモデルは、ユーザーが使ってよいと決めてから足す）", () => {
+  it("Decisions は gpt-6-luna とアプリの Decisions の Decision-1.1、Generation は gpt-6-luna だけ（ほかのモデルは、ユーザーが使ってよいと決めてから足す）", () => {
     assert.deepStrictEqual({ Decisions: Object.keys(approvedPrices.Decisions), Generation: Object.keys(approvedPrices.Generation) }, {
-      Decisions: ["gpt-6-luna"],
+      Decisions: ["gpt-6-luna", "Decision-1.1"],
       Generation: ["gpt-6-luna"],
     });
   });

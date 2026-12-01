@@ -1,4 +1,5 @@
 import { withdraw as withdrawEffect } from "../../domain/completion-effect/completion-effect.js";
+import { ImprovementLog } from "./improvement/improvement-log.js";
 import { randomUUID } from "node:crypto";
 import { Context, Effect, Layer, Option } from "effect";
 import { absorbMerged, complete, defineCompletionByHand, detachFact, dismiss, markOf, mergeInto, receive, reopen, setDue, splitOut, type Task, create, view, noteEffects } from "../../domain/task/task.js";
@@ -7,6 +8,7 @@ import { detachNeedsReplanQuestion, interpretDetach } from "../../llm/decision/q
 import { rewriteTaskWriting } from "../../llm/generation/writings/index.js";
 import { AiServices } from "./ai/ai-services.js";
 import { routings } from "./ingest/router.js";
+import { withdrawProposalsOfEnded } from "./proposals/withdraw-for-ended.js";
 import { factMaterialOf, taskMaterialOf } from "./materials.js";
 import { isActiveRun } from "../../domain/agent/agent-run.js";
 import type { Prioritization } from "../../domain/priority/prioritization.js";
@@ -136,8 +138,9 @@ export function planRowsOf(plan: PlanGroup): PlanRow[] {
   return rows;
 }
 
-const toView = (task: Task, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>, agentRunViews: TaskView["agentRuns"]): TaskView => ({
+const toView = (task: Task, number: number | null, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>, agentRunViews: TaskView["agentRuns"]): TaskView => ({
   id: task.id,
+  number,
   title: task.title,
   brief: task.brief,
   status: task.status,
@@ -155,8 +158,9 @@ const toView = (task: Task, p: Prioritization | undefined, facts: ReadonlyArray<
   createdAt: task.createdAt,
 });
 
-const toCard = (task: Task, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>): BoardCard => ({
+const toCard = (task: Task, number: number | null, p: Prioritization | undefined, facts: ReadonlyArray<SourceItem>): BoardCard => ({
   id: task.id,
+  number,
   title: task.title,
   status: task.status,
   mark: markOf(task),
@@ -196,13 +200,15 @@ export class TaskService extends Context.Service<
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
       const ai = yield* AiServices;
+      const improvement = yield* ImprovementLog;
       const notify = (id: string) => Effect.sync(() => listeners.forEach((listener) => listener(id)));
       const viewOf = (task: Task) =>
         Effect.gen(function* () {
           const p = yield* priorities.find(task.id);
           const facts = yield* items.findMany(task.sourceItemIds);
           const runs = yield* agentRuns.all().pipe(Effect.provideService(DocumentStore, docs));
-          return toView(task, Option.getOrUndefined(p), facts, runsOfTask(runs, task.id));
+          const numbers = yield* store.numbersOf([task.id]);
+          return toView(task, numbers.get(task.id) ?? null, Option.getOrUndefined(p), facts, runsOfTask(runs, task.id));
         });
       const listeners: Array<(taskId: string) => void> = [];
       const saved = (updated: Option.Option<Task>) =>
@@ -283,6 +289,7 @@ export class TaskService extends Context.Service<
           const cause = `detach:${sourceItemId}:${found.value.history.length}`;
           const reply = yield* apply(taskId, (task) => Effect.flatMap(withdrawEffectsOn(task, uri), (withdrawn) => detachFact(withdrawn, user, sourceItemId)));
           if (!reply.ok) return reply;
+          yield* improvement.append({ type: "correction", action: "事実を外した", sourceItemIds: [sourceItemId], taskId });
           // どの Task にも残らない事実は、どうするかをユーザーに決めてもらう（routing.spec の removeTask）
           const routing = yield* routings.find(sourceItemId).pipe(Effect.provideService(DocumentStore, docs));
           if (Option.isSome(routing)) {
@@ -293,6 +300,9 @@ export class TaskService extends Context.Service<
           if (Option.isSome(detached)) yield* replanAfterDetach(taskId, detached.value, cause);
           return yield* afterPlan(taskId);
         });
+
+      const ending = <A, E, R>(id: string, op: Effect.Effect<Reply<A>, E, R>) =>
+        Effect.tap(op, (reply) => (reply.ok ? withdrawProposalsOfEnded(store, id).pipe(Effect.provideService(DocumentStore, docs)) : Effect.void));
 
       const completionFacts = (task: Task) => ({ effects: effectsFact(task), added: "足した項目はすべて済んだ" }) as const;
 
@@ -307,7 +317,7 @@ export class TaskService extends Context.Service<
               );
             }
             case "CompleteTask":
-              return yield* apply(input.id, (task) => complete(task, user, "自分で完了にした", completionFacts(task)));
+              return yield* ending(input.id, apply(input.id, (task) => complete(task, user, "自分で完了にした", completionFacts(task))));
             case "SplitOut": {
               const split = yield* splitTaskOut({ store, prioritizer, ids }, input);
               if (!split.ok) return split;
@@ -325,10 +335,10 @@ export class TaskService extends Context.Service<
               const absorbed = yield* store.update(input.into, (task) => Effect.flatMap(absorbMerged(task, user, from.value), prioritizer.refresh)).pipe(Effect.result);
               if (absorbed._tag === "Failure") return "reason" in absorbed.failure ? failed(absorbed.failure.reason) : yield* Effect.fail(absorbed.failure);
               yield* notify(input.into);
-              return yield* apply(input.id, (task) => mergeInto(task, user, aiWork, input.into));
+              return yield* ending(input.id, apply(input.id, (task) => mergeInto(task, user, aiWork, input.into)));
             }
             case "DismissTask":
-              return yield* apply(input.id, (task) => Effect.flatMap(dismiss(task, user, "自分で片付けた", inFlightOf(task)), withdrawEffects));
+              return yield* ending(input.id, apply(input.id, (task) => Effect.flatMap(dismiss(task, user, "自分で片付けた", inFlightOf(task)), withdrawEffects)));
             case "ReopenTask": {
               const reply = yield* apply(input.id, (task) => reopen(task, user, inFlightOf(task)));
               // やり直したら、計画を立て直す（前の Action Item は済んだまま残るので、そのままでは二度と自動で終わらないため。task.spec）
@@ -370,7 +380,8 @@ export class TaskService extends Context.Service<
           const byTask = new Map((yield* priorities.all()).map((p) => [p.taskId, p]));
           const facts = new Map((yield* items.findMany([...new Set(tasks.flatMap((task) => task.sourceItemIds))])).map((item) => [item.id, item]));
           const factsOf = (task: Task) => task.sourceItemIds.flatMap((id) => (facts.has(id) ? [facts.get(id)!] : []));
-          return { ok: true, value: tasks.map((task) => toCard(task, byTask.get(task.id), factsOf(task))) } as Reply<ReadonlyArray<BoardCard>>;
+          const numbers = yield* store.numbersOf(tasks.map((task) => task.id));
+          return { ok: true, value: tasks.map((task) => toCard(task, numbers.get(task.id) ?? null, byTask.get(task.id), factsOf(task))) } as Reply<ReadonlyArray<BoardCard>>;
         }).pipe(
           Effect.catchTag("StoreCorrupted", () => Effect.succeed(failed("保存した Task を読めませんでした"))),
         );

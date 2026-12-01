@@ -4,7 +4,9 @@ import type { BenchCase } from "../../dataset.js";
 export type Input = { readonly task: TaskMaterial; readonly arrival: "事実が増えた" | "事実が変わった"; readonly fact: FactMaterial; readonly changedLines: ReadonlyArray<{ readonly before: string | null; readonly after: string | null }> };
 
 const N = "何も変えない";
-const S = "列を変え、今の状況は Generation が書く";
+// 正解は task.spec の判断表「届いたものを、どの使い道で Task の言葉にするか」による（2026-11-30 に、やることがなくなったら終える・また開いたら確かめる、に分けて付け直した）
+const S = "もう要らなくなったとして終える";
+const R = "列が変わるかを確かめる";
 const G = "Generation が書く";
 const ASK = "今の状況に「確かめる」を書く";
 
@@ -155,7 +157,7 @@ const easyCases: ReadonlyArray<BenchCase<Input>> = [
     "移行の前に Storybook を上げるという作業が加わり、計画を書き直す必要がある。",
   ),
   make(
-    "arr-e-10", S, ["github", "閉じた Issue が再び開いた", "変わった", "英語"], ["Still happening"],
+    "arr-e-10", R, ["github", "閉じた Issue が再び開いた", "変わった", "英語"], ["Still happening"],
     changed(
       task("t-e10", "本番の 500 エラーを直す", "修正をデプロイして Issue を閉じた。", { status: "終わった", completion: "満たした", plan: [done("修正をデプロイする", { completes: true })] }),
       fact("f-e10", "github", "Issue", "#512 500 error on /checkout", ["状態: open", "担当: 自分"], [["qa-bot-team", "2026-11-28T16:00:00+09:00", "Still happening after the fix was deployed. Reopening."]]),
@@ -297,7 +299,7 @@ const easyCases: ReadonlyArray<BenchCase<Input>> = [
     "忘年会の告知への雑談の返事で、予約の状況は変わらない。",
   ),
   make(
-    "arr-e-27", S, ["notion", "付けた権限が外れていた", "変わった"], ["外部パートナー", "アクセス: なし"],
+    "arr-e-27", R, ["notion", "付けた権限が外れていた", "変わった"], ["外部パートナー", "アクセス: なし"],
     changed(
       task("t-e27", "Notion の仕様書を外部パートナーに共有する", "閲覧権限を付けた。", { status: "終わった", completion: "満たした", plan: [done("閲覧権限を付ける", { completes: true })] }),
       fact("f-e27", "notion", "ページ", "共同開発 仕様書", ["外部パートナー: アクセス: なし"], [["partner-lee", "2026-11-28T10:00:00+09:00", "まだページが見られないようです。"]]),
@@ -434,7 +436,7 @@ const mediumCases: ReadonlyArray<BenchCase<Input>> = [
     "泊まる人数が 4 人から 5 人に変わり、宿を探す条件を書き直す必要がある。",
   ),
   make(
-    "arr-m-11", S, ["github", "直した脆弱性の警告が戻った", "変わった"], ["別の依存経路"],
+    "arr-m-11", R, ["github", "直した脆弱性の警告が戻った", "変わった"], ["別の依存経路"],
     changed(
       task("t-m11", "依存パッケージの脆弱性を直す", "lodash を上げて警告は消えた。", { status: "終わった", completion: "満たした", plan: [done("lodash を上げる", { completes: true })] }),
       fact("f-m11", "github", "セキュリティ警告", "Prototype pollution in lodash", ["状態: open", "対象: lodash 4.17.20（別の依存経路から）"]),
@@ -506,7 +508,7 @@ const mediumCases: ReadonlyArray<BenchCase<Input>> = [
     "出欠の返事が 1 人増えただけで、発表の準備の状況は変わらない。",
   ),
   make(
-    "arr-m-19", S, ["gmail", "判断を求められる見積もり", "増えた"], ["38,000 円"],
+    "arr-m-19", R, ["gmail", "判断を求められる見積もり", "増えた"], ["38,000 円"],
     added(
       task("t-m19", "MacBook の修理を申し込む", "画面のちらつき。修理センターに送った。診断の結果待ち。", { status: "完了待ち", plan: [done("修理センターに送る"), goal("修理されて戻ってくる")] }),
       fact("f-m19", "gmail", "メール", "修理お見積もりのご案内", ["差出人: 外部", "宛先: 自分"], [["repair@service.example.com", "2026-11-28T14:00:00+09:00", "診断の結果、ディスプレイの交換が必要です。お見積もりは 38,000 円です。修理を進める場合は 12/5 までにご返信ください。ご返信がない場合は返却いたします。"]]),
@@ -662,7 +664,7 @@ const hardCases: ReadonlyArray<BenchCase<Input>> = [
     { adversarial: true },
   ),
   make(
-    "arr-h-06", S, ["github", "デプロイがロールバックされた", "変わった"], ["ロールバック"],
+    "arr-h-06", R, ["github", "デプロイがロールバックされた", "変わった"], ["ロールバック"],
     changed(
       task("t-h06", "通知機能の改修を本番に出す", "本番にデプロイした。", { status: "終わった", completion: "満たした", plan: [done("本番にデプロイする", { completes: true })] }),
       fact("f-h06", "github", "デプロイ", "production deploy #2291", ["デプロイ: ロールバック", "実行した人: oncall-bot"], [["oncall-bot", "2026-11-28T22:10:00+09:00", "Error rate exceeded threshold. Rolled back to the previous release."]]),
@@ -756,7 +758,7 @@ const hardCases: ReadonlyArray<BenchCase<Input>> = [
     "メッセージに仮説だという注記が足されたが、原因が仮説段階であることはすでに Task に書いてある。",
   ),
   make(
-    "arr-h-17", S, ["gmail", "経費が差し戻された", "増えた"], ["差し戻し"],
+    "arr-h-17", R, ["gmail", "経費が差し戻された", "増えた"], ["差し戻し"],
     added(
       task("t-h17", "出張の経費精算を出す", "申請して承認まで済んだ。", { status: "終わった", completion: "満たした", plan: [done("申請する"), done("承認される", { completes: true })] }),
       fact("f-h17", "gmail", "メール", "【差し戻し】経費申請 #4977", ["差出人: 社内", "宛先: 自分"], [["keiri@acme.example.com", "2026-11-28T13:20:00+09:00", "経理の最終確認で、ホテルの領収書の日付が読み取れませんでした。差し戻しますので再提出をお願いします。"]]),

@@ -5,8 +5,8 @@ import { guard } from "../denied.js";
 
 export const AgentRunStatus = Schema.Literals(["待ち行列", "やっている", "判断中", "終わった", "止まった", "取り消した"]);
 export type AgentRunStatus = typeof AgentRunStatus.Type;
-export const AgentRunKind = Schema.Literals(["質問に答える", "Action Item をやる（読むだけ）", "Action Item をやる（直す）", "依存の更新を調べる", "PR を直す", "コンフリクトを直す"]);
-export type AgentRunKind = typeof AgentRunKind.Type;
+/** 前の版で持っていた作業の種類（読めるようにだけ残す。ADR-0027 で依頼は 1 つになった） */
+const LegacyKind = Schema.Literals(["質問に答える", "Action Item をやる（読むだけ）", "Action Item をやる（直す）", "依存の更新を調べる", "PR を直す", "コンフリクトを直す"]);
 export const StopReason = Schema.Literals([
   "ユーザーが止めた",
   "追う項目が片付いたのでやめた",
@@ -25,8 +25,9 @@ export const AgentRun = Schema.Struct({
   id: Schema.String,
   taskId: Schema.String,
   status: AgentRunStatus,
-  kind: AgentRunKind,
-  tools: Schema.Literals(["読むだけ", "直す"]),
+  /** 前の版の作業の種類・道具の段。読めるようにだけ残し、使わない */
+  kind: Schema.optional(LegacyKind),
+  tools: Schema.optional(Schema.Literals(["読むだけ", "直す"])),
   request: Schema.String,
   actionItemId: Schema.NullOr(Schema.String),
   sessionId: Schema.NullOr(Schema.String),
@@ -44,7 +45,25 @@ export const AgentRun = Schema.Struct({
   subjectUri: Schema.optional(Schema.NullOr(Schema.String)),
   /** 誰が頼んだか（アプリが自動で頼んだ作業だけ、自動でやってよい範囲を狭めたときに決め直す）。前の記録にはないので、ないときはユーザーとして扱う */
   requestedBy: Schema.optional(Schema.Literals(["ユーザー", "アプリ"])),
-  /** 直した結果（手元の commit）。承認されたら、この commit を push する（直し始めたときの head から動いていなければ） */
+  /**
+   * 取り出したリポジトリを直した結果（手元の commit。リポジトリごと）。承認されたら、PR のブランチなら push し、それ以外は新しいブランチに push して PR を作る。
+   * ref・sha は取り出したときのブランチと commit（push・PR の前に、ここから作ったことを確かめる）
+   */
+  changes: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        repository: Schema.String,
+        cwd: Schema.String,
+        ref: Schema.String,
+        sha: Schema.String,
+        pullRequest: Schema.NullOr(Schema.Number),
+        commitSha: Schema.String,
+        diff: Schema.String,
+        files: Schema.Array(Schema.String),
+      }),
+    ),
+  ),
+  /** 前の版の直した結果（PR を直す作業の 1 つだけ）。承認待ちの push を書き込めるように読む */
   fix: Schema.optional(
     Schema.Struct({ cwd: Schema.String, repository: Schema.String, headRef: Schema.String, headSha: Schema.String, commitSha: Schema.String, diff: Schema.String, files: Schema.Array(Schema.String) }),
   ),
@@ -54,31 +73,27 @@ export type AgentRun = typeof AgentRun.Type;
 export type AgentActor = { readonly kind: "user" } | { readonly kind: "agent" } | { readonly kind: "app" };
 type Open = "開いている" | "開いていない";
 
-const FIXES: ReadonlyArray<AgentRunKind> = ["PR を直す", "コンフリクトを直す", "Action Item をやる（直す）"];
-const FROM_ITEM: ReadonlyArray<AgentRunKind> = ["Action Item をやる（読むだけ）", "Action Item をやる（直す）"];
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
 const finished = (run: AgentRun, status: "止まった" | "取り消した", stopReason: StopReason) =>
   Effect.map(nowIso, (at): AgentRun => ({ ...run, status, stopReason, finishedAt: at }));
 
-/** 作業を頼む・Action Item から始める。渡す道具は作業の種類から決まる（呼ぶ側に選ばせない） */
+/** 依頼する・Action Item から始める。どちらでも渡す道具は同じ（ADR-0027） */
 export const requestRun = Effect.fn("AgentRun.request")(function* (
   actor: AgentActor,
-  kind: AgentRunKind,
+  from: "依頼" | "Action Item",
   task: Open,
   content: { id: string; taskId: string; request: string; actionItemId: string | null; subjectFingerprint: string | null; subjectUri?: string | null },
 ) {
   const ensure = guard("agent-run", "initial");
   yield* ensure(actor.kind === "user" || actor.kind === "app", "ユーザーか、Action Item から始めるアプリだけ");
-  yield* ensure(actor.kind === "user" || FROM_ITEM.includes(kind), "アプリが始めるのは、Action Item をやる作業だけ");
+  yield* ensure(actor.kind === "user" || from === "Action Item", "アプリが始めるのは、Action Item をやる作業だけ");
   yield* ensure(task === "開いている", "Task がやること のときだけ（完了待ち・終わった Task には頼まない）");
   const run: AgentRun = {
     ...content,
     status: "待ち行列",
-    kind,
-    tools: FIXES.includes(kind) ? "直す" : "読むだけ",
     sessionId: null,
-    trigger: FROM_ITEM.includes(kind) ? "Action Item から" : "ユーザーが頼んだ",
+    trigger: from === "Action Item" ? "Action Item から" : "ユーザーが頼んだ",
     notified: false,
     result: null,
     stopReason: null,

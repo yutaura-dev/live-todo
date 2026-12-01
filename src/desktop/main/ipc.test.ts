@@ -4,9 +4,12 @@ import { Effect, Layer } from "effect";
 import { StoreDatabase } from "../../store/database.js";
 import { StoreCorrupted } from "../../store/task-store.js";
 import { AgentService } from "./agent/agent-service.js";
-import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, syncOnce } from "./ipc.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, opensExternally, routeOnce, syncOnce } from "./ipc.js";
+import { capture } from "../../domain/source-item/source-item.js";
+import { SourceItemStore } from "../../store/source-item-store.js";
 import { WatchService } from "./watch/watch-service.js";
-import { AccountService } from "./sources/account-service.js";
+import { AccountService, accounts } from "./sources/account-service.js";
+import { addAccount, connect as connectAccount } from "../../domain/account/account.js";
 import { WriteService } from "./writes/write-service.js";
 import { AiConnector } from "./ai/connector.js";
 import { AiServices } from "./ai/ai-services.js";
@@ -70,7 +73,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* handleInbox({ _tag: "AskAgent", taskId: "nope", request: "なぜ？" }), { ok: false, reason: "Task が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "AskAgent", taskId: "t1", request: "" }), { ok: false, reason: "操作の形が正しくありません" });
-      assert.deepStrictEqual(yield* handleInbox({ _tag: "FixPullRequest", taskId: "nope", factId: "s1", request: "直す" }), { ok: false, reason: "Task が見つかりません" });
+      assert.deepStrictEqual(yield* handleInbox({ _tag: "FixPullRequest", taskId: "t1", factId: "s1", request: "直す" }), { ok: false, reason: "操作の形が正しくありません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "RequestAgent", taskId: "nope", itemId: "a1" }), { ok: false, reason: "Task が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "StopAgent", id: "nope" }), { ok: false, reason: "作業が見つかりません" });
       assert.deepStrictEqual(yield* handleInbox({ _tag: "CancelAgent", id: "nope" }), { ok: false, reason: "作業が見つかりません" });
@@ -107,7 +110,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const agents = yield* AgentService;
       const ran: string[] = [];
       const outcomes = yield* syncOnce.pipe(
-        Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, runOnce: () => Effect.sync(() => (ran.push("取り込み"), [])), retryPending: () => Effect.sync(() => (ran.push("やり直し"), [])) })),
+        Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, runOnce: () => Effect.sync(() => (ran.push("取り込み"), [])), routePending: () => Effect.sync(() => void ran.push("振り分け")) })),
         Effect.provideService(WatchService, WatchService.of({ runOnce: () => Effect.sync(() => (ran.push("見張り"), [])) })),
         Effect.provideService(WriteService, WriteService.of({ ...writes, autoRun: () => Effect.sync(() => (ran.push("書き込み"), [])) })),
         Effect.provideService(AgentService, AgentService.of({ ...agents, autoStart: () => Effect.sync(() => (ran.push("Claude Code"), [])) })),
@@ -115,11 +118,46 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       assert.deepStrictEqual([outcomes, ran], [[], []]);
     }).pipe(Effect.provide(layer)));
 
+  it.effect("取り込みの回は、振り分けを待たない（振り分けは routeOnce が別に回す）", () =>
+    Effect.gen(function* () {
+      const runner = yield* SyncRunner;
+      let routed = 0;
+      yield* syncOnce.pipe(
+        Effect.provideService(AiServices, yield* aiActive),
+        Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, runOnce: () => Effect.succeed([]), routePending: () => Effect.sync(() => void (routed += 1)) })),
+      );
+      assert.strictEqual(routed, 0);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("振り分けるたびに画面に知らせ、変わった Task の Claude Code の作業と承認待ちの書き込みを片付けに行く", () =>
+    Effect.gen(function* () {
+      const runner = yield* SyncRunner;
+      const agents = yield* AgentService;
+      const writes = yield* WriteService;
+      const seen: string[] = [];
+      let announced = 0;
+      yield* routeOnce(Effect.sync(() => void (announced += 1))).pipe(
+        Effect.provideService(AiServices, yield* aiActive),
+        Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, routePending: (onRouted) => Effect.andThen(onRouted(["t1"]), onRouted([])) })),
+        Effect.provideService(AgentService, AgentService.of({ ...agents, settleFinished: (taskId) => Effect.sync(() => void seen.push(`settle:${taskId}`)) })),
+        Effect.provideService(WriteService, WriteService.of({ ...writes, withdrawSkipped: (taskId) => Effect.sync(() => void seen.push(`withdraw:${taskId}`)) })),
+      );
+      assert.deepStrictEqual([seen, announced], [["settle:t1", "withdraw:t1"], 2]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("AI 設定が使えないあいだは、振り分けない", () =>
+    Effect.gen(function* () {
+      const runner = yield* SyncRunner;
+      let routed = 0;
+      yield* routeOnce(Effect.void).pipe(Effect.provideService(SyncRunner, SyncRunner.of({ ...runner, routePending: () => Effect.sync(() => void (routed += 1)) })));
+      assert.strictEqual(routed, 0);
+    }).pipe(Effect.provide(layer)));
+
   it.effect("自動でやってよい範囲を決め直したら、待ち行列の Claude Code の作業も決め直しに行く（autonomy-policy.spec）", () =>
     Effect.gen(function* () {
       const agents = yield* AgentService;
       let redecided = 0;
-      const reply = yield* handleInbox({ _tag: "SetOperationLimit", operation: "claude-code.fix", limit: "調べる" }).pipe(
+      const reply = yield* handleInbox({ _tag: "SetOperationLimit", account: null, operation: "claude-code.fix", limit: "調べる" }).pipe(
         Effect.provideService(AgentService, AgentService.of({ ...agents, redecideQueued: () => Effect.sync(() => void (redecided += 1)) })),
       );
       assert.deepStrictEqual([reply.ok, redecided], [true, 1]);
@@ -143,7 +181,7 @@ describe("IPC（renderer から届いたものを、形を確かめてから Tas
       const accounts = yield* AccountService;
       const forgotten: string[] = [];
       const reply = yield* handleInbox({ _tag: "RemoveAccount", id: "github-me" }).pipe(
-        Effect.provideService(AccountService, AccountService.of({ ...accounts, remove: () => Effect.succeed({ ok: true, value: { id: "github-me", label: "me", origin: "github://me@github.com", who: "me@github.com", scopeText: "自分が関わる PR・issue すべて", repositories: null, status: "外した", problem: null, secret: "まだ" } } as const) })),
+        Effect.provideService(AccountService, AccountService.of({ ...accounts, remove: () => Effect.succeed({ ok: true, value: { id: "github-me", label: "me", origin: "github://me@github.com", who: "me@github.com", scopeText: "自分が関わる PR・issue すべて", repositories: null, canvas: null, status: "外した", problem: null, secret: "まだ" } } as const) })),
         Effect.provideService(WriteService, WriteService.of({ ...writes, forgetAccount: (origin) => Effect.sync(() => void forgotten.push(origin)) })),
       );
       assert.deepStrictEqual([reply.ok, forgotten], [true, ["github://me@github.com"]]);
@@ -212,5 +250,52 @@ describe("IPC（アカウントをつなぐ・範囲を変える・外す前の�
   it.effect("名前（英小文字）を添えて足す古い操作は、もう受け取らない", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* handleInbox({ _tag: "AddGitHubAccount", key: "work", label: "x", token: "ghp" }), { ok: false, reason: "操作の形が正しくありません" });
+    }).pipe(Effect.provide(layer)));
+});
+
+const captured = (url: string | null) =>
+  Effect.gen(function* () {
+    const item = yield* capture({ id: "s1", uri: "github://me@github.com/acme/app/pull/42", url, stream: "通知", snapshot: { title: "Fix login", author: "alice", fact: { trusted: [], body: "" }, sourceUpdatedAt: null } }, { kind: "sync" });
+    yield* (yield* SourceItemStore).save(item, { accountId: "github-work", externalId: "pr42" });
+  });
+
+describe("画面のリンクを既定のブラウザで開くか（renderer が開けるものを、アプリが持っているリンクに絞る）", () => {
+  it.effect("取り込んだ事実の開く先は開く", () =>
+    Effect.gen(function* () {
+      yield* captured("https://github.com/acme/app/pull/42");
+      assert.isTrue(yield* opensExternally("https://github.com/acme/app/pull/42"));
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("取り込んでいない URL は開かない", () =>
+    Effect.gen(function* () {
+      yield* captured("https://github.com/acme/app/pull/42");
+      assert.isFalse(yield* opensExternally("https://github.com/acme/app/pull/43"));
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("取り込んだ事実の開く先でも、https でなければ開かない", () =>
+    Effect.gen(function* () {
+      yield* captured("javascript:alert(1)");
+      assert.isFalse(yield* opensExternally("javascript:alert(1)"));
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("つないでいるアカウントのサイト（GitHub・Slack のワークスペース）の https のリンクは、取り込んでいなくても開く（提案の作業の中身のリンクを開けるように）", () =>
+    Effect.gen(function* () {
+      for (const [id, origin] of [["github-work", "github://me@github.com"], ["slack-acme", "slack://acme.slack.com"]] as const) {
+        yield* accounts.save(yield* connectAccount(yield* addAccount({ id, origin, label: id, scope: null }, { kind: "user" }, "同じ origin のアカウントはない"), { kind: "user" }, "預かっている", "通った"));
+      }
+      assert.deepStrictEqual(
+        yield* Effect.forEach(["https://github.com/acme/admin/pull/7", "https://acme.slack.com/archives/C1/p1", "https://other.slack.com/archives/C1/p1", "https://evil.example.com/acme/admin/pull/7", "http://github.com/acme/admin/pull/7"], opensExternally),
+        [true, true, false, false, false],
+      );
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("どのアカウントもつないでいなければ、取り込んでいないサイトのリンクは開かない", () =>
+    Effect.gen(function* () {
+      assert.isFalse(yield* opensExternally("https://github.com/acme/admin/pull/7"));
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("アプリが用意したリンク（GitHub でトークンを作るページ）は開く", () =>
+    Effect.gen(function* () {
+      assert.isTrue(yield* opensExternally("https://github.com/settings/personal-access-tokens/new"));
     }).pipe(Effect.provide(layer)));
 });

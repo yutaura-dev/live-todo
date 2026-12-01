@@ -35,7 +35,7 @@ export type WaitEstimate = { readonly text: string; readonly minDays: number; re
 // 場所・待つ見込みなどを省けるのは、これらを持つ前に保存した計画を読めるようにするため
 export type How =
   | { readonly type: "human"; readonly place?: { readonly url: string; readonly label: string } | null | undefined }
-  | { readonly type: "claude"; readonly tools: "読むだけ" | "直す"; readonly trigger: "on_request" | "auto"; readonly subjectUri?: string | null | undefined }
+  | { readonly type: "claude"; readonly tools?: "読むだけ" | "直す" | undefined; readonly trigger: "on_request" | "auto"; readonly subjectUri?: string | null | undefined }
   | {
       readonly type: "condition";
       readonly subjectUri: string;
@@ -100,8 +100,9 @@ const Trigger = Schema.Literals(["on_request", "auto"]);
 const PointSchema = Schema.Struct({ aspect: Aspect, detail: Schema.String });
 const HowSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal("human"), place: Schema.optional(Schema.NullOr(Schema.Struct({ url: Schema.String, label: Schema.String }))) }),
-  // 直す対象（PR の uri）。対象を持つ前に保存した計画も読めるよう、なくてもよい
-  Schema.Struct({ type: Schema.Literal("claude"), tools: Schema.Literals(["読むだけ", "直す"]), trigger: Trigger, subjectUri: Schema.optional(Schema.NullOr(Schema.String)) }),
+  // subjectUri は作業が追う元の項目（片付いたら、やめるか続けるかを判断させる）。対象を持つ前に保存した計画も読めるよう、なくてもよい。
+  // tools（読むだけ・直す）は前の版の道具の段で、読めるようにだけ残し、使わない（ADR-0027）
+  Schema.Struct({ type: Schema.Literal("claude"), tools: Schema.optional(Schema.Literals(["読むだけ", "直す"])), trigger: Trigger, subjectUri: Schema.optional(Schema.NullOr(Schema.String)) }),
   Schema.Struct({
     type: Schema.Literal("condition"),
     subjectUri: Schema.String,

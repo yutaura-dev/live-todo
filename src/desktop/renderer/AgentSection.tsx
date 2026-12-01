@@ -1,24 +1,18 @@
 import { useState } from "react";
 import { Button, Pill } from "../../design/components.js";
-import type { AgentRunView, FactView } from "../shared/api.js";
+import type { AgentRunView } from "../shared/api.js";
+import { Markdown } from "./Markdown.js";
 
 const STATUS_TONE = { 待ち行列: "outline", やっている: "ruri", 判断中: "ruri", 終わった: "seiji", 止まった: "bengara", 取り消した: "outline" } as const;
 
-/** Task について Claude Code に頼んだ作業（agent-run.spec）。答えは Task の言葉にもなるが、元の答えもここで読める */
+/** Task について Claude Code に依頼した作業（agent-run.spec）。答えは Task の言葉にもなるが、元の答え（Markdown）もここで読める */
 export function AgentSection(props: {
   runs: ReadonlyArray<AgentRunView>;
   open: boolean;
-  pulls: ReadonlyArray<FactView>;
   onAsk: (request: string) => void;
-  onFix: (factId: string, request: string) => void;
   onStop: (runId: string) => void;
   onCancel: (runId: string) => void;
 }) {
-  const [question, setQuestion] = useState("");
-  const ask = () => {
-    props.onAsk(question.trim());
-    setQuestion("");
-  };
   return (
     <section className="ui-section" aria-labelledby="agent-title">
       <h3 id="agent-title" className="ui-section-title">
@@ -31,38 +25,30 @@ export function AgentSection(props: {
           ))}
         </ol>
       )}
-      {props.open && (
-        <div className="ui-stack-4">
-          <label className="ui-field">
-            Claude Code に聞くこと
-            <textarea className="ui-input" rows={2} value={question} onChange={(event) => setQuestion(event.target.value)} />
-          </label>
-          <p className="ui-sub">調べて答えるだけで、ファイルを直したり外へ書き込んだりはしません</p>
-          <Button size="sm" tone="primary" className="ui-self-start" disabled={question.trim() === ""} onClick={ask}>
-            聞く
-          </Button>
-        </div>
-      )}
-      {props.open && props.pulls.map((pull) => <FixForm key={pull.id} pull={pull} onFix={props.onFix} />)}
+      {props.open && <Composer onAsk={props.onAsk} />}
     </section>
   );
 }
 
-function FixForm(props: { pull: FactView; onFix: (factId: string, request: string) => void }) {
+/**
+ * 依頼は 1 つの欄だけ（ADR-0027）。調べる・直す・PR にするのどれでも同じ道具を渡すので、やってよいことを選ばせない。
+ * 外への書き込み（push・PR を作る）は、作業のあとに承認を待つ書き込みとして計画に足される
+ */
+function Composer(props: { onAsk: (request: string) => void }) {
   const [request, setRequest] = useState("");
-  const fix = () => {
-    props.onFix(props.pull.id, request.trim());
+  const send = () => {
+    props.onAsk(request.trim());
     setRequest("");
   };
   return (
     <div className="ui-stack-4">
       <label className="ui-field">
-        「{props.pull.title}」で直してほしいこと
+        Claude Code に依頼すること
         <textarea className="ui-input" rows={2} value={request} onChange={(event) => setRequest(event.target.value)} />
       </label>
-      <p className="ui-sub">PR のブランチを手元に取り出して直し、手元で commit します。push はしません</p>
-      <Button size="sm" tone="primary" className="ui-self-start" disabled={request.trim() === ""} onClick={fix}>
-        直してもらう
+      <p className="ui-sub">作業場所で調べる・直す・確かめるまでします。push や PR を作るのは、あなたが承認してからです</p>
+      <Button size="sm" tone="primary" className="ui-self-start" disabled={request.trim() === ""} onClick={send}>
+        依頼する
       </Button>
     </div>
   );
@@ -80,7 +66,7 @@ function AgentRunRow(props: { run: AgentRunView; onStop: (runId: string) => void
         {run.stopReason && <span className="ui-sub">{run.stopReason}</span>}
       </div>
       {active && run.progress.length > 0 && <p className="ui-sub">{run.progress.at(-1)}</p>}
-      {run.result && <p>{run.result}</p>}
+      {run.result && <Markdown text={run.result} />}
       {run.status === "待ち行列" && (
         <Button size="sm" tone="quiet" className="ui-self-start" onClick={() => props.onCancel(run.id)}>
           取り消す

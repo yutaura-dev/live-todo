@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Option, Schema } from "effect";
 import { factChanged } from "../../../domain/routing/routing.js";
 import { autoAccept, repropose, type TaskProposal, withdraw } from "../../../domain/proposal/task-proposal.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
-import { create, receive, type Task } from "../../../domain/task/task.js";
+import { create, dismiss, receive, type Task } from "../../../domain/task/task.js";
 import {
   arrivalImpactQuestion,
   factRequestsWorkQuestion,
@@ -18,7 +18,9 @@ import { SourceItemStore } from "../../../store/source-item-store.js";
 import { type StoreCorrupted, TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { factContentOf, factMaterialOf, taskMaterialOf } from "../materials.js";
-import { TaskIds } from "../task-service.js";
+import { withYou, You } from "../you.js";
+import { inFlightOf, TaskIds, withdrawEffects } from "../task-service.js";
+import { withdrawProposalsOfEnded } from "../proposals/withdraw-for-ended.js";
 import { Planner } from "../plan/planner.js";
 import { Prioritizer } from "../prioritizer.js";
 import { addWorkToTarget } from "../proposals/add-to-target.js";
@@ -97,7 +99,7 @@ export class Receiver extends Context.Service<
           }
           const decisions = yield* decisionsOrNull;
           if (decisions === null) return false;
-          const content = factContentOf(item);
+          const content = withYou(factContentOf(item), yield* (yield* You).linesFor(item.uri));
           const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: content });
           const requests = routingBand(factRequestsWorkQuestion, asks.answers.requestsWork);
           if (requests === "低い") {
@@ -145,13 +147,21 @@ export class Receiver extends Context.Service<
           const presenceLine =
             last?.kind === "removed" ? [{ before: "Source に: ある", after: "Source に: 見えなくなった" }] : last?.kind === "restored" ? [{ before: "Source に: 見えなくなった", after: "Source に: ある" }] : [];
           const lines = [...changedLines, ...presenceLine];
-          const fact = factMaterialOf(item);
-          const material = taskMaterialOf(task, yield* items.findMany(task.sourceItemIds));
-          const asked = yield* decisions.value.ask(arrivalImpactQuestion, { task: material, arrival: "事実が変わった", fact, changedLines: lines });
+          const fact = withYou(factMaterialOf(item), yield* (yield* You).linesFor(item.uri));
+          const held = yield* items.findMany(task.sourceItemIds);
+          const material = taskMaterialOf(task, held);
+          // 効くかの判定には、Task が持つ事実の開く先も渡す（届いた事実が、Task が扱う PR そのものか、同じ作者の別の PR かを見分けるため。見分けられずに別の PR のマージで Task を終えていた）
+          const asked = yield* decisions.value.ask(arrivalImpactQuestion, { task: taskMaterialOf(task, held, { withUrls: true }), arrival: "事実が変わった", fact, changedLines: lines });
           const impact = interpretArrivalImpact(asked.answers);
           const only = (next: Task) => ({ task: next, plan: null as PlanDraft | null });
           if (impact === "関係ない") return only(task);
           if (impact === "迷った") return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause)));
+          if (impact === "やることがなくなった") {
+            // 書き込みを頼んで結果を待っているなどで終えられなければ、今までどおり確かめてもらう（task.spec の receive）
+            const closed = yield* dismiss(task, agent, "もう要らなくなった", inFlightOf(task), cause).pipe(Effect.flatMap(withdrawEffects), Effect.option);
+            if (Option.isSome(closed)) return only(closed.value);
+            return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: STATE_UNSURE }, cause)));
+          }
           if (impact === "列・終わり方が変わる") return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: STATE_UNSURE }, cause)));
           const written = yield* generation.value.write(rewriteTaskWriting, { task: material, arrival: { kind: "事実が変わった", fact, changedLines: lines, agentOutcome: null } });
           if (written.answer._tag === "Unanswered") return only(yield* Effect.orDie(receive(task, agent, "事実", { brief: UNSURE }, cause)));
@@ -191,6 +201,7 @@ export class Receiver extends Context.Service<
             if (after === null) missed = true;
             if (after === null || after.task === task) continue;
             yield* tasks.save(yield* prioritizer.refresh(after.task));
+            if (after.task.status === "終わった") yield* withdrawProposalsOfEnded(tasks, task.id);
             if (after.plan !== null) yield* planner.adopt(task.id, after.plan);
             changed.push(task.id);
           }

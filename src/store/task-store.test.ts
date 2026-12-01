@@ -4,6 +4,7 @@ import { TestClock } from "effect/testing";
 import { complete, create, dismiss, setDue, type Task } from "../domain/task/task.js";
 import { StoreDatabase } from "./database.js";
 import { TaskStore } from "./task-store.js";
+import { tasks } from "./schema.js";
 
 const layer = TaskStore.layer.pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
 const user = { kind: "user" } as const;
@@ -65,4 +66,36 @@ describe("TaskStore（Task と、その出来事を保存する）", () => {
       yield* store.save({ ...(yield* newTask("t3", "別の件")), sourceItemIds: ["s2"] });
       assert.deepStrictEqual((yield* store.listHolding("s1")).map((task) => task.id).sort(), ["t1", "t2"]);
     }).pipe(Effect.provide(layer)));
+});
+
+describe("Task の番号（task.spec の number: 作った順に 1 から振り、あとから変えない）", () => {
+  it.effect("初めて保存した順に、1 から番号を振る", () =>
+    Effect.gen(function* () {
+      const store = yield* TaskStore;
+      yield* store.save(yield* newTask("a", "請求書を送る"));
+      yield* store.save(yield* newTask("b", "PR を見る"));
+      assert.deepStrictEqual([...(yield* store.numbersOf(["a", "b"]))], [["a", 1], ["b", 2]]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("保存し直しても番号は変わらず、次の Task はその続きになる", () =>
+    Effect.gen(function* () {
+      const store = yield* TaskStore;
+      const first = yield* newTask("a", "請求書を送る");
+      yield* store.save(first);
+      yield* store.save(yield* newTask("b", "PR を見る"));
+      yield* store.save(yield* complete(first, user, "自分で完了にした", none));
+      yield* store.save(yield* newTask("c", "返信する"));
+      assert.deepStrictEqual([...(yield* store.numbersOf(["a", "b", "c"]))], [["a", 1], ["b", 2], ["c", 3]]);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("番号を振る前の版で作った Task には、開いたときに作った順に振る（終わった Task も含める）", () =>
+    Effect.gen(function* () {
+      const db = yield* StoreDatabase;
+      const row = (id: string, createdAt: string, status: string) => ({ id, status, completion: "未定", title: id, blocksOthers: false, createdAt, updatedAt: createdAt });
+      yield* db.insert(tasks).values([row("later", "2026-11-29T00:00:00Z", "やること"), row("earlier", "2026-11-28T00:00:00Z", "終わった")]).pipe(Effect.orDie);
+      const numbers = yield* Effect.gen(function* () {
+        return yield* (yield* TaskStore).numbersOf(["earlier", "later"]);
+      }).pipe(Effect.provide(TaskStore.layer));
+      assert.deepStrictEqual([...numbers], [["earlier", 1], ["later", 2]]);
+    }).pipe(Effect.provide(StoreDatabase.layer({ filename: ":memory:" }))));
 });

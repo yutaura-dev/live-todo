@@ -8,6 +8,7 @@ import { SecretVault } from "../secrets/secret-vault.js";
 import { SlackClient, type SlackClientError } from "../../../sources/slack/slack-client.js";
 import { SLACK_SESSION_ERRORS, SlackClientLive } from "../../../sources/slack/slack-client-live.js";
 import { fetchSlack, type SlackCursorUnreadableError } from "./slack.js";
+import { makeSlackNameCache, withCachedNames } from "./slack-name-cache.js";
 import type { Account } from "../../../domain/account/account.js";
 import type { GitHubRateLimitedError, GitHubRequestError, GitHubResponseError } from "../../../sources/github/github-adapter.js";
 import type { ObservedChange } from "../ingest/ingestor.js";
@@ -17,7 +18,13 @@ export class SourceFetchError extends Schema.TaggedError<SourceFetchError>()("So
   reason: Schema.Literals(["トークンが通らない", "回数の上限", "ネットワーク", "Source のエラー", "想定外の応答", "カーソルが使えない"]),
   /** 回数の上限のとき、Source が言ったやり直してよい時刻（ISO 8601） */
   retryAt: Schema.optional(Schema.String),
+  /** Source が言った理由のコード（Slack の missing_argument など。記録して画面に出すので、コードの形をしたものだけ） */
+  code: Schema.optional(Schema.String),
 }) {}
+
+// 応答の文をそのまま通さず、コードの形のものだけを残す（記録と画面に、Source の応答の中身を出さないため）
+const ERROR_CODE = /^[A-Za-z0-9_.]{1,64}$/;
+const codeOf = (error: string | undefined) => (error !== undefined && ERROR_CODE.test(error) ? error : undefined);
 
 export const toSourceFetchError = (error: GitHubRequestError | GitHubRateLimitedError | GitHubResponseError) => {
   if (error._tag === "GitHubRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
@@ -39,7 +46,19 @@ export type GitHubScope = typeof GitHubScope.Type;
 export const GmailScope = Schema.Struct({ kind: Schema.Literal("gmail"), email: Schema.String });
 
 /** Slack はブラウザのセッション（xoxc- のトークンと d の Cookie）で読む（ADR-0010）。秘密は SecretVault に預けた名前だけを持つ。User-Agent はセッションを取ったブラウザのもの */
-export const SlackScope = Schema.Struct({ kind: Schema.Literal("slack"), workspace: Schema.String, userAgent: Schema.String, secret: Schema.String, cookieSecret: Schema.String, userId: Schema.optional(Schema.String), team: Schema.optional(Schema.String) });
+export const SlackScope = Schema.Struct({
+  kind: Schema.Literal("slack"),
+  workspace: Schema.String,
+  userAgent: Schema.String,
+  secret: Schema.String,
+  cookieSecret: Schema.String,
+  userId: Schema.optional(Schema.String),
+  team: Schema.optional(Schema.String),
+  /** 自分の表示名（メンションで見える名前。AI に、事実の中の誰が自分かを渡すため）。持つ前に足したアカウントは、起動したときに取る */
+  name: Schema.optional(Schema.String),
+  /** canvas を取り込むか（account.spec の changeScope）。持つ前に足したアカウントは取り込む */
+  canvas: Schema.optional(Schema.Boolean),
+});
 export type SlackScope = typeof SlackScope.Type;
 
 /** セッションを送る口。セッションか User-Agent が欠けていれば作らない（違う User-Agent で送ると全端末のログアウトを招くことがあるので、空のまま送らない。ADR-0010） */
@@ -64,8 +83,15 @@ export const toSlackFetchError = (error: SlackClientError | SlackCursorUnreadabl
   if (error._tag === "SlackRateLimitedError") return new SourceFetchError({ reason: "回数の上限", retryAt: error.resetAt });
   if (error.error !== undefined && SLACK_SESSION_ERRORS.has(error.error)) return new SourceFetchError({ reason: "トークンが通らない" });
   if (error.kind === "接続") return new SourceFetchError({ reason: "ネットワーク" });
-  if (error.kind === "応答の形") return new SourceFetchError({ reason: "想定外の応答" });
-  return new SourceFetchError({ reason: "Source のエラー" });
+  if (error.kind === "応答の形") {
+    const method = codeOf(error.method);
+    const path = codeOf(error.path);
+    return new SourceFetchError(method === undefined ? { reason: "想定外の応答" } : { reason: "想定外の応答", code: path === undefined ? method : `${method}:${path}` });
+  }
+  const code = codeOf(error.error);
+  const method = codeOf(error.method);
+  if (code === undefined) return new SourceFetchError({ reason: "Source のエラー" });
+  return new SourceFetchError({ reason: "Source のエラー", code: method === undefined ? code : `${method}:${code}` });
 };
 
 const gwsLayer = Gws.layer.pipe(Layer.provide(NodeServices.layer));
@@ -84,7 +110,8 @@ export class SourceGateway extends Context.Service<
     /** gws auth login でブラウザの Google のサインインを開き、済むまで待つ（済んだら true） */
     gmailSignIn(): Effect.Effect<boolean>;
     /** Slack のセッションの持ち主（通らなければ none） */
-    slackUser(scope: SlackScope, session: SlackSession): Effect.Effect<Option.Option<{ userId: string; team: string }>, SourceFetchError>;
+    /** name は自分の表示名（取れなければなし） */
+    slackUser(scope: SlackScope, session: SlackSession): Effect.Effect<Option.Option<{ userId: string; team: string; name?: string }>, SourceFetchError>;
     /** stream: 取り込む種類。others: 同じアカウントのほかの種類のカーソル（Slack のメンション・DM・返信が、To-do・Saved と重ねないために読む） */
     fetch(account: Account, cursor: unknown, context: { stream: string; others: ReadonlyMap<string, unknown> }): Effect.Effect<{ changes: ReadonlyArray<ObservedChange>; nextCursor: unknown }, SourceFetchError>;
   }
@@ -93,6 +120,7 @@ export class SourceGateway extends Context.Service<
     SourceGateway,
     Effect.gen(function* () {
       const vault = yield* SecretVault;
+      const names = makeSlackNameCache();
       return SourceGateway.of({
         githubViewer: (token) => {
           if (isBlank(token)) return Effect.fail(new SourceFetchError({ reason: "トークンが通らない" }));
@@ -113,8 +141,11 @@ export class SourceGateway extends Context.Service<
           const layer = slackLayer(session, scope);
           if (layer === null) return Effect.succeed(Option.none());
           return Effect.gen(function* () {
-            const me = yield* (yield* SlackClient).authTest;
-            return Option.some({ userId: me.userId, team: me.team });
+            const client = yield* SlackClient;
+            const me = yield* client.authTest;
+            // 表示名は手がかりなので、取れなくてもつなぐのは止めない
+            const name = Option.getOrUndefined(yield* client.userName(me.userId).pipe(Effect.orElseSucceed(() => Option.none<string>())));
+            return Option.some({ userId: me.userId, team: me.team, ...(name === undefined ? {} : { name }) });
           }).pipe(Effect.provide(layer), Effect.orElseSucceed(() => Option.none()));
         },
         fetch: (account, cursor, context) =>
@@ -125,7 +156,7 @@ export class SourceGateway extends Context.Service<
               const layer = Option.isNone(session) ? null : slackLayer(session.value, slack.value);
               if (layer === null) return yield* new SourceFetchError({ reason: "トークンが通らない" });
               return yield* fetchSlack(account.origin, slack.value.workspace, context.stream, cursor, context.others).pipe(
-                Effect.provide(layer),
+                Effect.provide(withCachedNames(names, slack.value.workspace, layer)),
                 Effect.mapError(toSlackFetchError),
               );
             }

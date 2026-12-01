@@ -57,6 +57,8 @@ export type PriorityView = typeof PriorityView.Type;
 
 export const BoardCard = Schema.Struct({
   id: Schema.String,
+  /** 画面で Task を指す番号（#12 の形で見せる。task.spec の number） */
+  number: Schema.NullOr(Schema.Number),
   title: Schema.String,
   status: TaskStatus,
   mark: Mark,
@@ -83,7 +85,6 @@ export const AgentRunView = Schema.Struct({
   id: Schema.String,
   request: Schema.String,
   status: Schema.Literals(["待ち行列", "やっている", "判断中", "終わった", "止まった", "取り消した"]),
-  tools: Schema.Literals(["読むだけ", "直す"]),
   trigger: Schema.Literals(["ユーザーが頼んだ", "Action Item から"]),
   actionItemId: Schema.NullOr(Schema.String),
   result: Schema.NullOr(Schema.String),
@@ -106,6 +107,7 @@ export const RecurringScheduleInput = Schema.Struct({
 });
 export const TaskView = Schema.Struct({
   id: Schema.String,
+  number: Schema.NullOr(Schema.Number),
   title: Schema.String,
   brief: Schema.NullOr(Schema.String),
   status: TaskStatus,
@@ -162,7 +164,7 @@ export const Command = Schema.Union([
 ]);
 export type Command = typeof Command.Type;
 
-export const Query = Schema.Union([Schema.TaggedStruct("Board", {}), Schema.TaggedStruct("Task", { id: Id }), Schema.TaggedStruct("AiSettings", {})]);
+export const Query = Schema.Union([Schema.TaggedStruct("Board", {}), Schema.TaggedStruct("Task", { id: Id }), Schema.TaggedStruct("AiSettings", {}), Schema.TaggedStruct("SyncRuns", {})]);
 export type Query = typeof Query.Type;
 
 
@@ -173,8 +175,14 @@ export const ProposalView = Schema.Struct({
   kind: Schema.Literals(["新しい Task", "既存の Task に足す", "切り出す"]),
   title: Schema.String,
   brief: Schema.String,
+  /** 提案の作業（何を・どこで）。受け入れるか見送るかを決める材料（task-proposal.spec の画面）。作業を持たない提案は null */
+  work: Schema.NullOr(Schema.Struct({ title: Schema.String, detail: Schema.String })),
   targetTaskId: Schema.NullOr(Schema.String),
   targetTitle: Schema.NullOr(Schema.String),
+  /** 寄せ先の Task の番号（#12） */
+  targetNumber: Schema.NullOr(Schema.Number),
+  /** 寄せ先の今の計画のうち、まだの手順と完了条件（どこに足すことになるかを見るため） */
+  targetPlan: Schema.Array(Schema.Struct({ title: Schema.String, status: Schema.String, completes: Schema.Boolean })),
   facts: Schema.Array(FactView),
   createdAt: Schema.String,
 });
@@ -190,6 +198,8 @@ export const AccountView = Schema.Struct({
   scopeText: Schema.String,
   /** GitHub の取り込むリポジトリの形（決めていなければ・GitHub でなければ null） */
   repositories: Schema.NullOr(Schema.Array(Schema.String)),
+  /** Slack の canvas を取り込むか（Slack でなければ null） */
+  canvas: Schema.NullOr(Schema.Boolean),
   status: Schema.Literals(["つないでいない", "つないでいる", "つなぎ直しが要る", "外した"]),
   problem: Schema.NullOr(Schema.String),
   /** トークン・セッションを預かっているか（値は渡さない）。Gmail のようにアプリが預からないものは null */
@@ -197,10 +207,19 @@ export const AccountView = Schema.Struct({
   /**
    * 始めた種類ごとの取り込み（sync.spec: アカウント×種類ごとに 1 つ。取り込む順）。
    * id は取り込みの記録で、一度に大量に消えたのを確かめるときに指す。status は段階（一度に大量に消えて、ユーザーに確かめているか など）。
-   * failure は続けて取り込めていないこと（判断表「取り込めないことを知らせるか」で知らせるときだけ）
+   * failure は続けて取り込めていないこと（判断表「取り込めないことを知らせるか」で知らせるときだけ）。code は Source が言った理由のコード、recovers は判断表「待てば直るか」
    */
   syncs: Schema.optional(
-    Schema.Array(Schema.Struct({ id: Schema.String, stream: Schema.String, status: Schema.String, failure: Schema.optional(Schema.Struct({ reason: Schema.String, failures: Schema.Number })) })),
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        stream: Schema.String,
+        status: Schema.String,
+        failure: Schema.optional(
+          Schema.Struct({ reason: Schema.String, failures: Schema.Number, code: Schema.NullOr(Schema.String), recovers: Schema.Literals(["待てば直る", "直らないかもしれない"]) }),
+        ),
+      }),
+    ),
   ),
 });
 export type AccountView = typeof AccountView.Type;
@@ -223,11 +242,13 @@ export const WriteView = Schema.Struct({
 export type WriteView = typeof WriteView.Type;
 
 /** 自動でやってよい範囲の 1 行（操作と、その段・上限。上限 null は決めていない＝ローカルの書き込みまで） */
+const AutonomyLevel = Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"]);
+export const AutonomyRow = Schema.Struct({ operation: Schema.String, label: Schema.String, level: AutonomyLevel, limit: Schema.NullOr(AutonomyLevel) });
+export type AutonomyRow = typeof AutonomyRow.Type;
+/** 自動でやってよい範囲の、アカウントごとのまとまり（account が null なら、アカウントに属さない操作。rows が空なら、そのアカウントの Source にはまだ自動にできる操作がない） */
 export const AutonomyView = Schema.Struct({
-  operation: Schema.String,
-  label: Schema.String,
-  level: Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"]),
-  limit: Schema.NullOr(Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"])),
+  account: Schema.NullOr(Schema.Struct({ id: Schema.String, label: Schema.String, origin: Schema.String, status: Schema.Literals(["つないでいる", "つなぎ直しが要る"]) })),
+  rows: Schema.Array(AutonomyRow),
 });
 export type AutonomyView = typeof AutonomyView.Type;
 
@@ -282,9 +303,11 @@ export const InboxCommand = Schema.Union([
     to: Schema.Union([Schema.TaggedStruct("NewTask", {}), Schema.TaggedStruct("Ignore", {}), Schema.TaggedStruct("AttachTo", { taskId: Id })]),
   }),
   /** つないだ相手（AccountCommand の Connect*）を、名前と範囲を決めて足す。名前が空なら、つないだ相手からの案を使う */
-  Schema.TaggedStruct("FinishAddAccount", { pendingId: Id, label: Schema.String.check(Schema.isMaxLength(200)), repositories: Repositories }),
+  /** canvas は Slack のときだけ（canvas を取り込むか） */
+  Schema.TaggedStruct("FinishAddAccount", { pendingId: Id, label: Schema.String.check(Schema.isMaxLength(200)), repositories: Repositories, canvas: Schema.optionalKey(Schema.Boolean) }),
   Schema.TaggedStruct("CancelAddAccount", { pendingId: Id }),
-  Schema.TaggedStruct("ChangeAccountScope", { id: Id, repositories: Repositories }),
+  /** Slack は repositories ではなく canvas（canvas を取り込むか）で範囲を変える */
+  Schema.TaggedStruct("ChangeAccountScope", { id: Id, repositories: Repositories, canvas: Schema.optionalKey(Schema.Boolean) }),
   /** Slack を、アプリが開くログイン画面でログインし直してつなぎ直す（ADR-0010） */
   Schema.TaggedStruct("ReconnectSlackWithLogin", { id: Id }),
   Schema.TaggedStruct("RemoveAccount", { id: Id }),
@@ -293,23 +316,70 @@ export const InboxCommand = Schema.Union([
   Schema.TaggedStruct("ConfirmRemoval", { id: Id }),
   Schema.TaggedStruct("RejectRemoval", { id: Id }),
   Schema.TaggedStruct("SyncNow", {}),
+  /** Source の取り込む間隔を選ぶ（sync-interval.value.ts。選べない値は main が断る） */
+  Schema.TaggedStruct("SetSyncInterval", { source: Id, minutes: Schema.Number }),
   Schema.TaggedStruct("RequestWrite", { taskId: Id, itemId: Id }),
   Schema.TaggedStruct("ApproveWrite", { id: Id }),
   Schema.TaggedStruct("CancelWrite", { id: Id }),
-  Schema.TaggedStruct("SetOperationLimit", { operation: Id, limit: Schema.NullOr(Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"])) }),
+  Schema.TaggedStruct("SetOperationLimit", { account: Schema.NullOr(Id), operation: Id, limit: Schema.NullOr(Schema.Literals(["調べる", "ローカルの書き込み", "外への書き込み（下書き）", "外への書き込み（本番）"])) }),
   /** shown: 押したときに画面が見せていたチェックリスト（見せたあとに変わっていたら、書き込まずに見せ直す） */
   Schema.TaggedStruct("ConfirmCompletion", { taskId: Id, shown: Schema.Array(Schema.Struct({ id: Id, checked: Schema.Boolean, target: Schema.String, operation: Schema.String })) }),
   Schema.TaggedStruct("EffectAction", { taskId: Id, effectId: Id, action: Schema.Literals(["check", "uncheck", "retry"]) }),
+  /** Claude Code に依頼する（調べる・直す・PR にするのどれでも。ADR-0027） */
   Schema.TaggedStruct("AskAgent", { taskId: Id, request: AgentRequestText }),
-  /** Task の事実の PR を直すよう頼む（作業場所で直して手元で commit する。push はしない） */
-  Schema.TaggedStruct("FixPullRequest", { taskId: Id, factId: Id, request: AgentRequestText }),
   Schema.TaggedStruct("RequestAgent", { taskId: Id, itemId: Id }),
   Schema.TaggedStruct("StopAgent", { id: Id }),
   Schema.TaggedStruct("CancelAgent", { id: Id }),
 ]);
 export type InboxCommand = typeof InboxCommand.Type;
 
-export const InboxView = Schema.Struct({ proposals: Schema.Array(ProposalView), undecided: Schema.Array(FactView), accounts: Schema.Array(AccountView), writes: Schema.Array(WriteView), autonomy: Schema.Array(AutonomyView) });
+/** 取り込み 1 つ（アカウント×種類。sync.spec）。取り込みの様子の画面と、左のレールの様子に使う */
+export const SyncStreamView = Schema.Struct({
+  id: Schema.String,
+  accountLabel: Schema.String,
+  source: Schema.String,
+  stream: Schema.String,
+  status: Schema.Literals(["待っている", "取り込んでいる", "ユーザー待ち", "止めている", "外した"]),
+  lastSucceededAt: Schema.NullOr(Schema.String),
+  nextRunAt: Schema.String,
+  failures: Schema.Number,
+  lastError: Schema.NullOr(Schema.String),
+  intervalMinutes: Schema.Number,
+  /** アカウントがつなぎ直しが要るなら、その理由 */
+  accountProblem: Schema.NullOr(Schema.String),
+  /** 一度に大量に消えて確かめているなら、消えた数 */
+  pendingRemoved: Schema.NullOr(Schema.Number),
+});
+export type SyncStreamView = typeof SyncStreamView.Type;
+
+/** 取り込みの様子（now: main の時刻。routingPending: 取り込んで振り分けを待っている事実の数。intervals: つないでいる Source ごとの間隔） */
+const TrendPoints = Schema.Array(Schema.NullOr(Schema.Number));
+/** 振り分け待ちの推移（窓ごとの点。古い順で、右端が今。null は数えていなかった区間） */
+export const RoutingTrendView = Schema.Struct({ "6 時間": TrendPoints, "1 時間": TrendPoints, "15 分": TrendPoints, "5 分": TrendPoints });
+export type RoutingTrendView = typeof RoutingTrendView.Type;
+
+export const SyncStatusView = Schema.Struct({
+  now: Schema.String,
+  routingPending: Schema.Number,
+  routingTrend: RoutingTrendView,
+  intervals: Schema.Array(Schema.Struct({ source: Schema.String, minutes: Schema.Number })),
+  streams: Schema.Array(SyncStreamView),
+});
+export type SyncStatusView = typeof SyncStatusView.Type;
+
+/** 取り込みの回の記録（specs/sync-run.value.ts） */
+export const SyncRunView = Schema.Struct({
+  at: Schema.String,
+  syncId: Schema.String,
+  result: Schema.Literals(["取り込めた", "取り込めなかった", "一度に大量に消えた"]),
+  reason: Schema.NullOr(Schema.String),
+  added: Schema.Number,
+  changed: Schema.Number,
+  removed: Schema.Number,
+});
+export type SyncRunView = typeof SyncRunView.Type;
+
+export const InboxView = Schema.Struct({ proposals: Schema.Array(ProposalView), undecided: Schema.Array(FactView), accounts: Schema.Array(AccountView), writes: Schema.Array(WriteView), autonomy: Schema.Array(AutonomyView), sync: SyncStatusView });
 export type InboxView = typeof InboxView.Type;
 
 /**
@@ -330,6 +400,8 @@ export const AiSettingsView = Schema.Struct({
   status: Schema.Literals(["初期設定中", "使える", "使えない"]),
   problem: Schema.NullOr(Schema.Struct({ use: Schema.Literals(["Decisions", "Generation", "Agent"]), reason: Schema.String })),
   uses: Schema.Struct({ decisions: AiUseView, generation: AiUseView, agent: AiUseView }),
+  /** あなたについて（AI に渡す材料に添える。ai-settings.spec の describeYourself） */
+  profile: Schema.String,
 });
 export type AiSettingsView = typeof AiSettingsView.Type;
 
@@ -337,13 +409,17 @@ export type AiSettingsView = typeof AiSettingsView.Type;
  * model: 候補から選んだか入れたモデル名（Azure ではデプロイメント名）。
  * apiKey・endpoint: 画面で入れた認証情報（main に渡したら、確かめて通ったときだけ預かる。入れていなければ預かっているもので確かめる）
  */
-export const AiCommand = Schema.TaggedStruct("ConfigureAi", {
-  use: Schema.Literals(["decisions", "generation", "agent"]),
-  platform: Id,
-  model: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
-  apiKey: Schema.optional(SecretText),
-  endpoint: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-});
+export const AiCommand = Schema.Union([
+  Schema.TaggedStruct("ConfigureAi", {
+    use: Schema.Literals(["decisions", "generation", "agent"]),
+    platform: Id,
+    model: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
+    apiKey: Schema.optional(SecretText),
+    endpoint: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+  }),
+  /** あなたについてを書き直す（500 字を超えたら main が断る。ここでは大きすぎるものだけ弾く） */
+  Schema.TaggedStruct("DescribeYourself", { text: Schema.String.check(Schema.isMaxLength(5000)) }),
+]);
 export type AiCommand = typeof AiCommand.Type;
 
 /**
@@ -357,7 +433,7 @@ export const AccountCommand = Schema.Union([
   /** アプリが開くログイン画面でログインしてもらう。workspace が空なら、最後に開いていたワークスペース */
   Schema.TaggedStruct("ConnectSlack", { workspace: Schema.String.check(Schema.isMaxLength(200)) }),
   Schema.TaggedStruct("ConnectSlackManually", { workspace: Schema.String.check(Schema.isMaxLength(200)), userAgent: Schema.String.check(Schema.isMaxLength(1000)), token: SecretText, cookie: SecretText }),
-  Schema.TaggedStruct("ScopePreview", { id: Id, repositories: Repositories }),
+  Schema.TaggedStruct("ScopePreview", { id: Id, repositories: Repositories, canvas: Schema.optionalKey(Schema.Boolean) }),
   Schema.TaggedStruct("RemovalPreview", { id: Id }),
   /** つないだ GitHub で見えるリポジトリを読む（範囲で「選んだ組織・リポジトリだけ」を選んだときだけ。リポジトリが多いと時間がかかるため） */
   Schema.TaggedStruct("PendingRepositories", { pendingId: Id }),
@@ -396,6 +472,8 @@ export interface LiveTodoApi {
   inbox(): Promise<Reply<InboxView>>;
   inboxCommand(command: InboxCommand): Promise<Reply<InboxView>>;
   account(command: AccountCommand): Promise<Reply<AccountReply>>;
+  /** 取り込みの回の記録（新しい順） */
+  syncRuns(): Promise<Reply<ReadonlyArray<SyncRunView>>>;
   /** 定期の Task の画面（null で今の姿を読む） */
   recurring(command: RecurringCommand | null): Promise<Reply<RecurringScreen>>;
   /** main 側で Task が変わったら呼ばれる。戻り値で購読をやめる */
