@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { mentionedIds, slackTitleLine } from "./slack-text.js";
+import { mentionedIds, mentionsGroup, slackTitleLine } from "./slack-text.js";
 
 const names = { users: new Map([["U037XCSBSUS", "yutaura"], ["U2", "hanako"]]) };
 
@@ -29,5 +29,15 @@ describe("slackTitleLine", () => {
 describe("mentionedIds", () => {
   it("名前を調べる必要のあるユーザーの ID を集める（ラベルつきのメンションは除く）", () => {
     assert.deepStrictEqual(mentionedIds("<@U1> と <@U2|hanako> と <@U1>"), ["U1"]);
+  });
+});
+
+describe("mentionsGroup", () => {
+  it("本文にそのグループへのメンションがあれば true を返す（ラベルつきでもよい）", () => {
+    assert.deepStrictEqual([mentionsGroup("<!subteam^S1> 見て", "S1"), mentionsGroup("<!subteam^S1|@dev> 見て", "S1")], [true, true]);
+  });
+
+  it("ほかのグループ・ID が前だけ同じグループ・メンションのない本文なら false を返す", () => {
+    assert.deepStrictEqual([mentionsGroup("<!subteam^S2> 見て", "S1"), mentionsGroup("<!subteam^S10> 見て", "S1"), mentionsGroup("@dev 見て", "S1")], [false, false, false]);
   });
 });

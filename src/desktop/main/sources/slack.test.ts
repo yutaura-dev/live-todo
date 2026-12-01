@@ -218,7 +218,8 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
   const addressedOf = (text: string) =>
     Effect.gen(function* () {
       const ws = workspace();
-      ws.state.group = [m({ text })];
+      // DM で届ける理由: グループへのメンションの検索で届けると、本文にそのグループへのメンションがないものは取り込まれないため
+      ws.state.dms = [m({ channel: "D1", channelName: "", isDirect: true, text })];
       const [item] = observedOf((yield* run(ws, null)).changes);
       return item?.snapshot.fact.trusted.find((row) => row.key === "名指し")?.value;
     });
@@ -274,6 +275,21 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
           [`inbox:C1:${mine}`, "あなたが書いたスレッドへの返信", "2 件"],
           [`inbox:C2:${hoursAgo(4)}`, "あなたが入っているグループへのメンション", "1 件"],
         ],
+      );
+    }));
+
+  it.effect("グループへのメンションの検索に出ても、本文にそのグループへのメンションがなければ取り込まない（検索が条件を絞らずに、関係ない投稿まで返すことがあるため）", () =>
+    Effect.gen(function* () {
+      const ws = workspace();
+      ws.state.group = [
+        m({ channel: "C2", ts: hoursAgo(4), text: "<!subteam^S1|@dev-team> 確認を" }),
+        m({ channel: "C3", ts: hoursAgo(4), text: "*Ask AI フィードバック*\n確認方法はREADMEをご覧ください！" }),
+        m({ channel: "C4", ts: hoursAgo(4), text: "<!subteam^S10> ほかのグループへ" }),
+      ];
+      const items = observedOf((yield* run(ws, null)).changes);
+      assert.deepStrictEqual(
+        items.map((item) => [item.externalId, rowOf(item, "取り込んだわけ")]),
+        [[`inbox:C2:${hoursAgo(4)}`, "あなたが入っているグループへのメンション"]],
       );
     }));
 
