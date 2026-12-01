@@ -351,7 +351,7 @@ describe("Router（届いた事実を振り分ける）", () => {
       ),
     ));
 
-  const brokenThreeTimes = (reason: "InvalidResponse" | "Network") =>
+  const brokenThreeTimes = (reason: "InvalidResponse" | "Request" | "Unknown" | "Network" | "RateLimit") =>
     Effect.gen(function* () {
       const item = yield* arrive;
       const statuses: Array<Option.Option<string>> = [];
@@ -371,9 +371,24 @@ describe("Router（届いた事実を振り分ける）", () => {
       assert.deepStrictEqual(yield* brokenThreeTimes("InvalidResponse"), [Option.some("未振り分け"), Option.some("未振り分け"), Option.some("ユーザー待ち")]);
     }));
 
+  it.effect(specOf(RoutingSpec.route) + "：AI が入力を同じ事実で 3 回続けて受け付けなかったら、同じ入力では断られ続けるので、決められなかったとしてユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* brokenThreeTimes("Request"), [Option.some("未振り分け"), Option.some("未振り分け"), Option.some("ユーザー待ち")]);
+    }));
+
+  it.effect(specOf(RoutingSpec.route) + "：理由の分からない断り（大きすぎる など）が同じ事実で 3 回続いても、決められなかったとしてユーザー待ちにする", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* brokenThreeTimes("Unknown"), [Option.some("未振り分け"), Option.some("未振り分け"), Option.some("ユーザー待ち")]);
+    }));
+
   it.effect("通信の失敗のように AI に届かなかっただけなら、何回続いても未振り分けのまま次にやり直す", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* brokenThreeTimes("Network"), [Option.some("未振り分け"), Option.some("未振り分け"), Option.some("未振り分け")]);
+    }));
+
+  it.effect("流量の制限で断られただけなら、何回続いても未振り分けのまま次にやり直す", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* brokenThreeTimes("RateLimit"), [Option.some("未振り分け"), Option.some("未振り分け"), Option.some("未振り分け")]);
     }));
 
   it.effect("途中で AI に届かなかったら、何も書かずに未振り分けのまま次にやり直す", () =>
