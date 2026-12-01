@@ -353,9 +353,15 @@ export const SyncStreamView = Schema.Struct({
 export type SyncStreamView = typeof SyncStreamView.Type;
 
 /** 取り込みの様子（now: main の時刻。routingPending: 取り込んで振り分けを待っている事実の数。intervals: つないでいる Source ごとの間隔） */
+const TrendPoints = Schema.Array(Schema.NullOr(Schema.Number));
+/** 振り分け待ちの推移（窓ごとの点。古い順で、右端が今。null は数えていなかった区間） */
+export const RoutingTrendView = Schema.Struct({ "6 時間": TrendPoints, "1 時間": TrendPoints, "15 分": TrendPoints, "5 分": TrendPoints });
+export type RoutingTrendView = typeof RoutingTrendView.Type;
+
 export const SyncStatusView = Schema.Struct({
   now: Schema.String,
   routingPending: Schema.Number,
+  routingTrend: RoutingTrendView,
   intervals: Schema.Array(Schema.Struct({ source: Schema.String, minutes: Schema.Number })),
   streams: Schema.Array(SyncStreamView),
 });

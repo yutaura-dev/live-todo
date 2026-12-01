@@ -90,7 +90,7 @@ const planRows: NonNullable<TaskView["plan"]> = [
   { kind: "item", id: "a4", title: "CI のログを読む", depth: 0, turn: "番待ち", completes: false, how: "claude", options: [], chosen: null, added: false, decision: null, condition: null, due: null },
 ];
 
-const emptySync: SyncStatusView = { now: new Date().toISOString(), routingPending: 0, intervals: [], streams: [] };
+const emptySync: SyncStatusView = { now: new Date().toISOString(), routingPending: 0, routingTrend: { "6 時間": [], "1 時間": [], "15 分": [], "5 分": [] }, intervals: [], streams: [] };
 const emptyInbox: InboxView = { proposals: [], undecided: [], accounts: [], writes: [], autonomy: [], sync: emptySync };
 const minutesFromNow = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
 const syncStream = (over: Partial<SyncStreamView> = {}): SyncStreamView => ({

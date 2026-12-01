@@ -2625,6 +2625,69 @@ details.ui-section > summary.ui-section-title {
   max-inline-size: 32em;
 }
 
+.ui-sync-trend {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.ui-sync-trend-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.ui-sync-trend-windows {
+  display: inline-flex;
+  border: 1px solid var(--c-rule);
+  border-radius: var(--r-control);
+  overflow: hidden;
+}
+
+.ui-sync-trend-window {
+  padding: 0 var(--sp-2);
+  border: 0;
+  background: none;
+  color: var(--c-ink-sub);
+  font: inherit;
+  font-size: var(--fs-12);
+  cursor: pointer;
+}
+
+.ui-sync-trend-window + .ui-sync-trend-window {
+  border-inline-start: 1px solid var(--c-rule);
+}
+
+.ui-sync-trend-window[aria-selected="true"] {
+  background: var(--c-ruri);
+  color: var(--c-on-ruri);
+  font-weight: var(--fw-bold);
+}
+
+.ui-sync-trend-figure {
+  display: flex;
+  gap: var(--sp-2);
+  margin: 0;
+}
+
+.ui-sync-trend-figure svg {
+  background: var(--c-sunken);
+}
+
+.ui-sync-trend-figure polyline {
+  fill: none;
+  stroke: var(--c-ink);
+  stroke-width: 1.5;
+}
+
+.ui-sync-trend-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--c-ink-sub);
+  font-size: var(--fs-12);
+  text-align: end;
+}
+
 .ui-sync-timeline-head {
   display: flex;
   flex-wrap: wrap;

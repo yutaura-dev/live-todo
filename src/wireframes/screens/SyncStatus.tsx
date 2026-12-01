@@ -1,6 +1,7 @@
 import { Box, Button, Mark, SourceMarks } from "../parts.js";
 import { AppFrame, ScreenHead, type SyncView } from "./AppFrame.js";
 import "./sync-status.css";
+import { RoutingTrend } from "./RoutingTrend.js";
 
 /**
  * 取り込みの様子（specs/sync.spec.ts）。取り込みはアカウント×種類ごとに 1 つで、Source ごとに決まった間隔（GitHub は 1 分、Slack は 3 分 など）で裏で動き続ける。
@@ -79,7 +80,7 @@ const CASES: Record<SyncCase, Case> = {
     rail: { state: "ok", text: "初めの取り込みをしています" },
     oldest: "まだ",
   },
-  振り分けが溜まっている: { upcoming: UPCOMING, now: [], past: PAST, held: [], routing: 37, rail: { state: "ok", text: "9:02 に取り込みました", sub: "振り分け待ち 37 件" }, oldest: "9:02" },
+  振り分けが溜まっている: { upcoming: UPCOMING, now: [], past: PAST, held: [], routing: 3120, rail: { state: "ok", text: "9:02 に取り込みました", sub: "振り分け待ち 3,120 件" }, oldest: "9:02" },
   取り込めていない: {
     upcoming: [e("9:10", "slack", "canvas", "やり直す（4 回目。失敗が続いたので間をあけている）", "困った"), ...UPCOMING.filter((x) => !isCanvas(x))],
     now: [],
@@ -274,9 +275,14 @@ export function SyncScreen({ syncCase = "ふだん" }: { syncCase?: SyncCase }) 
           <dt>
             振り分け待ち <Mark n={2} />
           </dt>
-          <dd>{routing} 件</dd>
-          {routing > 0 && <p className="wf-sub">取り込んだ事実を、1 件ずつ AI がどの Task のものか決めています。AI に届かないあいだは進みません</p>}
+          <dd>{routing.toLocaleString()} 件</dd>
         </div>
+        {routing > 0 && (
+          <div className="wf-sync-trend">
+            <RoutingTrend marks={false} />
+            <Mark n={9} />
+          </div>
+        )}
       </dl>
       {held.map((item) => (
         <Box key={item.account} kind="error" className="wf-sync-held">
@@ -396,13 +402,14 @@ export function RailBoard() {
 
 export const SYNC_SCREEN_NOTES = [
   { n: 1, text: "レールに出している時刻と同じもの（つないでいるすべての取り込みのうち、いちばん古い「最後に取り込めた時刻」）" },
-  { n: 2, text: "振り分け待ちの数。取り込めているのに Task が増えないとき、詰まっているのが取り込みではなく振り分け（AI）だと分かるようにする" },
+  { n: 2, text: "振り分け待ちの数。取り込めているのに Task が増えないとき、詰まっているのが取り込みではなく振り分け（AI）だと分かるようにする。説明の文は出さない（進んでいるか・止まっているかは、右の推移の線で読む）" },
   { n: 3, text: "種類ごとに、次の 1 回だけを予定として置く（2 回目以降まで並べると、1 分おきの GitHub で予定が埋まるため）。間隔は Source ごとに違い、失敗が続いて間をあけているときはそう書く" },
   { n: 4, text: "終わった取り込みは、変化があった回だけ 1 行ずつ出す。変化なしの回は消さずに薄い 1 行にまとめ（同じ時刻に変化があればその下に、変化なしの時刻が続けば「8:59〜9:01 変化なし 7 回」）、取りに行けていることは見えるままにする" },
   { n: 5, text: "止めている・確かめてほしい取り込みには次の予定がないので、軸の上にまとめて出し、その場で片付けられるようにする（つなぎ直しは設定のダイアログへ送る）" },
   { n: 6, text: "予定を待たずに、すべての取り込みを今取りに行く。3 回続けて取り込めていないときだけ主要操作にする" },
   { n: 7, text: "取りに行く間隔は Source ごとに選ぶ（1・2・3・5・10・15 分。既定はどれも 1 分）。変えたら、待っている取り込みの次の予定をすぐ置き直す。設定の画面には置かない（取り込みの様子を見ながら決めるものなので）" },
   { n: 8, text: "予定を 10 分過ぎても取り込みが始まらないときに出す（失敗として数えられない止まり方。判断表「止まっていないか」）。止まっている予定の行もエラー色にする" },
+  { n: 9, text: "振り分け待ちがあるときは、振り分け待ちの数のすぐ右に小さな推移の線を出す（数を読んだ目のまま、隣で増減を確かめられるように。画面の右端まで離さない）（窓は 6 時間・1 時間・15 分・5 分。詳しくは「振り分け待ちの推移」の wireframe）。0 件になっても、その窓の中で振り分け待ちがあったなら線を出したままにする" },
 ];
 
 export const SYNC_EMPTY_NOTES = [{ n: 1, text: "アカウントがないときは時間の軸を出さず、何をすれば取り込みが始まるかだけを出す" }];

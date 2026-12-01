@@ -221,3 +221,14 @@
 .wf-timeline-row--quiet .wf-source {
   opacity: 0.6;
 }
+
+
+.wf-sync-trend {
+  display: flex;
+  gap: 8px;
+  align-items: start;
+}
+
+.wf-sync-summary dt {
+  white-space: nowrap;
+}
