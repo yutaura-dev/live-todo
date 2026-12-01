@@ -1,6 +1,6 @@
-import { Clock, Context, DateTime, Duration, Effect, Layer, Option } from "effect";
+import { Cause, Clock, Context, DateTime, Duration, Effect, Exit, Layer, Option } from "effect";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
-import { startRouting } from "../../../domain/routing/routing.js";
+import { route, startRouting } from "../../../domain/routing/routing.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { TaskStore, type StoreCorrupted } from "../../../store/task-store.js";
 import { DocumentStore } from "../../../store/document-store.js";
@@ -10,6 +10,9 @@ import { Receiver } from "./receiver.js";
 import { type RouteResult, Router, routings } from "./router.js";
 
 const sync = { kind: "sync" } as const;
+const agent = { kind: "agent" } as const;
+/** 振り分けの途中でアプリの側が失敗したとき、同じ事実でここまで続いたらユーザー待ちにする（routing.spec。有料の呼び出しを繰り返さないため） */
+const FAILURE_LIMIT = 3;
 
 /** 同時に振り分ける事実の数。1 件に AI を何度も呼ぶので、1 件ずつでは数千件の取り込みが何日もかかる。多すぎると AI の流量制限に当たる */
 const ROUTING_CONCURRENCY = 4;
@@ -23,6 +26,13 @@ const lastMovedAt = (item: SourceItem) => {
   const times = [item.latest.sourceUpdatedAt, ...item.history.map((activity) => activity.sourceAt)].flatMap((iso) => Option.toArray(millisOf(iso)));
   return times.length > 0 ? Math.max(...times) : Option.getOrElse(millisOf(item.firstSeenAt), () => 0);
 };
+/** 何で失敗したか（エラーの名前だけ。メッセージには事実の本文が入りうるので、記録にもログにも出さない） */
+const failureNameOf = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause);
+  if (typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string") return error._tag;
+  return error instanceof Error ? error.name : "不明な失敗";
+};
+
 /** 事実に反映した変化を、持ち主の Task に渡すか振り分けに回す（同期も見張りも、届いた事実は同じ道を通す） */
 export class Delivery extends Context.Service<
   Delivery,
@@ -51,7 +61,13 @@ export class Delivery extends Context.Service<
           // AI が作った Task は、計画を立てる（立てられなくても、Task は残る。計画は未定のまま）
           for (const id of routed.createdTaskIds) {
             const created = yield* tasks.find(id);
-            if (Option.isSome(created)) yield* planner.revise(created.value);
+            if (Option.isNone(created)) continue;
+            // 計画づくりで落ちても、振り分けはもう保存してある。ほかの本の振り分けを道連れにしないよう、ここで止める
+            yield* planner.revise(created.value).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logError("作った Task の計画を立てられなかった").pipe(Effect.annotateLogs({ taskId: id, error: failureNameOf(cause) })),
+              ),
+            );
           }
           return routed.changedTaskIds;
         });
@@ -84,6 +100,26 @@ export class Delivery extends Context.Service<
       // AI に届かなかった事実。次の回は順番の最後に回す（その事実だけが届かないとき、毎回それで止まって残りが進まないため）。
       // 時間をおいて外すのではなく後ろに回すだけにするのは、届かなかった事実も次の回で振り分け直すため。アプリを閉じれば消えてよい
       const unreachableIds = new Set<string>();
+      // 振り分けの途中でアプリの側が失敗した回数（事実ごと・続けて何回か）。届かなかった事実と同じく、アプリを閉じれば消えてよい
+      const failures = new Map<string, number>();
+
+      const failed = (item: SourceItem, cause: Cause.Cause<unknown>) =>
+        Effect.gen(function* () {
+          const name = failureNameOf(cause);
+          const count = (failures.get(item.id) ?? 0) + 1;
+          yield* Effect.logError("振り分けの途中で失敗した").pipe(Effect.annotateLogs({ sourceItemId: item.id, error: name, count }));
+          unreachableIds.add(item.id);
+          if (count < FAILURE_LIMIT) {
+            failures.set(item.id, count);
+            return;
+          }
+          failures.delete(item.id);
+          unreachableIds.delete(item.id);
+          const found = yield* routings.find(item.id);
+          if (Option.isNone(found) || found.value.status !== "未振り分け") return;
+          const next = yield* Effect.orDie(route(found.value, agent, "判断できなかった", `振り分けの途中で ${FAILURE_LIMIT} 回続けて失敗した（${name}）`));
+          yield* routings.save({ ...next, id: item.id });
+        });
 
       // 振り分ける枠が空くたびに、待ち行列でいちばん先の事実を 1 件取る。
       // 回の初めに全件を並べて順に流すのでは、数千件を振り分けるあいだ（何時間も）、新しく届いた事実が回の終わりまで待たされるため、待ち行列はときどき作り直す
@@ -115,7 +151,15 @@ export class Delivery extends Context.Service<
             while (!unreachable) {
               const item = yield* next;
               if (item === undefined) return;
-              const routed = yield* router.route(item);
+              // 落ちたまま Effect.all に返すと、ほかの本の振り分けまで中断して AI の答えを捨てるので、その事実だけに閉じ込める
+              const exit = yield* Effect.exit(router.route(item));
+              if (Exit.isFailure(exit)) {
+                if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause);
+                yield* failed(item, exit.cause);
+                continue;
+              }
+              const routed = exit.value;
+              failures.delete(item.id);
               if (routed.status === "未振り分け") {
                 unreachable = true;
                 unreachableIds.add(item.id);

@@ -3,6 +3,7 @@ import { DateTime, type Duration, Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { capture } from "../../../domain/source-item/source-item.js";
 import { route as routeRouting, startRouting } from "../../../domain/routing/routing.js";
+import { create as createTask } from "../../../domain/task/task.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
@@ -14,34 +15,39 @@ import { type RouteResult, Router, routings } from "./router.js";
 
 const stores = Layer.mergeAll(TaskStore.layer, SourceItemStore.layer, DocumentStore.layer).pipe(Layer.provideMerge(StoreDatabase.layer({ filename: ":memory:" })));
 
-/** 振り分けの代わり。届かない事実は未振り分けのまま返し、ほかは 1 秒かけて振り分けたにする（同時にいくつ動いたかを数える） */
-const routerWith = (unreachable: ReadonlySet<string>, log: { attempts: string[]; inFlight: number; maxInFlight: number }, took: Duration.Input) =>
+/** 振り分けの代わり。届かない事実は未振り分けのまま返し、壊れた事実は不具合で落ち、ほかは 1 秒かけて振り分けたにする（同時にいくつ動いたかを数える） */
+const routerWith = (unreachable: ReadonlySet<string>, log: { attempts: string[]; inFlight: number; maxInFlight: number }, took: Duration.Input, broken: ReadonlySet<string>, creates: ReadonlySet<string>) =>
   Layer.effect(
     Router,
     Effect.gen(function* () {
       const docs = yield* DocumentStore;
+      const tasks = yield* TaskStore;
       return Router.of({
         route: (item) =>
           Effect.gen(function* () {
             log.attempts.push(item.id);
             if (unreachable.has(item.id)) return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+            if (broken.has(item.id)) return yield* Effect.die(new RangeError("Invalid time value"));
             log.inFlight++;
             log.maxInFlight = Math.max(log.maxInFlight, log.inFlight);
             yield* Effect.sleep(took);
             log.inFlight--;
             const routing = yield* Effect.orDie(startRouting(item.id, { kind: "sync" }));
             yield* routings.save({ ...(yield* Effect.orDie(routeRouting(routing, { kind: "agent" }, "対象外", ""))), id: item.id });
-            return { status: "対象外", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+            if (!creates.has(item.id)) return { status: "対象外", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+            const task = yield* Effect.orDie(createTask({ id: `t-${item.id}`, title: `${item.id} に返す`, actor: { kind: "agent" }, origin: "事実から自動で作った", sourceItemIds: [item.id] }));
+            yield* tasks.save(task);
+            return { status: "振り分けた", changedTaskIds: [task.id], createdTaskIds: [task.id] } as RouteResult;
           }).pipe(Effect.provideService(DocumentStore, docs)),
       });
     }),
   );
 
-const layerWith = (unreachable: ReadonlySet<string> = new Set(), took: Duration.Input = "1 second") => {
+const layerWith = (unreachable: ReadonlySet<string> = new Set(), took: Duration.Input = "1 second", broken: ReadonlySet<string> = new Set(), creates: ReadonlySet<string> = new Set(), planner: Effect.Effect<void> = Effect.void) => {
   const log = { attempts: [] as string[], inFlight: 0, maxInFlight: 0 };
   const fakes = Layer.mergeAll(
-    routerWith(unreachable, log, took),
-    Layer.succeed(Planner, { revise: () => Effect.void } as never),
+    routerWith(unreachable, log, took, broken, creates),
+    Layer.succeed(Planner, { revise: () => planner } as never),
     Layer.succeed(Receiver, { receivePending: () => Effect.succeed([]) } as never),
   ).pipe(Layer.provideMerge(stores));
   return { log, layer: Delivery.layer.pipe(Layer.provideMerge(fakes)) };
@@ -138,6 +144,55 @@ describe("Delivery.routePending（未振り分けの事実を、いくつか並�
       yield* Fiber.join(fiber);
       assert.isBelow(log.attempts.indexOf("new"), log.attempts.indexOf("s01"));
       assert.strictEqual(log.attempts.length, 17);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("振り分けの途中でアプリの側が失敗した事実があっても、同時に振り分けていた事実もほかの事実も、その回で振り分ける", () => {
+    const { log, layer } = layerWith(new Set(), "1 second", new Set(["s10"]));
+    return Effect.gen(function* () {
+      yield* seed(10);
+      yield* runRound;
+      const left = (yield* routings.all()).filter((r) => r.status === "未振り分け").map((r) => r.id);
+      assert.deepStrictEqual([left, log.attempts.length], [["s10"], 10]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("失敗した事実は、次の回は最後に回す", () => {
+    const { log, layer } = layerWith(new Set(), "1 second", new Set(["s03"]));
+    return Effect.gen(function* () {
+      yield* seed(3);
+      yield* runRound;
+      yield* arrive("s00", DateTime.formatIso(DateTime.makeUnsafe(Date.UTC(2026, 8, 1))));
+      yield* runRound;
+      assert.deepStrictEqual(log.attempts.slice(3), ["s00", "s03"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("同じ事実で 3 回続けて失敗したら、ユーザー待ちにし、何で失敗したかを判定の記録に残す（有料の呼び出しを繰り返さない）", () => {
+    const { log, layer } = layerWith(new Set(), "1 second", new Set(["s01"]));
+    return Effect.gen(function* () {
+      yield* seed(1);
+      yield* runRound;
+      yield* runRound;
+      const afterTwo = (yield* routings.all()).map((r) => r.status);
+      yield* runRound;
+      yield* runRound;
+      const routing = (yield* routings.all())[0];
+      assert.deepStrictEqual([afterTwo, routing?.status, log.attempts.length], [["未振り分け"], "ユーザー待ち", 3]);
+      assert.include(routing?.judgment ?? "", "RangeError");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("振り分けて作った Task の計画を立てる途中で失敗しても、ほかの事実はその回で振り分け、作った Task は変わったと知らせる", () => {
+    const { layer } = layerWith(new Set(), "1 second", new Set(), new Set(["s10"]), Effect.die(new RangeError("Invalid time value")));
+    return Effect.gen(function* () {
+      yield* seed(10);
+      const notified: string[] = [];
+      const fiber = yield* Effect.forkChild((yield* Delivery).routePending((ids) => Effect.sync(() => void notified.push(...ids))));
+      for (let i = 0; i < 10; i++) yield* TestClock.adjust("1 second");
+      yield* Fiber.join(fiber);
+      const left = (yield* routings.all()).filter((r) => r.status === "未振り分け");
+      assert.deepStrictEqual([left.length, notified], [0, ["t-s10"]]);
     }).pipe(Effect.provide(layer));
   });
 });
