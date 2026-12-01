@@ -9,6 +9,7 @@ import { type AnyBenchmark, eraseBenchmark } from "../any-benchmark.js";
 import type { RealCase } from "./routing.js";
 import { defineBenchmark } from "../dataset.js";
 import { arrivalImpactCases } from "../datasets/others/arrival-impact.js";
+import { arrivalImpactNothingLeftCases } from "../datasets/others/arrival-impact.nothing-left.js";
 import { detachNeedsReplanCases } from "../datasets/others/detach-needs-replan.js";
 import { detachNeedsReplanHeldoutExtraCases } from "../datasets/others/detach-needs-replan.heldout-extra.js";
 import { blocksOthersCases } from "../datasets/others/blocks-others.js";
@@ -77,7 +78,7 @@ export function otherBenchmarks(options: { readonly real?: ReadonlyArray<RealCas
         question: arrivalImpactQuestion,
         labels: { decisive: ["何も変えない", "もう要らなくなったとして終える", "列が変わるかを確かめる", "Generation が書く"], deferred: "今の状況に「確かめる」を書く" },
         outcomeOf: arrivalImpactOutcome,
-        cases: [...arrivalImpactCases, ...real(arrivalImpactQuestion.purpose)],
+        cases: [...arrivalImpactCases, ...arrivalImpactNothingLeftCases, ...real(arrivalImpactQuestion.purpose)],
       }),
     ),
     eraseBenchmark(
