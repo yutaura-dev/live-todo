@@ -81,6 +81,7 @@ export type GitHubNotification = typeof GitHubNotificationSchema.Type;
 const GitHubSubjectDetail = Schema.Struct({
   state: Schema.String,
   merged: Schema.optional(Schema.Boolean),
+  closed_at: Schema.optional(Schema.NullOr(Schema.String)),
   html_url: Schema.String,
   body: Schema.optional(Schema.NullOr(Schema.String)),
   user: Schema.optional(Schema.NullOr(Schema.Struct({ login: Schema.String }))),
@@ -100,6 +101,34 @@ const decodeSubjectDetail = decodeResponse(GitHubSubjectDetail);
 
 export type GitHubItemState = "open" | "closed" | "merged" | "unknown";
 
+/** 通知が指す最新のコメント。書いた時刻を返さない応答（PR のレビューなど）もあるので、時刻は持たないことがある */
+export type GitHubComment = { author: string; body: string; createdAt?: string };
+
+const CommentResponse = Schema.Struct({
+  body: Schema.optional(Schema.NullOr(Schema.String)),
+  user: Schema.optional(Schema.NullOr(Schema.Struct({ login: Schema.String }))),
+  created_at: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+export type DecodedComment = { _tag: "コメント"; comment: GitHubComment } | { _tag: "本文が空" } | { _tag: "形が違う" };
+
+/** 取り込みと前のアプリの判定で共有する（読み方が食い違わないように） */
+export const decodeLatestComment = (raw: unknown): DecodedComment =>
+  Option.match(Schema.decodeUnknownOption(CommentResponse)(raw), {
+    onNone: () => ({ _tag: "形が違う" }),
+    onSome: (comment) =>
+      comment.body == null || comment.body === ""
+        ? { _tag: "本文が空" }
+        : {
+            _tag: "コメント",
+            comment: {
+              author: comment.user?.login ?? "unknown",
+              body: comment.body.slice(0, BODY_EXCERPT_LENGTH),
+              ...(comment.created_at == null ? {} : { createdAt: comment.created_at }),
+            },
+          },
+  });
+
 export type GitHubItem = {
   externalId: string;
   reason: string;
@@ -113,6 +142,10 @@ export type GitHubItem = {
   author?: string;
   bodyExcerpt?: string;
   latestCommentUrl?: string;
+  /** 通知が指す最新のコメント（fetchLatestComment のときだけ取りに行く。コメントがなければ持たない） */
+  latestComment?: GitHubComment;
+  /** 閉じた（マージした）時刻。閉じていなければ持たない */
+  closedAt?: string;
   /** PR のレビューをまだ頼まれている人（login）。PR でなければ持たない */
   requestedReviewers?: ReadonlyArray<string>;
   /** PR のレビューをまだ頼まれているチーム（組織/チーム名）。PR でなければ持たない */
@@ -142,7 +175,15 @@ const RETRY_GIVE_UP_AFTER_MS = 24 * 60 * 60 * 1000;
 export type GitHubAdapterOptions = {
   initialLookbackDays: number;
   repositoryFilter?: RepositoryFilterConfig;
+  /**
+   * 通知が指す最新のコメントも取りに行く。取れなかった通知は、PR / issue が取れなかったときと同じくやり直しリストに入れる
+   * （コメントなしで返すと、取れた回と取れなかった回で本文が行き来し、変わっていないのに変わったことになるため）
+   */
+  fetchLatestComment?: boolean;
 };
+
+// 1 件ごとの取得を並べる数。GitHub は同時に多く送ると二次的な回数の制限をかけるので、小さく抑える
+const SUBJECT_CONCURRENCY = 4;
 
 export type GitHubAdapterError = GitHubClientError | GitHubResponseError;
 
@@ -156,6 +197,15 @@ export const githubTodoRules: readonly ((item: GitHubItem) => boolean)[] = [
 export const makeGitHubAdapter = Effect.fnUntraced(function* (options: GitHubAdapterOptions) {
   const client = yield* GitHubClient;
   const isTargetRepository = yield* makeRepositoryFilter(options.repositoryFilter ?? {});
+
+  // 取得の失敗は握りつぶさない（PR / issue と同じくやり直しリストに入れるため）。形が違う応答だけはコメントなしにする
+  const fetchComment = Effect.fnUntraced(function* (url: string) {
+    const raw = yield* client.getComment(url);
+    if (Option.isNone(raw)) return undefined;
+    const decoded = decodeLatestComment(raw.value);
+    if (decoded._tag === "形が違う") yield* Effect.logWarning("最新のコメントの応答の形が想定と違うため、コメントなしで取り込む").pipe(Effect.annotateLogs({ url }));
+    return decoded._tag === "コメント" ? decoded.comment : undefined;
+  });
 
   const toChange = Effect.fnUntraced(function* (notification: GitHubNotification) {
     const base = {
@@ -180,6 +230,8 @@ export const makeGitHubAdapter = Effect.fnUntraced(function* (options: GitHubAda
     }
     const detail = yield* decodeSubjectDetail(raw.value);
     const latestCommentUrl = notification.subject.latest_comment_url;
+    const hasComment = latestCommentUrl != null && latestCommentUrl !== apiUrl;
+    const latestComment = options.fetchLatestComment === true && hasComment ? yield* fetchComment(latestCommentUrl) : undefined;
 
     return {
       kind: "upserted",
@@ -191,7 +243,9 @@ export const makeGitHubAdapter = Effect.fnUntraced(function* (options: GitHubAda
         ...(detail.user == null ? {} : { author: detail.user.login }),
         ...(detail.body == null || detail.body === "" ? {} : { bodyExcerpt: detail.body.slice(0, BODY_EXCERPT_LENGTH) }),
         // 新しい PR の通知では latest_comment_url が対象そのものを指す（コメントがまだない）ので持たせない
-        ...(latestCommentUrl == null || latestCommentUrl === apiUrl ? {} : { latestCommentUrl }),
+        ...(hasComment ? { latestCommentUrl } : {}),
+        ...(latestComment === undefined ? {} : { latestComment }),
+        ...(detail.closed_at == null ? {} : { closedAt: detail.closed_at }),
         ...requestedOf(detail, notification.repository.full_name),
       },
     } satisfies SourceChange<GitHubItem>;
@@ -219,7 +273,9 @@ export const makeGitHubAdapter = Effect.fnUntraced(function* (options: GitHubAda
         const targets = [...previousRetries.map((entry) => entry.notification), ...notifications].filter((notification) =>
           isTargetRepository(notification.repository.full_name),
         );
-        const outcomes = yield* Effect.forEach(targets, (notification) =>
+        const outcomes = yield* Effect.forEach(
+          targets,
+          (notification) =>
           toChange(notification).pipe(
             Effect.map((change) => ({ ok: true as const, change })),
             // HTTP のステータスがある失敗だけを 1 件ごとの保留にする理由: 接続そのものの失敗は全件で起きるので、
@@ -230,6 +286,7 @@ export const makeGitHubAdapter = Effect.fnUntraced(function* (options: GitHubAda
               GitHubResponseError: (error) => Effect.succeed({ ok: false as const, notification, error }),
             }),
           ),
+          { concurrency: SUBJECT_CONCURRENCY },
         );
 
         const changes = outcomes.flatMap((outcome) => (outcome.ok ? [outcome.change] : []));

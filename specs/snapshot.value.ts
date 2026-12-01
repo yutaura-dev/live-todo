@@ -50,6 +50,16 @@ export const examples = {
       sourceUpdatedAt: "2026-11-27T23:50:00Z",
       capturedAt: "2026-11-28T00:00:00Z",
     },
+    "閉じたあとにコメントがついた PR": {
+      title: "在庫引当のジョブを新しいキューに移す",
+      author: "ito",
+      fact: {
+        trusted: [{ key: "種類", value: "PullRequest" }, { key: "状態", value: "マージ済み" }, { key: "閉じたあとのコメント", value: "あり" }],
+        body: "ito: 引当のジョブを新しいキューに移します\n---\nito: マージしました。明日の朝のバッチが流れたか確認してもらえますか",
+      },
+      sourceUpdatedAt: "2026-11-28T09:20:00Z",
+      capturedAt: "2026-11-28T09:30:00Z",
+    },
     "更新時刻を教えない Source": { title: "Slack の会話", author: "alice", fact: { trusted: [{ key: "種類", value: "会話" }], body: "レビューお願いします" }, sourceUpdatedAt: null, capturedAt: "2026-11-28T00:00:00Z" },
   },
   invalid: {
