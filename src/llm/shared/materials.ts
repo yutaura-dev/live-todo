@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { Completion, DueDate, Effort, ItemStatus, TaskStatus } from "./vocabulary.js";
+import { Completion, DueDate, Effort, ItemStatus, ReadableDueDate, TaskStatus } from "./vocabulary.js";
 
 /**
  * 事実（Source Item）のうち、AI に渡してよい中身。
@@ -93,7 +93,7 @@ export const Work = Schema.Struct({
   title: Schema.String,
   /** 事実のどこから、何を求められているか */
   detail: Schema.String,
-  due: Schema.NullOr(DueDate),
+  due: Schema.NullOr(ReadableDueDate),
 });
 export type Work = typeof Work.Type;
 

@@ -13,7 +13,7 @@ export const ASPECTS = ["期日", "手間", "あとの負担", "お金", "確実
 export const Aspect = Schema.Literals(ASPECTS);
 export type Aspect = typeof Aspect.Type;
 
-export { DueDate } from "../../domain/values.js";
+export { DueDate, ReadableDueDate } from "../../domain/values.js";
 
 /** 待つ見込みの上限。Generation が書いた日数をそのまま数えるので、巨大な値で数えきれなくならないように絞る（1 年より長い待ちは、優先度の余裕で比べる意味がない） */
 export const MAX_WAIT_DAYS = 365;

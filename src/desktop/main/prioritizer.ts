@@ -20,6 +20,7 @@ import { type Deadline, dueDaysUntil, effortDays, ruleLevel, type RuleResult, ti
 import { type ActionItem, itemsOf } from "../../domain/plan/plan.js";
 import { waitCalendarDays } from "../../llm/shared/priority-rule.js";
 import { notePriority, type Task } from "../../domain/task/task.js";
+import { isReadableDue } from "../../domain/values.js";
 import type { SourceItem } from "../../domain/source-item/source-item.js";
 import { PrioritizationStore } from "../../store/prioritization-store.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
@@ -105,10 +106,11 @@ export class Prioritizer extends Context.Service<
       const deadlinesOf = (task: Task, today: string) => {
         const remaining = task.plan === null ? [] : itemsOf(task.plan, { activeOnly: true }).filter((item) => item.status === "まだ");
         const deadlines: Array<Deadline & { item: ActionItem | null }> = [];
-        if (task.due !== null) deadlines.push({ 名前: TASK_DUE, 期日まで: dueDaysUntil(today, task.due, calendar.timeZone), ...load(remaining, today), item: null });
+        // 前の版が受け取ってしまった、日時の読めない期日は数えない（期日なしとみなす。priority.value）
+        if (task.due !== null && isReadableDue(task.due)) deadlines.push({ 名前: TASK_DUE, 期日まで: dueDaysUntil(today, task.due, calendar.timeZone), ...load(remaining, today), item: null });
         remaining.forEach((item, index) => {
           const due = item.definition.due;
-          if (due !== null) deadlines.push({ 名前: item.id, 期日まで: dueDaysUntil(today, due, calendar.timeZone), ...load(remaining.slice(0, index + 1), today), item });
+          if (due !== null && isReadableDue(due)) deadlines.push({ 名前: item.id, 期日まで: dueDaysUntil(today, due, calendar.timeZone), ...load(remaining.slice(0, index + 1), today), item });
         });
         return { deadlines, whole: load(remaining, today) };
       };
