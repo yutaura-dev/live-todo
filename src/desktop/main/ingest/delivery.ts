@@ -10,6 +10,8 @@ import { type RouteResult, Router, routings } from "./router.js";
 
 const sync = { kind: "sync" } as const;
 
+/** 同時に振り分ける事実の数。1 件に AI を何度も呼ぶので、1 件ずつでは数千件の取り込みが何日もかかる。多すぎると AI の流量制限に当たる */
+const ROUTING_CONCURRENCY = 4;
 /** 事実に反映した変化を、持ち主の Task に渡すか振り分けに回す（同期も見張りも、届いた事実は同じ道を通す） */
 export class Delivery extends Context.Service<
   Delivery,
@@ -17,7 +19,7 @@ export class Delivery extends Context.Service<
     /** 持ち主の Task に渡し、振り分ける事実は未振り分けで置くだけにする（振り分けは routePending が別に回す） */
     deliver(ingested: ReadonlyArray<Ingested>): Effect.Effect<ReadonlyArray<string>, StoreCorrupted>;
     /**
-     * 未振り分けの事実を 1 件ずつ振り分け、振り分けるたびに変わった Task を onRouted に渡す。前の回に受け取れなかった事実も受け取り直す。
+     * 未振り分けの事実をいくつか並べて振り分け、振り分けるたびに変わった Task を onRouted に渡す。前の回に受け取れなかった事実も受け取り直す。
      * 取り込みの回の中で振り分けないのは、1 件に AI を何度も呼ぶので、数百件届くと取り込みも画面への知らせも 1 時間近く止まるため
      */
     routePending(onRouted: (changedTaskIds: ReadonlyArray<string>) => Effect.Effect<void>): Effect.Effect<void, StoreCorrupted>;
@@ -68,18 +70,36 @@ export class Delivery extends Context.Service<
           return changed;
         }).pipe(Effect.provideService(DocumentStore, docs));
 
+      // AI に届かなかった事実。次の回は順番の最後に回す（その事実だけが届かないとき、毎回それで止まって残りが進まないため）。
+      // 時間をおいて外すのではなく後ろに回すだけにするのは、届かなかった事実も次の回で振り分け直すため。アプリを閉じれば消えてよい
+      const unreachableIds = new Set<string>();
+
       const routePending = (onRouted: (changedTaskIds: ReadonlyArray<string>) => Effect.Effect<void>) =>
         Effect.gen(function* () {
           const received = yield* receiver.receivePending();
           if (received.length > 0) yield* onRouted(received);
           const pending = (yield* routings.all()).filter((routing) => routing.status === "未振り分け");
-          for (const item of yield* items.findMany(pending.map((routing) => routing.id))) {
-            if (item.presence !== "あり") continue;
-            const routed = yield* router.route(item);
-            // 未振り分けのままなら AI に届かなかった。届かないあいだ残りの事実ごとに AI を呼び続けないよう、この回はここでやめる（次の回でやり直す）
-            if (routed.status === "未振り分け") break;
-            yield* onRouted(yield* planCreated(routed));
-          }
+          let unreachable = false;
+          yield* Effect.forEach(
+            // findMany は渡した順を保たないので、取り出してから並べる
+            (yield* items.findMany(pending.map((routing) => routing.id)))
+              .filter((item) => item.presence === "あり")
+              .sort((a, b) => Number(unreachableIds.has(a.id)) - Number(unreachableIds.has(b.id))),
+            (item) =>
+              Effect.gen(function* () {
+                // 届かなかった事実が出たら、この回は新しい事実を始めない（届かないあいだ AI を呼び続けない。始めたものは終わらせる）
+                if (unreachable) return;
+                const routed = yield* router.route(item);
+                if (routed.status === "未振り分け") {
+                  unreachable = true;
+                  unreachableIds.add(item.id);
+                  return;
+                }
+                unreachableIds.delete(item.id);
+                yield* onRouted(yield* planCreated(routed));
+              }),
+            { concurrency: ROUTING_CONCURRENCY, discard: true },
+          );
         }).pipe(Effect.provideService(DocumentStore, docs));
 
       return Delivery.of({ deliver, routePending });

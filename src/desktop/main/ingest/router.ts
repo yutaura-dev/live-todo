@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { addFact, TaskProposal, propose } from "../../../domain/proposal/task-proposal.js";
 import { createTask, linkTo, placeWork, Routing, route, startRouting } from "../../../domain/routing/routing.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
@@ -101,6 +101,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const items = yield* SourceItemStore;
       const improvement = yield* ImprovementLog;
       yield* clearKeptInputsInStore.pipe(Effect.provideService(DocumentStore, docs));
+      const writing = yield* Semaphore.make(1);
 
       const materialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts));
       // 判定 1 だけには、Task が持つ事実の開く先も渡す（別の PR・別のスレッドを、同じ件と取り違えないため。routing.spec: 識別子は判定 1 の材料）
@@ -378,7 +379,8 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             yield* improvement.append({ type: "decision-input", ...kept });
           }
           if (broken > 0) yield* brokenResponses.save({ id: item.id, count: 0 });
-          return yield* apply(item, routing, plan);
+          // 書き込みは 1 件ずつにする（AI を待つのは並べてよいが、提案を読んでから足すあいだに別の事実が同じ提案へ足すと、片方の事実が消える）
+          return yield* writing.withPermits(1)(apply(item, routing, plan));
         });
 
       return Router.of({ route: (item) => routeItem(item).pipe(Effect.provideService(DocumentStore, docs)) });
