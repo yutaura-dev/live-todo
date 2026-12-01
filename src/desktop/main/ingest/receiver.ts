@@ -20,6 +20,7 @@ import { AiServices } from "../ai/ai-services.js";
 import { factContentOf, factMaterialOf, taskMaterialOf } from "../materials.js";
 import { withYou, You } from "../you.js";
 import { inFlightOf, TaskIds, withdrawEffects } from "../task-service.js";
+import { withdrawProposalsOfEnded } from "../proposals/withdraw-for-ended.js";
 import { Planner } from "../plan/planner.js";
 import { Prioritizer } from "../prioritizer.js";
 import { addWorkToTarget } from "../proposals/add-to-target.js";
@@ -200,6 +201,7 @@ export class Receiver extends Context.Service<
             if (after === null) missed = true;
             if (after === null || after.task === task) continue;
             yield* tasks.save(yield* prioritizer.refresh(after.task));
+            if (after.task.status === "終わった") yield* withdrawProposalsOfEnded(tasks, task.id);
             if (after.plan !== null) yield* planner.adopt(task.id, after.plan);
             changed.push(task.id);
           }

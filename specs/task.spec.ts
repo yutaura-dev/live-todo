@@ -206,6 +206,9 @@ export const links = [
   { from: dismiss, to: "agent-thread", label: "Action Item から始めたのではない作業（質問に答える など）が終わっていなければ、アプリがやめる（理由はやらなくなった）。同期・AI がやらないことにしたときも同じで、途中までの報告を残す" },
   { from: confirmCompletion, to: "completion-effect", action: "fire", label: "☑ が付いている完了したときにすることの書き込みを頼む" },
   { from: dismiss, to: "completion-effect", action: "withdraw", label: "やらないことにしたら、まだ頼んでいない完了したときにすることを取りやめる" },
+  { from: dismiss, to: "task-proposal", action: "withdraw", label: "やらないことにしたら、この Task を寄せ先にした提案（提案中・見送った）を取り下げる。受け入れても足す先がないので、提案の一覧に残さない" },
+  { from: complete, to: "task-proposal", action: "withdraw", label: "やり終えたら、この Task を寄せ先にした提案を取り下げる（完了待ちを経て終わったときも同じ）" },
+  { from: mergeInto, to: "task-proposal", action: "withdraw", label: "別の Task にまとめたら、この Task を寄せ先にした提案を取り下げる（まとめ先に移さない。要る作業なら、事実が変わったときにまとめ先へまた提案する）" },
   { from: detachFact, to: "completion-effect", action: "withdraw", label: "外した事実に書き込む完了したときにすることは、Decisions を通さずに取りやめる（完了待ちでは計画を直せないので、先に外す）" },
   { from: detachFact, to: "task", action: "receive", label: "事実が外れた、として届く（Decisions で計画を見直す必要があるかを判定し、要るなら Generation が計画を直す）" },
 ];

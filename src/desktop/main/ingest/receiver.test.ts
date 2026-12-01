@@ -281,6 +281,14 @@ describe(specOf(TaskSpec.receive) + "（やることがなくなった）", () =
       assert.deepStrictEqual({ status: after.status, closure: after.closure }, { status: "終わった", closure: { outcome: "dismissed", reason: "もう要らなくなった" } });
       assert.match(after.history.at(-1)?.cause ?? "", /^activity:s1:/);
     }).pipe(Effect.provide(layerWith({ impact: () => ({ nothingLeft: probability(0.95), stateChanges: probability(0.95), needsRewrite: probability(0.9) }) }))));
+
+  it.effect(specOf(ProposalSpec.withdraw) + ": もう要らなくなったとして終えたら、この Task を寄せ先にした提案を取り下げる", () =>
+    Effect.gen(function* () {
+      const item = yield* seed();
+      yield* proposals.save(yield* propose({ id: "p1", kind: "既存の Task に足す", title: "告知する", brief: "頼まれた", targetTaskId: "t1", sourceItemId: "s9", judgment: "j" }, { kind: "agent" }));
+      yield* (yield* Receiver).receive(item);
+      assert.deepStrictEqual(Option.map(yield* proposals.find("p1"), (p) => p.status), Option.some("取り下げた"));
+    }).pipe(Effect.provide(layerWith({ impact: () => ({ nothingLeft: probability(0.95), stateChanges: probability(0.95), needsRewrite: probability(0.9) }) }))));
 });
 
 describe(specOf(TaskSpec.receive) + "（列・終わり方が変わる・計画が変わる）", () => {

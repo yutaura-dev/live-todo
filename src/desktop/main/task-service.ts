@@ -8,6 +8,7 @@ import { detachNeedsReplanQuestion, interpretDetach } from "../../llm/decision/q
 import { rewriteTaskWriting } from "../../llm/generation/writings/index.js";
 import { AiServices } from "./ai/ai-services.js";
 import { routings } from "./ingest/router.js";
+import { withdrawProposalsOfEnded } from "./proposals/withdraw-for-ended.js";
 import { factMaterialOf, taskMaterialOf } from "./materials.js";
 import { isActiveRun } from "../../domain/agent/agent-run.js";
 import type { Prioritization } from "../../domain/priority/prioritization.js";
@@ -300,6 +301,9 @@ export class TaskService extends Context.Service<
           return yield* afterPlan(taskId);
         });
 
+      const ending = <A, E, R>(id: string, op: Effect.Effect<Reply<A>, E, R>) =>
+        Effect.tap(op, (reply) => (reply.ok ? withdrawProposalsOfEnded(store, id).pipe(Effect.provideService(DocumentStore, docs)) : Effect.void));
+
       const completionFacts = (task: Task) => ({ effects: effectsFact(task), added: "足した項目はすべて済んだ" }) as const;
 
       const command = (input: Command): Effect.Effect<Reply<TaskView>> =>
@@ -313,7 +317,7 @@ export class TaskService extends Context.Service<
               );
             }
             case "CompleteTask":
-              return yield* apply(input.id, (task) => complete(task, user, "自分で完了にした", completionFacts(task)));
+              return yield* ending(input.id, apply(input.id, (task) => complete(task, user, "自分で完了にした", completionFacts(task))));
             case "SplitOut": {
               const split = yield* splitTaskOut({ store, prioritizer, ids }, input);
               if (!split.ok) return split;
@@ -331,10 +335,10 @@ export class TaskService extends Context.Service<
               const absorbed = yield* store.update(input.into, (task) => Effect.flatMap(absorbMerged(task, user, from.value), prioritizer.refresh)).pipe(Effect.result);
               if (absorbed._tag === "Failure") return "reason" in absorbed.failure ? failed(absorbed.failure.reason) : yield* Effect.fail(absorbed.failure);
               yield* notify(input.into);
-              return yield* apply(input.id, (task) => mergeInto(task, user, aiWork, input.into));
+              return yield* ending(input.id, apply(input.id, (task) => mergeInto(task, user, aiWork, input.into)));
             }
             case "DismissTask":
-              return yield* apply(input.id, (task) => Effect.flatMap(dismiss(task, user, "自分で片付けた", inFlightOf(task)), withdrawEffects));
+              return yield* ending(input.id, apply(input.id, (task) => Effect.flatMap(dismiss(task, user, "自分で片付けた", inFlightOf(task)), withdrawEffects)));
             case "ReopenTask": {
               const reply = yield* apply(input.id, (task) => reopen(task, user, inFlightOf(task)));
               // やり直したら、計画を立て直す（前の Action Item は済んだまま残るので、そのままでは二度と自動で終わらないため。task.spec）

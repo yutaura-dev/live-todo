@@ -23,6 +23,9 @@ import * as AutonomySpec from "../../../../specs/autonomy-policy.spec.ts";
 import { accounts } from "../sources/account-service.js";
 import { policies } from "./autonomy.js";
 import type { Account } from "../../../domain/account/account.js";
+import { propose } from "../../../domain/proposal/task-proposal.js";
+import * as ProposalSpec from "../../../../specs/task-proposal.spec.ts";
+import { proposals } from "../ingest/router.js";
 
 function layerWith(opts: { inspect?: () => Inspection; inspectWith?: () => Effect.Effect<Inspection>; outcome?: WriteOutcome; outcomeOf?: () => WriteOutcome; executeWith?: () => Effect.Effect<WriteOutcome> } = {}) {
   const executed: string[] = [];
@@ -290,6 +293,19 @@ describe("WriteService（承認がなければ書き込まない）", () => {
         assert.deepStrictEqual(executed, ["github://me@github.com/acme/app/pull/42"]);
         const task = yield* taskOf;
         assert.deepStrictEqual({ status: task.status, closure: task.closure }, { status: "終わった", closure: { outcome: "done", reason: "自分で完了にした" } });
+      }).pipe(Effect.provide(layer));
+    });
+
+    it.effect(specOf(ProposalSpec.withdraw) + ": 完了待ちから終わったら、その Task を寄せ先にした提案を取り下げる", () => {
+      const { layer } = layerWith({ inspect: shownVersion });
+      return Effect.gen(function* () {
+        yield* seedWaiting;
+        yield* proposals.save(yield* propose({ id: "p1", kind: "既存の Task に足す", title: "告知する", brief: "頼まれた", targetTaskId: "t1", sourceItemId: "s9", judgment: "j" }, { kind: "agent" }));
+        const service = yield* WriteService;
+        yield* service.effectAction("t1", "n3", "uncheck");
+        yield* service.confirmCompletion("t1", yield* shownNow);
+        assert.strictEqual((yield* taskOf).status, "終わった");
+        assert.deepStrictEqual(Option.map(yield* proposals.find("p1"), (p) => p.status), Option.some("取り下げた"));
       }).pipe(Effect.provide(layer));
     });
 

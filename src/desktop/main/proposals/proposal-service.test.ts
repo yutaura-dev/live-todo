@@ -4,7 +4,10 @@ import { TestClock } from "effect/testing";
 import { propose } from "../../../domain/proposal/task-proposal.js";
 import { route, startRouting } from "../../../domain/routing/routing.js";
 import { capture } from "../../../domain/source-item/source-item.js";
-import { create } from "../../../domain/task/task.js";
+import { complete, create, dismiss, mergeInto } from "../../../domain/task/task.js";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as ProposalSpec from "../../../../specs/task-proposal.spec.ts";
+import { decline } from "../../../domain/proposal/task-proposal.js";
 import { appendItem, fromDrafts, itemsOf } from "../../../domain/plan/plan.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
@@ -123,6 +126,29 @@ describe("ProposalService（提案を受け入れる・見送る、決められ�
       assert.isTrue(reply.ok && reply.value.taskId !== null);
       assert.deepStrictEqual(yield* (yield* ProposalService).undecided(), []);
     }).pipe(Effect.provide(layer)));
+});
+
+describe(specOf(ProposalSpec.withdraw) + "（アプリを起動したとき）", () => {
+  it.effect("前から終わっている（やらないことにした・やり終えた・まとめた）Task を寄せ先にした提案を取り下げ、開いている Task の提案は残す", () =>
+    Effect.gen(function* () {
+      yield* seed("既存の Task に足す");
+      const store = yield* TaskStore;
+      const user = { kind: "user" } as const;
+      const open = (id: string) => create({ id, title: id, actor: user, origin: "手で足した" });
+      const proposalTo = (id: string, targetTaskId: string) => propose({ id, kind: "既存の Task に足す", title: "告知する", brief: "頼まれた", targetTaskId, sourceItemId: "s1", judgment: "j" }, { kind: "agent" });
+      yield* store.save(yield* dismiss(Option.getOrThrow(yield* store.find("t0")), user, "自分で片付けた", "頼んだものはない"));
+      yield* store.save(yield* complete(yield* open("t5"), user, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" }));
+      yield* store.save(yield* mergeInto(yield* open("t6"), user, "作業していない", "t7"));
+      yield* store.save(yield* open("t7"));
+      yield* proposals.save(yield* decline(yield* proposalTo("p5", "t5"), user));
+      yield* proposals.save(yield* proposalTo("p6", "t6"));
+      yield* proposals.save(yield* proposalTo("p7", "t7"));
+
+      yield* Effect.provide(Effect.void, ProposalService.layer);
+
+      const statuses = (yield* proposals.all()).map((p) => [p.id, p.status]).sort();
+      assert.deepStrictEqual(statuses, [["p1", "取り下げた"], ["p5", "取り下げた"], ["p6", "取り下げた"], ["p7", "提案中"]]);
+    }).pipe(Effect.provide(Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(core))))));
 });
 
 describe("ProposalService.list（受け入れるか見送るかを決める材料。task-proposal.spec の画面）", () => {

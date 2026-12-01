@@ -16,6 +16,7 @@ import { AiServices } from "../ai/ai-services.js";
 import type { Decisions } from "../../../llm/decision/decisions.js";
 import { splitTaskOut } from "../task-service.js";
 import { addWorkToTarget } from "./add-to-target.js";
+import { withdrawProposalsOfEnded } from "./withdraw-for-ended.js";
 
 const user = { kind: "user" } as const;
 
@@ -42,6 +43,11 @@ export class ProposalService extends Context.Service<
       const ids = yield* TaskIds;
       const docs = yield* DocumentStore;
       const improvement = yield* ImprovementLog;
+      // Task を終えたときに取り下げる前からある提案を片付ける。読めない Task があっても起動は止めない
+      yield* withdrawProposalsOfEnded(tasks).pipe(
+        Effect.provideService(DocumentStore, docs),
+        Effect.catchTag("StoreCorrupted", (error) => Effect.logWarning("寄せ先の Task を読めず、提案を取り下げられなかった").pipe(Effect.annotateLogs({ taskId: error.taskId }))),
+      );
       const decidedOn = (proposal: { id: string; kind: string; targetTaskId: string | null; sourceItemIds: ReadonlyArray<string> }, action: "提案を受け入れた" | "提案を見送った", taskId: string | null) =>
         improvement.append({ type: "correction", action, sourceItemIds: proposal.sourceItemIds, taskId, proposal: { id: proposal.id, kind: proposal.kind, targetTaskId: proposal.targetTaskId } });
       const planner = yield* Planner;

@@ -17,6 +17,8 @@ import { PrioritizationStore } from "../../../store/prioritization-store.js";
 import { SourceItemStore } from "../../../store/source-item-store.js";
 import { DocumentStore } from "../../../store/document-store.js";
 import { proposals } from "../ingest/router.js";
+import { propose } from "../../../domain/proposal/task-proposal.js";
+import * as ProposalSpec from "../../../../specs/task-proposal.spec.ts";
 import { TaskStore } from "../../../store/task-store.js";
 import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
@@ -170,6 +172,18 @@ describe("Planner（計画を立て、Action Item を進め、完了条件を満
       yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "merge する") });
       const done = yield* reload;
       assert.deepStrictEqual({ status: done.status, closure: done.closure }, { status: "終わった", closure: { outcome: "done", reason: "完了条件を満たした" } });
+    }).pipe(Effect.provide(layerWith(() => answered(draft)))));
+
+  it.effect(specOf(ProposalSpec.withdraw) + ": 完了条件を満たして終えたら、その Task を寄せ先にした提案を取り下げる", () =>
+    Effect.gen(function* () {
+      const planner = yield* Planner;
+      yield* planner.revise(yield* seed);
+      yield* proposals.save(yield* propose({ id: "p1", kind: "既存の Task に足す", title: "告知する", brief: "頼まれた", targetTaskId: "t1", sourceItemId: "s9", judgment: "j" }, { kind: "agent" }));
+      yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "PR を読む") });
+      yield* planner.act("t1", { _tag: "ChooseOption", itemId: idOf(yield* reload, "merge するか決める"), option: 0 });
+      assert.deepStrictEqual(Option.map(yield* proposals.find("p1"), (p) => p.status), Option.some("提案中"));
+      yield* planner.act("t1", { _tag: "CompleteItem", itemId: idOf(yield* reload, "merge する") });
+      assert.deepStrictEqual(Option.map(yield* proposals.find("p1"), (p) => p.status), Option.some("取り下げた"));
     }).pipe(Effect.provide(layerWith(() => answered(draft)))));
 
   it.effect("番が来ていない Action Item は済ませられない（spec の理由で断る）", () =>
