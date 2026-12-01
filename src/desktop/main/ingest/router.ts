@@ -50,7 +50,7 @@ const BELONGS_CONCURRENCY = 4;
 /** 振り分けで決めたこと（AI を呼び終えてから、まとめて書く） */
 type Plan = {
   links: Task[];
-  /** 識別子が一致した、ユーザーがやらないことにした Task と、一致した PR（PR を指さない同じ事実で一致したなら空。事実を持たせるだけで、戻さない） */
+  /** 識別子が一致した、やらないことにした Task。refs は一致した PR（PR を指さない同じ事実で一致したなら空） */
   declined: Array<{ task: Task; refs: ReadonlyArray<string> }>;
   /** 紐づけた Task の計画で受ける作業（判定 2 で「計画に足す」） */
   add: Array<{ taskId: string; work: Work; effort: Effort }>;
@@ -114,7 +114,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       // 判定 1 だけには、Task が持つ事実の開く先も渡す（別の PR・別のスレッドを、同じ件と取り違えないため。routing.spec: 識別子は判定 1 の材料）
       const linkMaterialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts, { withUrls: true }));
 
-      // 判定 1（やらないことにした Task）: AI に聞かず、同じ事実を持つか・同じ PR を指すかだけで決める（閉じた Task は増え続けるので、聞くと費用がその数だけ増える。routing.spec）
+      // AI に聞かず識別子だけで決める（閉じた Task は増え続け、聞くと費用がその数だけ増えるため）
       const declinedSameCaseOf = (item: SourceItem) =>
         Effect.gen(function* () {
           const refs = pullRequestRefsOf(item);
@@ -123,15 +123,14 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           for (const task of candidates) {
             const taskPullRequests = refs.length === 0 ? [] : taskPullRequestsOf(task, yield* items.findMany(task.sourceItemIds));
             const shared = refs.filter((ref) => taskPullRequests.includes(ref));
-            // もう持っている事実（振り分けのやり直し）は同じ事実なので一致する。そのときも一致した PR を持たせる（空にすると、リマインダーに並んだ別の PR の作業まで聞いてしまう）
+            // やり直しで同じ事実として一致したときも refs を持たせる（空だと、並んだ別の PR の作業まで聞いてしまう）
             const same = task.sourceItemIds.includes(item.id) || shared.length > 0;
             if (linkTo({ 候補: "やらないことにした Task", 識別子: same ? "一致する" : "一致しない", 関係するかの確率: "聞かない" }) === "紐づける") matched.push({ task, refs: shared });
           }
           return matched;
         });
 
-      // リマインダーには PR がいくつも並ぶので、作業ごとに一致したすべての Task へ聞くと、別の PR の作業の数だけ呼び出しが増える。
-      // 作業の文に PR の番号があり、一致した PR の番号がどれも出てこなければ聞かない（PR の番号がない作業は、どの PR のものか分からないので聞く）
+      // 並んだ別の PR の作業まで聞くと呼び出しが増えるので、一致した PR の番号が作業の文になければ聞かない（PR の番号がない作業は聞く）
       const mayBeDeclinedWork = (work: Work, refs: ReadonlyArray<string>) => {
         if (refs.length === 0) return true;
         const numbers = pullRequestNumbersIn(`${work.title} ${work.detail}`);
@@ -220,7 +219,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
                 [{ title: item.latest.title, detail: "ユーザーが自分で To-do・Saved にしたメッセージ。何をするかは、事実と nearby から読み取る", due: null }]
               : extracted.answer.value.works;
           for (const work of works) {
-            // 判定 2（やらないことにした Task）: 同じ作業なら、新しい Task にも提案にもしない。開いている Task より先に見る（やらないと決めた作業を、別の Task の計画に足して蘇らせないため）
+            // 開いている Task より先に見る（やらないと決めた作業を、別の Task の計画に足して蘇らせないため）
             let declinedWork = false;
             for (const { task, refs } of plan.declined) {
               if (!mayBeDeclinedWork(work, refs)) continue;
@@ -348,7 +347,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             const latest = yield* tasks.find(task.id);
             if (Option.isNone(latest) || latest.value.status === "終わった") return yield* waitForUser;
           }
-          // やらないことにした Task が戻されていたら、同じ作業として捨てた作業がどこにも入らなくなる（fail closed）
+          // 戻されていたら、同じ作業として捨てた作業がどこにも入らなくなる（fail closed）
           for (const { task } of plan.declined) {
             const latest = yield* tasks.find(task.id);
             if (Option.isNone(latest) || !isDeclinedByUser(latest.value)) return yield* waitForUser;
@@ -381,7 +380,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             );
             if (Option.isSome(updated)) changed.push(task.id);
           }
-          // やらないことにした Task には事実を持たせるだけ（戻さず、出来事も足さず、優先度も決め直さない。task.spec の attachFact）
+          // 閉じた Task なので、開いている Task と違って優先度は決め直さない
           for (const { task } of plan.declined) {
             yield* tasks.update(task.id, (latest) =>
               keepDeclinedFact(latest, agent, item.id).pipe(

@@ -1094,7 +1094,6 @@ describe(specOf(RoutingSpec.route) + "（やらないことにした Task と同
     layerWith({
       decisions: {
         [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.99) }),
-        // やらないことにした Task（PR #42）と同じ作業かを聞かれたら、#42 だけ「残らない」と答える
         [workOutlivesTaskQuestion.purpose]: (input) => ({ outlives: probability((input as { work: { title: string } }).work.title.includes("#42") ? 0.05 : 0.95) }),
         [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.99) }),
       },

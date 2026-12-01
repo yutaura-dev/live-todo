@@ -28,7 +28,6 @@ export const pullRequestRefsOf = (item: Readable): ReadonlyArray<string> => {
   return [...new Set(numbers)].map((number) => refOf(heading[1]!, heading[2]!, number));
 };
 
-/** PR そのものの事実（GitHub の PR の通知・見張り）か */
 const isPullRequestItself = (item: Readable) => PULL_PATH.test(item.uri) || (item.url !== null && PULL_PATH.test(item.url));
 
 /**
