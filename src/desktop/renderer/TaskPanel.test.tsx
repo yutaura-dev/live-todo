@@ -38,6 +38,23 @@ describe("TaskPanel の見出し", () => {
   });
 });
 
+describe("TaskPanel の上部の印", () => {
+  const badges = () => within(document.querySelector(".ui-detail-bar") as HTMLElement).queryAllByText(/AI 作業中|計画を考え中|振り分け中|下書きを作成中/).map((badge) => badge.textContent);
+  const run = (status: TaskView["agentRuns"][number]["status"]) => ({ id: "r1", request: "調べる", status, trigger: "ユーザーが頼んだ" as const, actionItemId: null, result: null, stopReason: null, progress: [], createdAt: "2026-11-28T09:00:00.000Z" });
+
+  it("アプリが考えていることを、上部に印で見せる", () => {
+    render(<TaskPanel task={{ ...task, processing: "計画" }} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+    assert.deepStrictEqual(badges(), ["計画を考え中"]);
+  });
+
+  it("AI が作業している（やっている・判断中）なら、AI 作業中を見せる（待ち行列はまだ始まっていないので見せない）", () => {
+    const { rerender } = render(<TaskPanel task={{ ...task, processing: "計画", agentRuns: [run("判断中")] }} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+    const working = badges();
+    rerender(<TaskPanel task={{ ...task, agentRuns: [run("待ち行列")] }} problem={null} others={[]} onClose={() => {}} onCommand={() => {}} />);
+    assert.deepStrictEqual([working, badges()], [["AI 作業中"], []]);
+  });
+});
+
 describe("TaskPanel の事実", () => {
   it("事実ごとに、この Task から外せる（task.spec の detachFact）", () => {
     const sent: PanelCommand[] = [];

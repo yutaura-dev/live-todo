@@ -1,7 +1,7 @@
 import { TaskNumber } from "./TaskNumber.js";
 import type { CSSProperties } from "react";
 import { ScreenHead } from "../../design/AppShell.js";
-import { Button, Icon, Pill } from "../../design/components.js";
+import { BusyPill, Button, Icon, Pill } from "../../design/components.js";
 import { rulerOf } from "../../design/ruler.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { BoardCard } from "../shared/api.js";
@@ -62,7 +62,12 @@ function Band(props: {
       <TaskNumber number={card.number} hidden /> {card.title}
     </button>
   );
-  const marks = (card: BoardCard) => card.mark !== "なし" && <Pill tone={card.mark === "新着" ? "ruri" : "seiji"}>{card.mark === "新着" ? "新着" : "更新"}</Pill>;
+  const marks = (card: BoardCard) => (
+    <>
+      {card.mark !== "なし" && <Pill tone={card.mark === "新着" ? "ruri" : "seiji"}>{card.mark === "新着" ? "新着" : "更新"}</Pill>}
+      <BusyPill working={card.working} processing={card.processing} />
+    </>
+  );
 
   return (
     <section className={`ui-band ui-band--${density} ui-band--${ruler.tone}`} style={{ "--depth": ruler.depth } as CSSProperties} aria-labelledby={headingId}>
@@ -84,6 +89,7 @@ function Band(props: {
             {group.cards.map((card) => (
               <li key={card.id} className="ui-title-item">
                 {open(card)}
+                <BusyPill working={card.working} processing={card.processing} />
               </li>
             ))}
           </ul>

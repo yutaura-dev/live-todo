@@ -1,6 +1,6 @@
 import { TaskNumber } from "./TaskNumber.js";
 import { ScreenHead } from "../../design/AppShell.js";
-import { Button, Pill, ProcessingPill, SourceMarks, WorkingPill } from "../../design/components.js";
+import { BusyPill, Button, Pill, SourceMarks } from "../../design/components.js";
 import type { BoardCard, RecurringPreview } from "../shared/api.js";
 import { byPriority } from "./horizon-groups.js";
 
@@ -58,7 +58,7 @@ export function Kanban(props: {
                       <div className="ui-row">
                         {card.mark !== "なし" && <Pill tone={card.mark === "新着" ? "ruri" : "seiji"}>{card.mark === "新着" ? "新着" : "更新"}</Pill>}
                         {/* 両方なら AI 作業中だけを見せる（止めるかを確かめるのは Claude Code の作業のほうなので） */}
-                        {card.working ? <WorkingPill /> : card.processing !== null && <ProcessingPill kind={card.processing} />}
+                        <BusyPill working={card.working} processing={card.processing} />
                       </div>
                     )}
                     <button type="button" className="ui-task-open ui-kcard-title" aria-current={props.selectedId === card.id ? "true" : undefined} onClick={() => props.onOpen(card.id)}>
