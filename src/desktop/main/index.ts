@@ -30,6 +30,7 @@ import { SecretVault } from "./secrets/secret-vault.js";
 import { desktopLayer } from "./layer.js";
 import { Calendar } from "./prioritizer.js";
 import { TaskIds, TaskService } from "./task-service.js";
+import { ProposalService } from "./proposals/proposal-service.js";
 import { TaskBusy } from "./task-busy.js";
 import { loginShellArgs, mergePath, pathFromShellOutput } from "../../app/login-shell-path.js";
 
@@ -202,6 +203,12 @@ app.whenReady().then(async () => {
     Effect.gen(function* () {
       yield* (yield* AccountService).fillSlackNames();
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("Slack の表示名を取れなかった", cause))),
+  );
+  // その前に溜まった足す提案を寄せ先ごとの見直し案にまとめ、計画に入った項目を除く（ADR-0028）。AI を待つので起動は待たせない
+  runtime.runFork(
+    Effect.gen(function* () {
+      yield* (yield* ProposalService).tidyAddProposals();
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("計画にある提案を片付けられなかった", cause))),
   );
   runtime.runFork(
     Effect.gen(function* () {

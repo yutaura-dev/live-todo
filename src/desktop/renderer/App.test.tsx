@@ -486,8 +486,8 @@ const fact = { id: "s1", source: "github", title: "Fix login", url: "https://git
 const inboxWith: InboxView = {
   sync: emptySync,
   proposals: [
-    { id: "p1", status: "提案中", kind: "新しい Task", title: "PR #42 をレビューする", brief: "レビューを頼まれた", work: null, targetTaskId: null, targetTitle: null, targetNumber: null, targetPlan: [], facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
-    { id: "p2", status: "見送った", kind: "既存の Task に足す", title: "CI を直す", brief: "x", work: null, targetTaskId: "t1", targetTitle: "請求書を送る", targetNumber: 1, targetPlan: [], facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
+    { id: "p1", status: "提案中", kind: "新しい Task", title: "PR #42 をレビューする", brief: "レビューを頼まれた", work: null, targetTaskId: null, targetTitle: null, targetNumber: null, targetPlan: [], items: [], facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
+    { id: "p2", status: "見送った", kind: "既存の Task に足す", title: "CI を直す", brief: "x", work: null, targetTaskId: "t1", targetTitle: "請求書を送る", targetNumber: 1, targetPlan: [], items: [{ id: "p2", title: "CI を直す", detail: "" }], facts: [fact], createdAt: "2026-11-28T00:00:00.000Z" },
     {
       id: "p3",
       status: "提案中",
@@ -499,6 +499,10 @@ const inboxWith: InboxView = {
       targetTitle: "請求書を送る",
       targetNumber: 12,
       targetPlan: [{ title: "金額を確かめる", status: "まだ", completes: false }, { title: "請求書を送る", status: "まだ", completes: true }],
+      items: [
+        { id: "p3", title: "PR #7 を approve する", detail: "https://github.com/acme/admin/pull/7 を確かめて approve する" },
+        { id: "i2", title: "送り先を確かめ直す", detail: "" },
+      ],
       facts: [fact],
       createdAt: "2026-11-28T00:00:00.000Z",
     },
@@ -529,7 +533,7 @@ describe("提案", () => {
   it("提案の作業の中身を見せ、中にあるリンクは押せる（開けるかは main が決める）", async () => {
     render(<App api={fakeApi(cards, undefined, {}, inboxWith).api} />);
     fireEvent.click(await screen.findByRole("button", { name: /提案/ }));
-    const card = (await screen.findByRole("heading", { name: "PR #7 を approve する" })).closest("article") as HTMLElement;
+    const card = (await screen.findByRole("heading", { name: "「#12 請求書を送る」の計画に足す 2 項目" })).closest("article") as HTMLElement;
     assert.isNotNull(within(card).getByText(/を確かめて approve する/));
     assert.strictEqual(within(card).getByRole("link", { name: "https://github.com/acme/admin/pull/7" }).getAttribute("href"), "https://github.com/acme/admin/pull/7");
   });
@@ -537,11 +541,22 @@ describe("提案", () => {
   it("足す提案は、寄せ先の Task を開けて、その今の計画（まだの手順と完了条件）を見られる", async () => {
     render(<App api={fakeApi(cards, undefined, {}, inboxWith).api} />);
     fireEvent.click(await screen.findByRole("button", { name: /提案/ }));
-    const card = (await screen.findByRole("heading", { name: "PR #7 を approve する" })).closest("article") as HTMLElement;
+    const card = (await screen.findByRole("heading", { name: "「#12 請求書を送る」の計画に足す 2 項目" })).closest("article") as HTMLElement;
     const plan = within(card).getByRole("list", { name: "「請求書を送る」の今の計画" });
     assert.deepStrictEqual(within(plan).getAllByRole("listitem").map((item) => item.textContent), ["金額を確かめる", "請求書を送る完了条件"]);
     fireEvent.click(within(card).getByRole("button", { name: "#12 請求書を送る を開く" }));
     assert.isNotNull(await screen.findByRole("heading", { level: 2, name: /請求書を送る/ }));
+  });
+
+  it("足す提案は、寄せ先ごとに 1 枚で見直し案の項目を並べ、項目ごとに外せる（ADR-0028）", async () => {
+    const { api, inboxSent } = fakeApi(cards, undefined, {}, inboxWith);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /提案/ }));
+    const card = (await screen.findByRole("heading", { name: "「#12 請求書を送る」の計画に足す 2 項目" })).closest("article") as HTMLElement;
+    const items = within(card).getByRole("list", { name: "計画に足す項目" });
+    assert.deepStrictEqual(within(items).getAllByRole("listitem").map((item) => item.querySelector("strong")?.textContent), ["PR #7 を approve する", "送り先を確かめ直す"]);
+    fireEvent.click(within(items).getByRole("button", { name: "「送り先を確かめ直す」を外す" }));
+    await waitFor(() => assert.deepStrictEqual(inboxSent, [{ _tag: "RemoveProposalItem", id: "p3", itemId: "i2" }]));
   });
 
   it("AI が決められなかった事実を、新しい Task にするか、対象外にするか選べる", async () => {

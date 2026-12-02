@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Option } from "effect";
 import { ImprovementLog } from "../improvement/improvement-log.js";
-import { accept, decline } from "../../../domain/proposal/task-proposal.js";
+import { accept, decline, itemsOf, removeItem, sourcesOf } from "../../../domain/proposal/task-proposal.js";
 import { routeByUser } from "../../../domain/routing/routing.js";
 import { attachFact, create } from "../../../domain/task/task.js";
 import { DocumentStore } from "../../../store/document-store.js";
@@ -15,8 +15,10 @@ import { Planner } from "../plan/planner.js";
 import { AiServices } from "../ai/ai-services.js";
 import type { Decisions } from "../../../llm/decision/decisions.js";
 import { splitTaskOut } from "../task-service.js";
-import { addWorkToTarget } from "./add-to-target.js";
+import { addWorksToTarget } from "./add-to-target.js";
 import { withdrawProposalsOfEnded } from "./withdraw-for-ended.js";
+import { dropPlannedItems, mergeAddProposals } from "./tidy-add-proposals.js";
+import { proposalWritesOrOwn } from "./proposal-writes.js";
 
 const user = { kind: "user" } as const;
 
@@ -32,6 +34,10 @@ export class ProposalService extends Context.Service<
     accept(id: string): Effect.Effect<Reply<{ taskId: string }>, StoreCorrupted>;
     decline(id: string): Effect.Effect<Reply<null>, StoreCorrupted>;
     routeFact(sourceItemId: string, to: FactRouting): Effect.Effect<Reply<{ taskId: string | null }>, StoreCorrupted>;
+    /** 足す提案の見直し案を寄せ先ごとに 1 つにまとめ、計画に入った項目を除く（ADR-0028。アプリを起動したとき。AI を待つので裏で呼ぶ） */
+    tidyAddProposals(): Effect.Effect<void, StoreCorrupted>;
+    /** 足す提案の見直し案から項目を外す（task-proposal.spec の removeItem） */
+    removeItem(proposalId: string, itemId: string): Effect.Effect<Reply<null>, StoreCorrupted>;
   }
 >()("live-todo/desktop/ProposalService") {
   static readonly layer = Layer.effect(
@@ -52,6 +58,26 @@ export class ProposalService extends Context.Service<
         improvement.append({ type: "correction", action, sourceItemIds: proposal.sourceItemIds, taskId, proposal: { id: proposal.id, kind: proposal.kind, targetTaskId: proposal.targetTaskId } });
       const planner = yield* Planner;
       const ai = yield* AiServices;
+      const writes = yield* proposalWritesOrOwn;
+      const tidyAddProposals = () =>
+        Effect.gen(function* () {
+          // まとめるのに AI は要らないので、AI の設定がなくてもまとめる。読んでから書くので、振り分けの書き込みと重ねない
+          yield* writes.exclusive(mergeAddProposals);
+          const decisions = yield* ai.decisions;
+          if (Option.isNone(decisions)) return;
+          yield* dropPlannedItems({ store: tasks, items, decisions: decisions.value, exclusive: writes.exclusive });
+        });
+
+      const removeOne = (proposalId: string, itemId: string) =>
+        Effect.gen(function* () {
+          const found = yield* proposals.find(proposalId);
+          if (Option.isNone(found)) return { ok: false, reason: "提案が見つかりません" } as const;
+          const removed = yield* removeItem(found.value, user, itemId).pipe(Effect.option);
+          if (Option.isNone(removed)) return { ok: false, reason: "提案中の足す提案のときだけ" } as const;
+          yield* proposals.save(removed.value);
+          if (removed.value.status === "見送った") yield* decidedOn(found.value, "提案を見送った", null);
+          return { ok: true, value: null } as const;
+        });
 
       const newTask = (input: { title: string; brief: string | null; sourceItemIds: ReadonlyArray<string>; origin: "提案を受け入れた" | "手で足した" }) =>
         Effect.gen(function* () {
@@ -96,6 +122,7 @@ export class ProposalService extends Context.Service<
                 targetTitle: Option.isSome(target) ? target.value.title : null,
                 targetNumber: Option.isSome(target) ? (numbers.get(target.value.id) ?? null) : null,
                 targetPlan: Option.isSome(target) ? planLinesOf(target.value.plan).map((line) => ({ title: line.title, status: line.status, completes: line.completes })) : [],
+                items: itemsOf(p).map((item) => ({ id: item.id, title: item.title, detail: item.detail })),
                 facts: facts.map(factViewOf),
                 createdAt: p.createdAt,
               } as ProposalView;
@@ -135,8 +162,9 @@ export class ProposalService extends Context.Service<
               yield* planner.revise(Option.getOrElse(yield* tasks.find(proposal.targetTaskId), () => target.value));
             } else {
               const targetTaskId = proposal.targetTaskId;
-              const attempt = (decisions: Decisions["Service"] | null) =>
-                addWorkToTarget({ store: tasks, items, prioritizer, ids }, { proposal, targetTaskId, work: proposal.work ?? { title: proposal.title }, actor: user, decisions });
+              // 見直し案の項目を、それぞれの事実から足した項目として、まとめて 1 回で足す（ADR-0028。外した項目は残っていない）
+              const works = itemsOf(proposal).map((item) => ({ title: item.title, sources: sourcesOf(item) }));
+              const attempt = (decisions: Decisions["Service"] | null) => addWorksToTarget({ store: tasks, items, prioritizer, ids }, { targetTaskId, works, actor: user, decisions });
               // ユーザーが決めた受け入れは、AI に届かなくても止めない（手間は重いほうに倒す。Decisions を渡さなければ聞かない）
               const added = yield* attempt(Option.getOrNull(yield* ai.decisions)).pipe(Effect.catchTag("AiUnreachableError", () => attempt(null).pipe(Effect.catchTag("AiUnreachableError", Effect.die))));
               if (!added) return { ok: false, reason: "寄せ先の Task が、もう開いていません" } as const;
@@ -182,6 +210,8 @@ export class ProposalService extends Context.Service<
       return ProposalService.of({
         list: () => withDocs(list()),
         undecided: () => withDocs(undecided()),
+        tidyAddProposals: () => withDocs(tidyAddProposals()),
+        removeItem: (proposalId, itemId) => withDocs(removeOne(proposalId, itemId)),
         accept: (id) => withDocs(acceptOne(id)),
         decline: (id) => withDocs(declineOne(id)),
         routeFact: (id, to) => withDocs(routeFact(id, to)),

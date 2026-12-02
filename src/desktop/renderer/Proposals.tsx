@@ -84,6 +84,8 @@ function LinkedText({ text }: { text: string }) {
 function ProposalCard({ proposal, onCommand, onOpenTask }: { proposal: ProposalView; onCommand: (command: InboxCommand) => void; onOpenTask?: (taskId: string) => void }) {
   const headingId = `proposal-${proposal.id}`;
   const targetName = `${proposal.targetNumber === null ? "" : `#${proposal.targetNumber} `}${proposal.targetTitle ?? "既存の Task"}`;
+  // 足す提案は寄せ先ごとに 1 つの見直し案で、項目を並べて 1 つずつ外せる（ADR-0028）
+  const isAdd = proposal.kind === "既存の Task に足す";
   return (
     <article className="ui-card" aria-labelledby={headingId}>
       <p className="ui-sub">
@@ -103,10 +105,30 @@ function ProposalCard({ proposal, onCommand, onOpenTask }: { proposal: ProposalV
         )}
       </p>
       <h3 id={headingId} className="ui-card-head">
-        {proposal.title}
+        {isAdd ? `「${targetName}」の計画に足す ${proposal.items.length} 項目` : proposal.title}
       </h3>
       <p>{proposal.brief}</p>
-      {proposal.work !== null && proposal.work.detail !== "" && (
+      {isAdd && (
+        <ul className="ui-plain-list" aria-label="計画に足す項目">
+          {proposal.items.map((item) => (
+            <li key={item.id} className="ui-row ui-row--split">
+              <span>
+                <strong>{item.title}</strong>
+                {item.detail !== "" && (
+                  <span className="ui-proposal-work">
+                    <span className="ui-sub"> 作業の中身: </span>
+                    <LinkedText text={item.detail} />
+                  </span>
+                )}
+              </span>
+              <Button tone="quiet" size="sm" aria-label={`「${item.title}」を外す`} onClick={() => onCommand({ _tag: "RemoveProposalItem", id: proposal.id, itemId: item.id })}>
+                外す
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!isAdd && proposal.work !== null && proposal.work.detail !== "" && (
         <p className="ui-proposal-work">
           <span className="ui-sub">作業の中身: </span>
           <LinkedText text={proposal.work.detail} />

@@ -22,6 +22,8 @@ export const SlackSavedCursorSchema = Schema.Struct({
   titles: Schema.Record(Schema.String, Schema.String),
   /** タイトルの作り方の版。変えたら、覚えているタイトルを作り直す */
   titleVersion: Schema.optionalKey(Schema.Number),
+  /** 前後の会話を取れずに取り直している To-do と、取れなかった回数（ADR-0010） */
+  contextRetries: Schema.optionalKey(Schema.Record(Schema.String, Schema.Number)),
 });
 const TITLE_VERSION = 2;
 export type SlackSavedCursor = typeof SlackSavedCursorSchema.Type;

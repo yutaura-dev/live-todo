@@ -35,6 +35,12 @@ export function factContentOf(item: SourceItem): FactContent {
 
 export const factMaterialOf = (item: SourceItem): FactMaterial => ({ ...factContentOf(item), id: item.id, url: item.url });
 
+/** 自分で残した To-do の前後の会話を、取り込みが取り直している・取れなかったか（ADR-0010）。取れていれば null */
+export const savedContextMarkOf = (item: SourceItem): "取り直す" | "取れなかった" | null => {
+  const value = item.latest.fact.trusted.find((line) => line.key === "前後の会話")?.value;
+  return value === "取り直す" || value === "取れなかった" ? value : null;
+};
+
 /** 自分で To-do・Saved にした事実か（アプリが書いた行で見分ける。どの Source でも、自分で残したものは同じに扱う） */
 export const isSelfSaved = (item: SourceItem) => item.latest.fact.trusted.some((line) => line.key === "あなたが残した" && line.value === "あり");
 
