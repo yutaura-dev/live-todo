@@ -18,6 +18,7 @@ const slack = (open: ReadonlyArray<unknown>, completed: ReadonlyArray<unknown> =
     savedList: ({ filter }) => Effect.succeed({ items: filter === "completed" ? completed : open, nextCursor: "", totalCount: undefined }),
     message: () => Effect.succeed(Option.some({ text: "請求書を送ってください", user: "U1" })),
     userName: () => Effect.succeed(Option.none()),
+    userApp: () => Effect.succeed(Option.none()),
     channel: () => Effect.succeed(Option.some({ name: "経理", isDirect: false })),
     completeSaved: () => Effect.die("書き込まない"),
     removeSaved: () => Effect.die("書き込まない"),
@@ -181,6 +182,7 @@ const workspace = () => {
     saved: [] as unknown[],
     queries: [] as string[],
     names: new Map([["U2", "佐藤"]]),
+    apps: new Map<string, string>(),
   };
   const client = slackClientStub({
     authTest: Effect.succeed({ userId: "U0", user: "me", team: "acme" }),
@@ -203,6 +205,7 @@ const workspace = () => {
       }),
     savedList: ({ filter }) => Effect.sync(() => ({ items: filter === "completed" ? [] : state.saved, nextCursor: "", totalCount: undefined })),
     userName: (id) => Effect.sync(() => Option.fromUndefinedOr(state.names.get(id))),
+    userApp: (id) => Effect.sync(() => Option.fromUndefinedOr(state.apps.get(id))),
     channel: () => Effect.succeed(Option.some({ name: "dev", isDirect: false })),
     message: () => Effect.succeed(Option.some({ text: "あとで見る", user: "U2" })),
   });
@@ -325,6 +328,23 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
         items.map((item) => [item.externalId, rowOf(item, "取り込んだわけ")]),
         [[`inbox:C2:${hoursAgo(4)}`, "あなたが入っているグループへのメンション"]],
       );
+    }));
+
+  it.effect("Slack の GitHub アプリが送ったメンションは取り込まない（GitHub の話は GitHub の取り込みで扱う）。ほかのアプリの bot からのメンションは取り込む", () =>
+    Effect.gen(function* () {
+      const ws = workspace();
+      ws.state.apps.set("B1", "A01BP7R4KNY");
+      ws.state.apps.set("B2", "A0F7YS2SX");
+      ws.state.apps.set("B3", "A0JIRA0000");
+      ws.state.mentions = [
+        m({ channel: "C2", user: "B1", ts: hoursAgo(4), text: "<@U0> Pending review on acme/app" }),
+        m({ channel: "C3", user: "B2", ts: hoursAgo(4), text: "<@U0> Pending review on acme/ghes" }),
+        m({ channel: "C4", user: "B3", ts: hoursAgo(4), text: "<@U0> 課題の担当になりました" }),
+        m({ channel: "C5", user: "U2", ts: hoursAgo(4), text: "<@U0> 承認をお願いします" }),
+      ];
+      ws.state.group = [m({ channel: "C6", user: "B1", ts: hoursAgo(4), text: "<!subteam^S1> Pending review on acme/app" })];
+      const items = observedOf((yield* run(ws, null)).changes);
+      assert.deepStrictEqual(items.map((item) => item.externalId).toSorted(), [`inbox:C4:${hoursAgo(4)}`, `inbox:C5:${hoursAgo(4)}`]);
     }));
 
   it.effect("@channel・@here では探さない（自分・自分のグループへのメンション、自分宛ての DM、自分の発言、スレッドだけを、直近 14 日で探す）", () =>

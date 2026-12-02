@@ -129,6 +129,8 @@ const MAX_PAGES = 3;
 // 本文は判定と Task の材料に足りるだけ持つ（Gmail と同じ）
 const BODY_CHARS = 2000;
 const KIND_ORDER: ReadonlyArray<InboxKind> = ["mention", "group_mention", "dm", "thread_reply"];
+// Slack の GitHub アプリ（GitHub.com 用・Enterprise Server 用）。表示名はだれでも変えられるので、アプリの ID で見分ける
+const GITHUB_SLACK_APPS: ReadonlyArray<string> = ["A01BP7R4KNY", "A0F7YS2SX"];
 const KIND_LABELS: Record<InboxKind, string> = {
   mention: "あなたへのメンション",
   group_mention: "あなたが入っているグループへのメンション",
@@ -272,10 +274,17 @@ export const fetchSlackInbox = (origin: string, workspace: string, cursor: Inbox
     const groups = yield* client.myUserGroups(me.userId);
     const since = DateTime.formatIso(DateTime.subtract(now, { days: LOOKBACK_DAYS })).slice(0, 10);
     const within = (query: string) => searchAll(`${query} after:${since}`);
+    // 送り主が Slack の GitHub アプリのメンションは取り込まない。Pending review のリマインダーが自分をメンションし、チームへのレビュー依頼まで自分宛てになったため（GitHub の話は GitHub の取り込みで扱う。ADR-0010）
+    const fromGitHubApp = Effect.fnUntraced(function* (match: SlackSearchMatch) {
+      if (match.user === undefined) return false;
+      const app = yield* client.userApp(match.user).pipe(Effect.catchTag("SlackRequestError", () => Effect.succeed(Option.none<string>())));
+      return Option.isSome(app) && GITHUB_SLACK_APPS.includes(app.value);
+    });
+    const notFromGitHubApp = (matches: ReadonlyArray<SlackSearchMatch>) => Effect.filter(matches, (match) => Effect.map(fromGitHubApp(match), (github) => !github));
     const sources = {
-      mentions: yield* within(`<@${me.userId}>`),
+      mentions: yield* notFromGitHubApp(yield* within(`<@${me.userId}>`)),
       // 検索の結果をそのまま使わない理由: <!subteam^ID> での検索は、そのグループへのメンションのない投稿まで返した（ADR-0010）
-      groupMentions: (yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`).pipe(Effect.map((matches) => matches.filter((match) => mentionsGroup(match.text, group.id)))))).flat(),
+      groupMentions: yield* notFromGitHubApp((yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`).pipe(Effect.map((matches) => matches.filter((match) => mentionsGroup(match.text, group.id)))))).flat()),
       dms: yield* within("to:me"),
       mine: yield* within("from:me"),
       threads: yield* within("is:thread"),

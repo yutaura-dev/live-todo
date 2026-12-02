@@ -125,6 +125,16 @@ describe("SlackClientLive", () => {
       assert.strictEqual(requests[0]?.form.get("user"), "U1");
     }));
 
+  it.effect("送り主が bot なら、どのアプリの bot かを users.info の api_app_id で取る。人なら none", () =>
+    Effect.gen(function* () {
+      const bot = fakeSlack(() => ({ body: { ok: true, user: { name: "github", real_name: "GitHub", is_bot: true, profile: { display_name: "", api_app_id: "A01BP7R4KNY" } } } }));
+      const human = fakeSlack(() => ({ body: { ok: true, user: { name: "yutaura", real_name: "Yuta Ura", is_bot: false, profile: { display_name: "" } } } }));
+
+      assert.deepStrictEqual(yield* withClient(bot.layer, (client) => client.userApp("B1")), Option.some("A01BP7R4KNY"));
+      assert.strictEqual(bot.requests[0]?.form.get("user"), "B1");
+      assert.deepStrictEqual(yield* withClient(human.layer, (client) => client.userApp("U1")), Option.none());
+    }));
+
   it.effect("チャンネルの名前と、DM かどうかを conversations.info で取る。見られないチャンネルなら none", () =>
     Effect.gen(function* () {
       const found = fakeSlack(() => ({ body: { ok: true, channel: { id: "C1", name: "general", is_im: false } } }));

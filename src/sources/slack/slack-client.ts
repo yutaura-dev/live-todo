@@ -50,6 +50,8 @@ export class SlackClient extends Context.Service<SlackClient, {
   message(channel: string, ts: string): Effect.Effect<Option.Option<{ text: string; user: string | undefined }>, SlackClientError>;
   /** ユーザーの表示名。分からなければ none */
   userName(userId: string): Effect.Effect<Option.Option<string>, SlackClientError>;
+  /** 送り主が bot なら、その bot のアプリの ID（users.info の profile.api_app_id）。人・分からなければ none */
+  userApp(userId: string): Effect.Effect<Option.Option<string>, SlackClientError>;
   /** チャンネルの名前と DM かどうか。見られないチャンネル（退出・アーカイブ・共有など）なら none */
   channel(channelId: string): Effect.Effect<Option.Option<{ name: string; isDirect: boolean }>, SlackClientError>;
   /** To-do を完了にする（外部への書き込み。ユーザーの承認を経てからだけ呼ぶ） */

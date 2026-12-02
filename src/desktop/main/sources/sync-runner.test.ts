@@ -41,7 +41,7 @@ const pr: ObservedChange = {
     uri: "github://me@github.com/acme/app/pull/42",
     url: null,
     stream: "通知",
-    snapshot: { title: "Fix login", author: "alice", fact: { trusted: [{ key: "状態", value: "開いている" }], body: "" }, sourceUpdatedAt: null },
+    snapshot: { title: "Fix login", author: "alice", fact: { trusted: [{ key: "状態", value: "開いている" }, { key: "あなたへのレビュー依頼", value: "あり" }], body: "" }, sourceUpdatedAt: null },
   },
 };
 

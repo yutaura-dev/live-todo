@@ -31,7 +31,7 @@ import { TaskStore } from "../../../store/task-store.js";
 import { ImprovementLog } from "../improvement/improvement-log.js";
 import { clearKeptInputsInStore, type Noted, packDecisionInput } from "./decision-inputs.js";
 import { AiServices } from "../ai/ai-services.js";
-import { factContentOf, factMaterialOf, isCompletedSaved, isSelfSaved, nearbyFactsOf, savedContextMarkOf, sourceOf, taskMaterialOf } from "../materials.js";
+import { factContentOf, factMaterialOf, isAddressedToYou, isCompletedSaved, isSelfSaved, nearbyFactsOf, savedContextMarkOf, sourceOf, taskMaterialOf } from "../materials.js";
 import { withYou, You } from "../you.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
@@ -226,6 +226,10 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           // もう完了にした To-do・Saved は、既存の Task の事実にするだけで、作業を切り出さず新しい Task も作らない（routing.spec の判定 3）
           if (isCompletedSaved(item)) return plan;
 
+          // 自分宛てでない事実からは新しい Task も提案も作らない（routing.spec の判定 3）。紐づく Task がなければ、作業を聞いても行き先がないので、ここで終える
+          const addressed = isAddressedToYou(item);
+          if (!addressed && plan.links.length === 0) return plan;
+
           // 作業を求めない事実は、切り出しを呼ばずに持たせるだけ（迷ったときは切り出して確かめる）。自分で残した To-do は問わない（備忘録のつもりでも Task にする）
           if (!selfSaved) {
             const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: content });
@@ -350,11 +354,13 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             // 判定 3: どの Task にも入らない作業ごとに、確信が高ければ作り、迷えば提案にする（識別子は渡さない）
             const decision = selfSaved
               ? createTask({ 事実: "自分で残した To-do・Saved", 行動が要るかの確率: "問わない" })
-              : yield* Effect.gen(function* () {
-                  const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work, fact: content });
-                  noted(needs as never);
-                  return createTask({ 行動が要るかの確率: routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) });
-                });
+              : !addressed
+                ? createTask({ 事実: "自分宛てでない", 行動が要るかの確率: "問わない" })
+                : yield* Effect.gen(function* () {
+                    const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work, fact: content });
+                    noted(needs as never);
+                    return createTask({ 事実: "自分宛て", 行動が要るかの確率: routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) });
+                  });
             if (decision === "判断できなかった") return { ...plan, undecided: true };
             if (decision === "作らない") continue;
             const draft = yield* generation.write(taskDraftWriting, { work, facts: [fact], ...nearby });
