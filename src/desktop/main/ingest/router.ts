@@ -1,9 +1,10 @@
-import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import { busyTrack, TaskBusy } from "../task-busy.js";
-import { addFact, TaskProposal, propose } from "../../../domain/proposal/task-proposal.js";
+import { addFact, addItem, itemsOf, supportItem, TaskProposal, propose } from "../../../domain/proposal/task-proposal.js";
 import { createTask, linkTo, placeWork, Routing, route, startRouting } from "../../../domain/routing/routing.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
-import { attachFact, create, noteProgress, type Task } from "../../../domain/task/task.js";
+import { attachFact, create, isDeclinedByUser, keepDeclinedFact, noteProgress, type Task } from "../../../domain/task/task.js";
+import { pullRequestNumbersIn, pullRequestRefsOf, taskPullRequestsOf } from "../../../domain/source-item/pull-request-refs.js";
 import { appendItem } from "../../../domain/plan/plan.js";
 import type { DecisionResult } from "../../../llm/decision/decisions.js";
 import {
@@ -14,6 +15,7 @@ import {
   interpretSameCase,
   itemEffortQuestion,
   routingBand,
+  workAlreadyPlannedQuestion,
   workNeedsNewActionQuestion,
   workOutlivesTaskQuestion,
 } from "../../../llm/decision/questions/index.js";
@@ -29,17 +31,24 @@ import { TaskStore } from "../../../store/task-store.js";
 import { ImprovementLog } from "../improvement/improvement-log.js";
 import { clearKeptInputsInStore, type Noted, packDecisionInput } from "./decision-inputs.js";
 import { AiServices } from "../ai/ai-services.js";
-import { factContentOf, factMaterialOf, isAddressedToYou, isCompletedSaved, isSelfSaved, nearbyFactsOf, sourceOf, taskMaterialOf } from "../materials.js";
+import { factContentOf, factMaterialOf, isAddressedToYou, isCompletedSaved, isSelfSaved, nearbyFactsOf, savedContextMarkOf, sourceOf, taskMaterialOf } from "../materials.js";
 import { withYou, You } from "../you.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { TaskIds } from "../task-service.js";
+import { proposalWritesOrOwn } from "../proposals/proposal-writes.js";
 
 export const routings = documentsOf("routing", Schema.Struct({ ...Routing.fields, id: Schema.String }));
 export const proposals = documentsOf("proposal", TaskProposal);
 
-/** 事実ごとに、AI の応答が続けて読めない形で返った回数（routing.spec: 3 回続いたらユーザー待ち） */
+/** 事実ごとに、AI の応答が続けて読めない形で返った・入力を受け付けなかった回数（routing.spec: 3 回続いたらユーザー待ち） */
 const brokenResponses = documentsOf("broken-response", Schema.Struct({ id: Schema.String, count: Schema.Number }));
 const BROKEN_RESPONSE_LIMIT = 3;
+// 届かなかった（AiUnreachableError）のうち、やり直しても同じ入力なら同じに失敗しうるもの。流量の制限・通信・provider の不調は時間がたてば通るので数えない
+const REPEATING_FAILURES: Record<string, string> = {
+  InvalidResponse: "AI の応答が読めない形だった",
+  Request: "AI が入力を受け付けなかった",
+  Unknown: "AI が理由の分からない形で断った",
+};
 
 const agent = { kind: "agent" } as const;
 const sync = { kind: "sync" } as const;
@@ -49,6 +58,8 @@ const BELONGS_CONCURRENCY = 4;
 /** 振り分けで決めたこと（AI を呼び終えてから、まとめて書く） */
 type Plan = {
   links: Task[];
+  /** 識別子が一致した、やらないことにした Task。refs は一致した PR（PR を指さない同じ事実で一致したなら空） */
+  declined: Array<{ task: Task; refs: ReadonlyArray<string> }>;
   /** 紐づけた Task の計画で受ける作業（判定 2 で「計画に足す」） */
   add: Array<{ taskId: string; work: Work; effort: Effort }>;
   create: Array<{ title: string; brief: string; due: Work["due"] }>;
@@ -61,6 +72,8 @@ type Plan = {
     /** Decisions が同じ件と確信した、別の事実から出た提案中の提案 */
     sameAs: string | null;
   }>;
+  /** 見直し案の項目と同じ作業を求めていた（その項目の事実として足す。ADR-0028） */
+  support: Array<{ proposalId: string; itemId: string }>;
   undecided: boolean;
   records: CallRecord[];
   /** AI に渡した材料と答えの写し（decision-inputs） */
@@ -105,18 +118,59 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
       const improvement = yield* ImprovementLog;
       const track = busyTrack(yield* Effect.serviceOption(TaskBusy));
       yield* clearKeptInputsInStore.pipe(Effect.provideService(DocumentStore, docs));
-      const writing = yield* Semaphore.make(1);
+      const writes = yield* proposalWritesOrOwn;
 
       const materialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts));
       // 判定 1 だけには、Task が持つ事実の開く先も渡す（別の PR・別のスレッドを、同じ件と取り違えないため。routing.spec: 識別子は判定 1 の材料）
+      // 計画の材料に足す行を「まだ」にするのは、問いが「済んだ・やらなくなった項目への改めての依頼は計画にない」と読むため（外した作業を、改めての依頼と取り違えさせない）
+      const linesOf = (works: ReadonlyArray<{ title: string }>) => works.map((work) => ({ title: work.title, status: "まだ" as const, completes: false, effort: null, due: null, depth: 0 }));
+      /**
+       * 寄せ先の足す提案の様子（ADR-0028）。settled は、事実を足さなくてよい作業（ユーザーが外した作業と、見送った見直し案の項目）。
+       * open は、提案中の見直し案の項目（同じ作業なら、その項目の事実として足す。足さないと、もとの事実が片付いたときに、まだ求めている作業ごと消える）
+       */
+      const addProposalsOf = (task: Task) =>
+        Effect.gen(function* () {
+          const held = (yield* proposals.all()).filter((p) => p.kind === "既存の Task に足す" && p.targetTaskId === task.id && (p.status === "提案中" || p.status === "見送った"));
+          const open = held.find((p) => p.status === "提案中") ?? null;
+          const settled = held.flatMap((p) => [...(p.status === "見送った" ? itemsOf(p) : []), ...(p.removedWorks ?? [])]);
+          return { open, settled };
+        });
       const linkMaterialOf = (task: Task) => Effect.map(items.findMany(task.sourceItemIds), (facts) => taskMaterialOf(task, facts, { withUrls: true }));
 
-      const decide = (item: SourceItem, open: ReadonlyArray<Task>, mark: (taskIds: ReadonlyArray<string>) => Effect.Effect<void>) =>
+      // AI に聞かず識別子だけで決める（閉じた Task は増え続け、聞くと費用がその数だけ増えるため）
+      const declinedSameCaseOf = (item: SourceItem) =>
+        Effect.gen(function* () {
+          const refs = pullRequestRefsOf(item);
+          const candidates = refs.length === 0 ? (yield* tasks.listHolding(item.id)).filter(isDeclinedByUser) : yield* tasks.listDeclined();
+          const matched: Plan["declined"] = [];
+          for (const task of candidates) {
+            const taskPullRequests = refs.length === 0 ? [] : taskPullRequestsOf(task, yield* items.findMany(task.sourceItemIds));
+            const shared = refs.filter((ref) => taskPullRequests.includes(ref));
+            // やり直しで同じ事実として一致したときも refs を持たせる（空だと、並んだ別の PR の作業まで聞いてしまう）
+            const same = task.sourceItemIds.includes(item.id) || shared.length > 0;
+            if (linkTo({ 候補: "やらないことにした Task", 識別子: same ? "一致する" : "一致しない", 関係するかの確率: "聞かない" }) === "紐づける") matched.push({ task, refs: shared });
+          }
+          return matched;
+        });
+
+      // 並んだ別の PR の作業まで聞くと呼び出しが増えるので、一致した PR の番号が作業の文になければ聞かない（PR の番号がない作業は聞く）
+      const mayBeDeclinedWork = (work: Work, refs: ReadonlyArray<string>) => {
+        if (refs.length === 0) return true;
+        const numbers = pullRequestNumbersIn(`${work.title} ${work.detail}`);
+        if (numbers.length === 0) return true;
+        return refs.some((ref) => numbers.includes(ref.slice(ref.lastIndexOf("#") + 1)));
+      };
+
+      const decide = (item: SourceItem, open: ReadonlyArray<Task>, declined: Plan["declined"], mark: (taskIds: ReadonlyArray<string>) => Effect.Effect<void>) =>
         Effect.gen(function* () {
           const decisionsOption = yield* ai.decisions;
           const generationOption = yield* ai.generation;
           if (Option.isNone(decisionsOption) || Option.isNone(generationOption)) return null;
-          const plan: Plan = { links: [], add: [], create: [], propose: [], undecided: false, records: [], inputs: [] };
+          const plan: Plan = { links: [], declined: [...declined], add: [], create: [], propose: [], support: [], undecided: false, records: [], inputs: [] };
+          // 前後の会話を取れていない To-do から、中身のない Task を作らない（どんな話でも同じ件に見え、関係のない事実を吸い寄せたため。routing.spec）
+          const contextMark = savedContextMarkOf(item);
+          if (contextMark === "取り直す") return null;
+          if (contextMark === "取れなかった") return { ...plan, undecided: true };
           // 渡した材料と答えの写しを取る（判定をあとからやり直せるように。ADR-0026）
           const decisions: typeof decisionsOption.value = {
             ...decisionsOption.value,
@@ -196,13 +250,82 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
                 [{ title: item.latest.title, detail: "ユーザーが自分で To-do・Saved にしたメッセージ。何をするかは、事実と nearby から読み取る", due: null }]
               : extracted.answer.value.works;
           for (const work of works) {
+            // 開いている Task より先に見る（やらないと決めた作業を、別の Task の計画に足して蘇らせないため）
+            let declinedWork = false;
+            for (const { task, refs } of plan.declined) {
+              if (!mayBeDeclinedWork(work, refs)) continue;
+              const outlives = yield* decisions.ask(workOutlivesTaskQuestion, { work, task: yield* materialOf(task) });
+              noted(outlives as never);
+              const placement = placeWork({
+                寄せ先: "やらないことにした Task",
+                事実が求める作業: "ある",
+                // やらないことにした Task の計画には聞かない（同じ作業かは、完了したあとも残るかで見る）
+                計画にすでにあるかの確率: "中間・低い",
+                寄せ先の完了条件: task.completion === "未定" || task.plan === null ? "未定" : "決まっている",
+                完了したあとも残るかの確率: routingBand(workOutlivesTaskQuestion, outlives.answers.outlives),
+              });
+              if (placement === "判断できなかった") return { ...plan, undecided: true };
+              if (placement === "事実として持つだけ") {
+                declinedWork = true;
+                break;
+              }
+            }
+            if (declinedWork) continue;
+
             // 判定 2: 紐づけた Task ごとに、完了条件を満たしたあとも残るかで、その Task で受けるかを決める
             let placed = false;
             for (const task of plan.links) {
+              // 計画にすでにある作業を、足す提案・計画の追加にしない（Epic 規模の Task に計画の写しの提案が溜まったため。routing.spec の判定 2 の手前）
+              const { open, settled } = yield* addProposalsOf(task);
+              const openItems = open === null ? [] : itemsOf(open);
+              // 同じ題の項目は、AI に聞かずに同じ作業とみなす（同じ事実がまた振り分けられても、判定の当たり外れで項目が増えないように）
+              const sameTitle = openItems.find((entry) => entry.title === work.title);
+              if (open !== null && sameTitle !== undefined) {
+                plan.support.push({ proposalId: open.id, itemId: sameTitle.id });
+                placed = true;
+                break;
+              }
+              const base = yield* materialOf(task);
+              const askPlanned = (lines: typeof base.plan) =>
+                Effect.gen(function* () {
+                  const asked = yield* decisions.ask(workAlreadyPlannedQuestion, { work, task: { ...base, plan: lines } });
+                  noted(asked as never);
+                  return routingBand(workAlreadyPlannedQuestion, asked.answers.planned);
+                });
+              let alreadyBand = yield* askPlanned([...base.plan, ...linesOf(settled)]);
+              // 見直し案の項目と同じかは、項目があるときだけ聞き、同じならどの項目かを確かめて、その項目の事実にする
+              if (alreadyBand !== "高い" && alreadyBand !== "判断できなかった" && open !== null && openItems.length > 0) {
+                const withItems = yield* askPlanned([...base.plan, ...linesOf(settled), ...linesOf(openItems)]);
+                if (withItems === "判断できなかった") alreadyBand = withItems;
+                else if (withItems === "高い") {
+                  let matched: string | null = null;
+                  for (const entry of openItems) {
+                    if ((yield* askPlanned(linesOf([entry]))) === "高い") {
+                      matched = entry.id;
+                      break;
+                    }
+                  }
+                  // どの項目か決められなければ、計画にない作業として先に進める（黙って捨てない）
+                  if (matched !== null) {
+                    plan.support.push({ proposalId: open.id, itemId: matched });
+                    placed = true;
+                    break;
+                  }
+                }
+              }
+              const alreadyPlanned = alreadyBand === "判断できなかった" ? "判断できなかった" : alreadyBand === "高い" ? "高い" : "中間・低い";
+              if (alreadyPlanned !== "中間・低い") {
+                // 結果は計画にあるかだけで決まるので、完了したあとも残るかは聞かない（有料の呼び出しを減らす）。判断表に渡す値は結果に効かない
+                const decided = placeWork({ 事実が求める作業: "ある", 計画にすでにあるかの確率: alreadyPlanned, 寄せ先の完了条件: "決まっている", 完了したあとも残るかの確率: "低い" });
+                if (decided === "判断できなかった") return { ...plan, undecided: true };
+                placed = true;
+                break;
+              }
               const outlives = yield* decisions.ask(workOutlivesTaskQuestion, { work, task: yield* materialOf(task) });
               noted(outlives as never);
               const placement = placeWork({
                 事実が求める作業: "ある",
+                計画にすでにあるかの確率: alreadyPlanned,
                 // 手で完了条件を決めただけの Task は計画を持たず、足す先がない。完了条件が未定のときと同じく、自動では足さずに提案にする
                 寄せ先の完了条件: task.completion === "未定" || task.plan === null ? "未定" : "決まっている",
                 完了したあとも残るかの確率: routingBand(workOutlivesTaskQuestion, outlives.answers.outlives),
@@ -257,6 +380,8 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
 
           const existing = yield* proposals.all();
           for (const proposal of plan.propose) {
+            // 足す提案は寄せ先ごとに 1 つの見直し案にまとめるので、同じ件かは聞かない（ADR-0028）
+            if (proposal.kind === "既存の Task に足す") continue;
             if (existing.some((p) => fromSameFact(p, item.id, proposal))) continue;
             const candidates = existing.filter((p) => p.status === "提案中" && p.kind === proposal.kind && p.targetTaskId === proposal.targetTaskId);
             for (const candidate of candidates) {
@@ -306,6 +431,11 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             const latest = yield* tasks.find(task.id);
             if (Option.isNone(latest) || latest.value.status === "終わった") return yield* waitForUser;
           }
+          // 戻されていたら、同じ作業として捨てた作業がどこにも入らなくなる（fail closed）
+          for (const { task } of plan.declined) {
+            const latest = yield* tasks.find(task.id);
+            if (Option.isNone(latest) || !isDeclinedByUser(latest.value)) return yield* waitForUser;
+          }
           // 確かめたあとに閉じた Task へは書けないので、そのときもユーザー待ちにする（fail closed）
           let blocked = false;
           for (const task of plan.links) {
@@ -334,6 +464,19 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             );
             if (Option.isSome(updated)) changed.push(task.id);
           }
+          // 閉じた Task なので、開いている Task と違って優先度は決め直さない
+          for (const { task } of plan.declined) {
+            yield* tasks.update(task.id, (latest) =>
+              keepDeclinedFact(latest, agent, item.id).pipe(
+                Effect.catch(() =>
+                  Effect.sync(() => {
+                    blocked = true;
+                    return latest;
+                  }),
+                ),
+              ),
+            );
+          }
           for (const draft of plan.create) {
             const task = yield* Effect.orDie(create({ id: yield* ids.next, title: draft.title, brief: draft.brief, due: draft.due, actor: agent, origin: "事実から自動で作った", sourceItemIds: [item.id] }));
             // 優先度の決まり方は Task を指すので、Task を先に保存する
@@ -342,8 +485,24 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
             changed.push(task.id);
             created.push(task.id);
           }
+          for (const { proposalId, itemId } of plan.support) {
+            // AI を待つあいだに受け入れ・見送られていたら足さない（事実は Task に持たせてある）
+            const latest = yield* proposals.find(proposalId);
+            if (Option.isNone(latest) || latest.value.status !== "提案中" || !itemsOf(latest.value).some((entry) => entry.id === itemId)) continue;
+            yield* proposals.save(yield* Effect.orDie(supportItem(latest.value, agent, itemId, item.id, judgment)));
+          }
           for (const { sameAs, ...proposal } of plan.propose) {
             const existing = yield* proposals.all();
+            if (proposal.kind === "既存の Task に足す") {
+              // 寄せ先に提案中の見直し案があれば、その項目に足す（ADR-0028。まだない作業かは、判定 2 の手前で確かめた）
+              const open = existing.find((p) => p.kind === "既存の Task に足す" && p.status === "提案中" && p.targetTaskId === proposal.targetTaskId);
+              if (open !== undefined) {
+                yield* proposals.save(yield* Effect.orDie(addItem(open, agent, { id: yield* ids.next, title: proposal.work.title, detail: proposal.work.detail, sourceItemId: item.id }, judgment)));
+                continue;
+              }
+              yield* proposals.save(yield* Effect.orDie(propose({ id: yield* ids.next, ...proposal, sourceItemId: item.id, judgment, openAddProposal: "ない" }, agent)));
+              continue;
+            }
             const same = existing.find((p) => fromSameFact(p, item.id, { ...proposal, sameAs }));
             // 見送った提案をもう一度出すかは、事実の変化で決める（routing.spec の factChanged → repropose）。ここでまた出すと、見送った判断が消える
             if (same?.status === "見送った") continue;
@@ -362,7 +521,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
               ? "新しい Task を作る"
               : plan.propose.length > 0
                 ? "提案にする"
-                : plan.links.length > 0
+                : plan.links.length > 0 || plan.declined.length > 0
                     ? "既存の Task の事実にする"
                     : "対象外";
           const next = yield* Effect.orDie(route(routing, agent, outcome, judgment));
@@ -377,16 +536,17 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           if (Option.isNone(found)) yield* routings.save({ ...routing, id: item.id });
           if (routing.status !== "未振り分け") return { status: routing.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
           const open = (yield* tasks.listForBoard()).filter((task) => task.status === "やること");
-          const plan = yield* decide(item, open, mark).pipe(Effect.catchTag("AiUnreachableError", (error) => Effect.succeed(error)));
+          const plan = yield* decide(item, open, yield* declinedSameCaseOf(item), mark).pipe(Effect.catchTag("AiUnreachableError", (error) => Effect.succeed(error)));
           const broken = Option.match(yield* brokenResponses.find(item.id), { onNone: () => 0, onSome: (record) => record.count });
           if (plan instanceof AiUnreachableError) {
-            if (plan.reason !== "InvalidResponse") return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
+            const repeating = REPEATING_FAILURES[plan.reason];
+            if (repeating === undefined) return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
             if (broken + 1 < BROKEN_RESPONSE_LIMIT) {
               yield* brokenResponses.save({ id: item.id, count: broken + 1 });
               return { status: "未振り分け", changedTaskIds: [], createdTaskIds: [] } as RouteResult;
             }
             yield* brokenResponses.save({ id: item.id, count: 0 });
-            const next = yield* Effect.orDie(route(routing, agent, "判断できなかった", `AI の応答が ${BROKEN_RESPONSE_LIMIT} 回続けて読めない形だった`));
+            const next = yield* Effect.orDie(route(routing, agent, "判断できなかった", `${repeating}（${BROKEN_RESPONSE_LIMIT} 回続いた）`));
             yield* routings.save({ ...next, id: item.id });
             return { status: next.status, changedTaskIds: [], createdTaskIds: [] } as RouteResult;
           }
@@ -397,7 +557,7 @@ export class Router extends Context.Service<Router, { route(item: SourceItem): E
           }
           if (broken > 0) yield* brokenResponses.save({ id: item.id, count: 0 });
           // 書き込みは 1 件ずつにする（AI を待つのは並べてよいが、提案を読んでから足すあいだに別の事実が同じ提案へ足すと、片方の事実が消える）
-          return yield* writing.withPermits(1)(apply(item, routing, plan));
+          return yield* writes.exclusive(apply(item, routing, plan));
         }));
 
       return Router.of({ route: (item) => routeItem(item).pipe(Effect.provideService(DocumentStore, docs)) });

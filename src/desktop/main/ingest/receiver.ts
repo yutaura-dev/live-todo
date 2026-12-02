@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { factChanged } from "../../../domain/routing/routing.js";
-import { autoAccept, repropose, type TaskProposal, withdraw } from "../../../domain/proposal/task-proposal.js";
+import { autoAccept, itemsOf, repropose, sourcesOf, type TaskProposal, withdrawFor } from "../../../domain/proposal/task-proposal.js";
 import type { SourceItem } from "../../../domain/source-item/source-item.js";
 import { create, dismiss, receive, type Task } from "../../../domain/task/task.js";
 import {
@@ -68,7 +68,7 @@ export class Receiver extends Context.Service<
       const during = busyDuring(yield* Effect.serviceOption(TaskBusy));
 
       /** 提案を自動で受け入れたあとに、Task を作る・寄せ先の計画に足す（task-proposal.spec の autoAccept のつながり） */
-      const applyAccepted = (proposal: TaskProposal, work: { title: string; detail: string }) =>
+      const applyAccepted = (proposal: TaskProposal, work: { title: string; detail: string }, sources?: ReadonlyArray<string>) =>
         Effect.gen(function* () {
           if (proposal.kind === "新しい Task" || proposal.targetTaskId === null) {
             const created = yield* Effect.orDie(create({ id: yield* ids.next, title: proposal.title, brief: proposal.brief, actor: agent, origin: "事実から自動で作った", sourceItemIds: proposal.sourceItemIds }));
@@ -80,7 +80,7 @@ export class Receiver extends Context.Service<
           const rated = yield* decisionsOrNull;
           // 自動で受け入れるのは AI が判定したときだけなので、手間を聞けないなら足さずに提案のまま置く
           if (rated === null) return false;
-          return yield* addWorkToTarget({ store: tasks, items, prioritizer, ids }, { proposal, targetTaskId: proposal.targetTaskId, work, actor: agent, decisions: rated });
+          return yield* addWorkToTarget({ store: tasks, items, prioritizer, ids }, { proposal, targetTaskId: proposal.targetTaskId, work, actor: agent, decisions: rated, ...(sources === undefined ? {} : { sources }) });
         });
 
       const decisionsOrNull = Effect.map(ai.decisions, Option.getOrNull);
@@ -96,7 +96,7 @@ export class Receiver extends Context.Service<
           if (held.length === 0) return true;
           const save = (next: Effect.Effect<TaskProposal, unknown>) => Effect.flatMap(Effect.option(next), (saved) => (Option.isSome(saved) ? proposals.save(saved.value) : Effect.void));
           if (item.presence !== "あり") {
-            for (const proposal of held) yield* save(withdraw(proposal, agent));
+            for (const proposal of held) yield* save(withdrawFor(proposal, agent, item.id));
             return true;
           }
           const decisions = yield* decisionsOrNull;
@@ -105,33 +105,38 @@ export class Receiver extends Context.Service<
           const asks = yield* decisions.ask(factRequestsWorkQuestion, { fact: content });
           const requests = routingBand(factRequestsWorkQuestion, asks.answers.requestsWork);
           if (requests === "低い") {
-            for (const proposal of held) yield* save(withdraw(proposal, agent));
+            for (const proposal of held) yield* save(withdrawFor(proposal, agent, item.id));
             return true;
           }
           if (requests !== "高い") return true;
-          for (const proposal of held) {
-            const work = proposal.work ?? { title: proposal.title, detail: proposal.brief };
-            let confident = false;
-            if (proposal.kind === "新しい Task") {
-              const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work: { ...work, due: null }, fact: content });
-              confident = routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) === "高い";
-            } else if (proposal.targetTaskId !== null) {
-              const target = yield* tasks.find(proposal.targetTaskId);
-              // 完了条件が未定の寄せ先には、判定 2 に答えられないので自動では足さない（routing.spec の判定 2）
-              if (Option.isSome(target) && target.value.status === "やること" && target.value.plan !== null && target.value.completion !== "未定") {
-                const material = taskMaterialOf(target.value, yield* items.findMany(target.value.sourceItemIds));
-                const outlives = yield* decisions.ask(workOutlivesTaskQuestion, { work: { ...work, due: null }, task: material });
-                confident = routingBand(workOutlivesTaskQuestion, outlives.answers.outlives) === "低い";
+          for (const held1 of held) {
+            // 足す提案の見直し案は、変わった事実から出た項目ごとに判定し直す（ほかの事実の項目は巻き込まない。ADR-0028）
+            const targets = held1.kind === "既存の Task に足す" ? itemsOf(held1).filter((entry) => sourcesOf(entry).includes(item.id)) : [null];
+            for (const entry of targets) {
+              const proposal = held1.kind === "既存の Task に足す" ? Option.getOrElse(yield* proposals.find(held1.id), () => held1) : held1;
+              const work = entry !== null ? { title: entry.title, detail: entry.detail } : (proposal.work ?? { title: proposal.title, detail: proposal.brief });
+              let confident = false;
+              if (proposal.kind === "新しい Task") {
+                const needs = yield* decisions.ask(workNeedsNewActionQuestion, { work: { ...work, due: null }, fact: content });
+                confident = routingBand(workNeedsNewActionQuestion, needs.answers.needsAction) === "高い";
+              } else if (proposal.targetTaskId !== null) {
+                const target = yield* tasks.find(proposal.targetTaskId);
+                // 完了条件が未定の寄せ先には、判定 2 に答えられないので自動では足さない（routing.spec の判定 2）
+                if (Option.isSome(target) && target.value.status === "やること" && target.value.plan !== null && target.value.completion !== "未定") {
+                  const material = taskMaterialOf(target.value, yield* items.findMany(target.value.sourceItemIds));
+                  const outlives = yield* decisions.ask(workOutlivesTaskQuestion, { work: { ...work, due: null }, task: material });
+                  confident = routingBand(workOutlivesTaskQuestion, outlives.answers.outlives) === "低い";
+                }
               }
+              if (!confident) continue;
+              if (proposal.status === "見送った") {
+                yield* save(repropose(proposal, agent));
+                continue;
+              }
+              const accepted = yield* autoAccept(proposal, agent, "閾値を超えた", entry?.id).pipe(Effect.option);
+              if (Option.isNone(accepted)) continue;
+              if (yield* applyAccepted(proposal, work, entry === null ? undefined : sourcesOf(entry))) yield* proposals.save(accepted.value);
             }
-            if (!confident) continue;
-            if (proposal.status === "見送った") {
-              yield* save(repropose(proposal, agent));
-              continue;
-            }
-            const accepted = yield* autoAccept(proposal, agent, "閾値を超えた").pipe(Effect.option);
-            if (Option.isNone(accepted)) continue;
-            if (yield* applyAccepted(proposal, work)) yield* proposals.save(accepted.value);
           }
           return true;
         });

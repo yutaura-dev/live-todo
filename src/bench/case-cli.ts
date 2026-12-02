@@ -8,6 +8,7 @@ import { correctionsIn, latestDecisionInput, readImprovementLines } from "./real
 /**
  * アプリが改善の記録（ADR-0026。userData/improvement/*.jsonl）に書いた振り分けの材料から、実データのケースを 1 つ作って bench-data/routing-real.json に足す。
  *   pnpm bench:case --item <事実の ID> --task <Task の ID> --purpose routing.fact-belongs-to-task --expected 紐づけない --id bel-real-30 --split dev --rationale "…"
+ *   pnpm bench:case --item <事実の ID> --call 3 --benchmark routing.work-already-planned --expected 計画にある --id plan-real-01 --rationale "…"   # 同じ入力の形の別の問いのケースにする
  *   pnpm bench:case --item <事実の ID> --list true   # どの呼び出しがあるか（問い・Task の ID・アプリの確率）だけを出す
  *   pnpm bench:case --corrections true             # ユーザーが直した記録（外した・見送った など）を出す。どれをケースにするかの手がかり
  * 記録は読むだけ。匿名化の表は bench-data/anonymize.json（コミットしない）。置き換え漏れの固有名が残るなら書き出さない
@@ -56,7 +57,7 @@ for (const name of ["id", "expected", "rationale"]) if (flags[name] === undefine
 const pickBase = { id: flags["id"]!, expected: flags["expected"]!, split: (flags["split"] === "heldout" ? "heldout" : "dev") as "dev" | "heldout", rationale: flags["rationale"]! };
 const made = flags["as"] !== undefined
   ? factCaseFrom(kept, { ...pickBase, call: call!, as: flags["as"], youLines: flags["you"] === undefined ? [] : [flags["you"]] }, makeAnonymizer(rules))
-  : caseFromDecisionInput(kept, { call: call!, id: flags["id"]!, expected: flags["expected"]!, split: flags["split"] === "heldout" ? "heldout" : "dev", rationale: flags["rationale"]!, ...(flags["kind"] === undefined ? {} : { kind: flags["kind"] as "target" }) }, makeAnonymizer(rules));
+  : caseFromDecisionInput(kept, { call: call!, id: flags["id"]!, expected: flags["expected"]!, split: flags["split"] === "heldout" ? "heldout" : "dev", rationale: flags["rationale"]!, ...(flags["kind"] === undefined ? {} : { kind: flags["kind"] as "target" }), ...(flags["benchmark"] === undefined ? {} : { benchmark: flags["benchmark"] }) }, makeAnonymizer(rules));
 if (!made.ok) fail(`匿名化の表にない固有名が残っているので書き出さない: ${made.leaks.join(", ")}`);
 const path = "bench-data/routing-real.json";
 const existing = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Array<{ case: { id: string } }>) : [];

@@ -453,10 +453,22 @@ export function receive(task: Task, actor: Actor, input: "事実" | "書き込�
 /**
  * 事実を持つ
  *
- * 振り分けが、この Task の事実にすると決めた（自動・同期の識別子・ユーザーの手）。いくつの Task が同じ事実を持ってもよい。終わった Task には持たせない（振り分けの候補は、開いている Task だけ。終わった Task に関係する事実からは、新しい Task を作る）。
+ * 振り分けが、この Task の事実にすると決めた（自動・同期の識別子・ユーザーの手）。いくつの Task が同じ事実を持ってもよい。終わった Task には持たせない（終わった Task に関係する事実からは、新しい Task を作る。やらないことにした Task と同じ件の事実は、keepDeclinedFact で持たせる）。
  */
 export function attachFact(task: Task, _actor: Actor): Task {
   ensure(task.status !== "終わった", "終わっていないときだけ");
+  return { ...task };
+}
+
+/**
+ * やらないことにした Task に、同じ件の事実を持たせる
+ *
+ * 振り分けが、届いた事実をユーザーがやらないことにした Task と同じ件（同じ事実・同じ PR）と決めた。同じ件の催促・念押しが届くたびに、同じ Task が作り直されないため。
+ * 持たせても戻さず、出来事も足さない（更新マークを付けない）。提案の受け入れ・ユーザーの手の振り分けでは持たせない（閉じた Task に足しても、どこにも残らないため。その道は attachFact で断る）。
+ */
+export function keepDeclinedFact(task: Task, actor: Actor): Task {
+  ensure(actor.kind === "agent", "AI だけ（振り分けが決める）");
+  ensure(task.status === "終わった" && task.closure?.outcome === "dismissed" && task.closure.reason === "自分で片付けた", "ユーザーがやらないことにした Task のときだけ");
   return { ...task };
 }
 
@@ -757,6 +769,15 @@ export const scenarios = {
     { do: detachFact, by: "ユーザー" },
     { do: complete, by: "ユーザー", input: "自分で" },
     { do: attachFact, by: "同期", denied: "終わっていないときだけ" },
+    { do: keepDeclinedFact, by: "AI", denied: "ユーザーがやらないことにした Task のときだけ" },
+  ],
+  "やらないことにした Task は、同じ件の事実を持っても戻らない": [
+    { do: initial, by: "AI", input: "自動" },
+    { do: dismiss, by: "ユーザー", input: "自分で", expect: { status: "終わった", closure: { outcome: "dismissed", reason: "自分で片付けた" } } },
+    { do: attachFact, by: "ユーザー", denied: "終わっていないときだけ" },
+    { do: keepDeclinedFact, by: "ユーザー", denied: "AI だけ（振り分けが決める）" },
+    { do: keepDeclinedFact, by: "AI", expect: { status: "終わった", closure: { outcome: "dismissed", reason: "自分で片付けた" } } },
+    { do: reopen, by: "AI", input: "頼んだものはない", denied: "自分で片付けた Task は、AI では戻らない" },
   ],
   "操作はそれぞれ決まった人だけが起こす": [
     { do: initial, by: "AI", input: "自動" },

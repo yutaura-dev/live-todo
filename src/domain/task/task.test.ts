@@ -6,7 +6,7 @@ import * as Spec from "../../../specs/task.spec.ts";
 import { fromDrafts } from "../plan/plan.js";
 import { absorbMerged, approveRecurring, dismissRecurring, mergeInto, proposeRecurring, splitOut } from "./task.js";
 import { chooseOption, completeItem, completionOf, itemsOf, reopenItem } from "../plan/plan.js";
-import { attachFact, complete, confirmCompletion, create, finishCompletion, noteAiFailed, noteProgress, noteWork, receive, revisePlan, defineCompletionByHand, detachFact, dismiss, markOf, notePriority, reopen, setDue, type Task, view } from "./task.js";
+import { attachFact, keepDeclinedFact, complete, confirmCompletion, create, finishCompletion, noteAiFailed, noteProgress, noteWork, receive, revisePlan, defineCompletionByHand, detachFact, dismiss, markOf, notePriority, reopen, setDue, type Task, view } from "./task.js";
 
 const at = (iso: string) => TestClock.setTime(DateTime.makeUnsafe(iso).epochMilliseconds);
 const user = { kind: "user" } as const;
@@ -328,6 +328,31 @@ describe(specOf(Spec.attachFact), () => {
     Effect.gen(function* () {
       const gone = yield* dismiss(yield* byHand(), user, "自分で片付けた", "頼んだものはない");
       assert.strictEqual(yield* denied(attachFact(gone, ai, "s1")), "終わっていないときだけ");
+    }));
+});
+
+describe(specOf(Spec.keepDeclinedFact), () => {
+  it.effect("ユーザーがやらないことにした Task に事実を持たせ、終わったままにして出来事も足さない", () =>
+    Effect.gen(function* () {
+      const declined = yield* dismiss(yield* byHand(), user, "自分で片付けた", "頼んだものはない");
+      const kept = yield* keepDeclinedFact(declined, ai, "s1");
+      assert.deepStrictEqual(kept.sourceItemIds, ["s1"]);
+      assert.strictEqual(kept.status, "終わった");
+      assert.deepStrictEqual(kept.closure, declined.closure);
+      assert.strictEqual(kept.history.length, declined.history.length);
+    }));
+
+  it.effect(specOf(Spec.keepDeclinedFact, "AI だけ（振り分けが決める）"), () =>
+    Effect.gen(function* () {
+      const declined = yield* dismiss(yield* byHand(), user, "自分で片付けた", "頼んだものはない");
+      assert.strictEqual(yield* denied(keepDeclinedFact(declined, user, "s1")), "AI だけ（振り分けが決める）");
+    }));
+
+  it.effect(specOf(Spec.keepDeclinedFact, "ユーザーがやらないことにした Task のときだけ"), () =>
+    Effect.gen(function* () {
+      const done = yield* complete(yield* byHand(), user, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" });
+      assert.strictEqual(yield* denied(keepDeclinedFact(done, ai, "s1")), "ユーザーがやらないことにした Task のときだけ");
+      assert.strictEqual(yield* denied(keepDeclinedFact(yield* byHand(), ai, "s1")), "ユーザーがやらないことにした Task のときだけ");
     }));
 });
 

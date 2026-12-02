@@ -25,6 +25,8 @@ export class TaskStore extends Context.Service<
     find(id: string): Effect.Effect<Option.Option<Task>, StoreCorrupted>;
     /** ボードに出す Task（やらないことにした・まとめた Task は出さない） */
     listForBoard(): Effect.Effect<ReadonlyArray<Task>, StoreCorrupted>;
+    /** ユーザーがやらないことにした Task（ボードに出ない。同じ件の事実が届いても、作り直さないために振り分けが見る） */
+    listDeclined(): Effect.Effect<ReadonlyArray<Task>, StoreCorrupted>;
     /** この事実を持つ Task（ボードに出ない、やらないことにした・まとめた Task も含める） */
     listHolding(sourceItemId: string): Effect.Effect<ReadonlyArray<Task>, StoreCorrupted>;
     /** Task の番号（task.spec の number）。初めて保存したときに振る。保存していない Task は入らない */
@@ -139,6 +141,17 @@ export class TaskStore extends Context.Service<
           return all.filter((task) => task.closure === null || task.closure.outcome === "done");
         });
 
+      const listDeclined = () =>
+        Effect.gen(function* () {
+          const rows = yield* db.select().from(tasks).orderBy(asc(tasks.createdAt)).pipe(Effect.orDie);
+          // 読み出す前に closure で絞る（閉じた Task は増え続けるので、全部を Task に戻してから絞ると振り分けのたびに重くなる）
+          const declined = rows.filter((row) => {
+            const closure = parse(row.closure) as { outcome?: string; reason?: string } | null;
+            return row.status === "終わった" && closure?.outcome === "dismissed" && closure.reason === "自分で片付けた";
+          });
+          return yield* load(declined);
+        });
+
       const listHolding = (sourceItemId: string) =>
         Effect.gen(function* () {
           const rows = yield* db.select().from(tasks).orderBy(asc(tasks.createdAt)).pipe(Effect.orDie);
@@ -171,7 +184,7 @@ export class TaskStore extends Context.Service<
                 Effect.map((rows) => new Map(ids.flatMap((id) => rows.filter((row) => row.id === id && row.number !== null).map((row) => [id, row.number as number] as const)))),
               );
 
-      return TaskStore.of({ save, update, find, listForBoard, listHolding, numbersOf });
+      return TaskStore.of({ save, update, find, listForBoard, listDeclined, listHolding, numbersOf });
     }),
   );
 }

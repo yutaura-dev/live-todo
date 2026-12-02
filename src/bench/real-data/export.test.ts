@@ -21,6 +21,13 @@ describe("caseFromDecisionInput（手元に残した判定の材料から、ベ�
     assert.deepStrictEqual([made.value.case.origin, made.value.case.expected, made.value.case.acceptable, made.value.appAnswers], ["実データ", "紐づけない", ["紐づけない"], { belongs: { _tag: "Answered", probabilities: { true: 0.55 } } }]);
   });
 
+  it("同じ入力の形の別の問いを指したら、その問いのケースにする（アプリが出した答えは、元の問いの答えなので残さない）", () => {
+    const made = caseFromDecisionInput(kept, { call: 0, id: "x-real-01", expected: "x", split: "dev", rationale: "x", benchmark: "routing.other-question" }, makeAnonymizer({ replace: [["#ops-room", "#ops"]], people: ["hanako-s"], self: [] }));
+    assert.strictEqual(made.ok, true);
+    if (!made.ok) return;
+    assert.deepStrictEqual([made.value.benchmark, made.value.appAnswers], ["routing.other-question", null]);
+  });
+
   it("置き換え漏れの固有名が残るなら、ケースにしない", () => {
     const made = caseFromDecisionInput(kept, { call: 0, id: "bel-real-91", expected: "紐づけない", split: "dev", rationale: "x" }, makeAnonymizer({ replace: [], people: [], self: [], sensitive: ["ops-room"] }));
     assert.deepStrictEqual(made, { ok: false, leaks: ["ops-room"] });

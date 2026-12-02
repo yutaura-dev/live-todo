@@ -3,7 +3,7 @@ import { DEFAULT_TODO_THRESHOLDS, type JudgeInput, makeTodoJudge, type TodoJudge
 import type { ItemFact } from "../../core/source/source-item.js";
 import type { ItemDraft, SourceBinding } from "../../core/sync/sync-source.js";
 import {
-  BODY_EXCERPT_LENGTH,
+  decodeLatestComment,
   GitHubClient,
   type GitHubAdapterOptions,
   type GitHubItem,
@@ -44,12 +44,7 @@ export function githubItemDraft(item: GitHubItem): ItemDraft {
 }
 
 const Viewer = Schema.Struct({ login: Schema.String });
-const Comment = Schema.Struct({
-  user: Schema.optional(Schema.NullOr(Schema.Struct({ login: Schema.String }))),
-  body: Schema.optional(Schema.NullOr(Schema.String)),
-});
 const decodeViewer = Schema.decodeUnknownOption(Viewer);
-const decodeComment = Schema.decodeUnknownOption(Comment);
 
 type Context = { viewer: Option.Option<string>; comment: Option.Option<{ author: string; body: string }> };
 
@@ -156,11 +151,10 @@ export const makeGitHubBinding = Effect.fnUntraced(function* (options: GitHubBin
   const latestComment = (url: string) =>
     client.getComment(url).pipe(
       Effect.map((raw) =>
-        Option.flatMap(Option.flatMap(raw, decodeComment), (comment) =>
-          comment.body == null || comment.body === ""
-            ? Option.none()
-            : Option.some({ author: comment.user?.login ?? "unknown", body: comment.body.slice(0, BODY_EXCERPT_LENGTH) }),
-        ),
+        Option.flatMap(raw, (value) => {
+          const decoded = decodeLatestComment(value);
+          return decoded._tag === "コメント" ? Option.some({ author: decoded.comment.author, body: decoded.comment.body }) : Option.none();
+        }),
       ),
       Effect.catch((error) =>
         Effect.logWarning("最新のコメントを取得できないため、コメントなしで判定する").pipe(
