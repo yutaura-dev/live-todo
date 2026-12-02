@@ -38,6 +38,7 @@ import { SecretVault } from "./secrets/secret-vault.js";
 import { You } from "./you.js";
 import { TaskBusy } from "./task-busy.js";
 import { Later } from "./later.js";
+import { ProposalWrites } from "./proposals/proposal-writes.js";
 
 /** main プロセスの層の組み立て（起動とテストで同じ形にする）。AI につなぐ口（connector）は、起動とテストで差し替える */
 export const desktopLayer = (options: {
@@ -75,7 +76,8 @@ export const desktopLayer = (options: {
   const busy = TaskBusy.layer;
   // 処理中の印を、ボードが読むのと同じ TaskBusy に付ける
   const later = Later.forked.pipe(Layer.provide(busy));
-  const core = Layer.mergeAll(stores, prioritizer, ai, options.ids, options.gateway.pipe(Layer.provide(vault)), options.calendar, vault, busy, later);
+  // 振り分けと、起動したときの見直し案の片付けが、提案への書き込みを重ねないように、1 つだけ作って core に入れる
+  const core = Layer.mergeAll(stores, prioritizer, ai, options.ids, options.gateway.pipe(Layer.provide(vault)), options.calendar, vault, busy, later, ProposalWrites.layer);
   const writer = options.writer(stores).pipe(Layer.provide(vault));
   const versions = TargetVersions.fromProvider.pipe(Layer.provide(writer));
   const base = Layer.mergeAll(core, Planner.layer.pipe(Layer.provide(Layer.mergeAll(core, versions))));
