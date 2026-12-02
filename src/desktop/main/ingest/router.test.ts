@@ -1046,3 +1046,89 @@ const busyNow = Effect.gen(function* () {
     }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(TaskBusy.layer))));
   });
 });
+
+
+describe(specOf(RoutingSpec.route) + "（新しい Task を作れるのは、自分宛ての事実だけ）", () => {
+  const someoneElsesQuestion = Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.makeUnsafe("2026-11-28T00:00:00Z").epochMilliseconds);
+    const item = yield* capture(
+      {
+        id: "s1",
+        uri: "slack://acme.slack.com/conversations/C1/1764298800.000100",
+        url: "https://acme.slack.com/archives/C1/p1764298800000100",
+        stream: "メンション・DM・返信",
+        snapshot: {
+          title: "#pj: 水曜日リセットでしたっけ？",
+          author: "bob",
+          fact: { trusted: [{ key: "種類", value: "Slack の会話" }, { key: "取り込んだわけ", value: "あなたが書いたスレッドへの返信" }, { key: "名指し", value: "なし" }], body: "bob: 水曜日リセットでしたっけ？" },
+          sourceUpdatedAt: null,
+        },
+      },
+      { kind: "sync" },
+    );
+    yield* (yield* SourceItemStore).save(item, { accountId: "slack-work", externalId: "C1:1764298800.000100" });
+    return item;
+  });
+
+  it.effect("自分宛てでない事実は、行動が要る確信が高くても、Task も提案も作らず、どの Task にも関係しなければ対象外にする（AI に作業を聞かない）", () => {
+    const { decisions, generation, layer } = layerWith({
+      decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.95) }), [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }) },
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [taskDraftWriting.purpose]: () => answered({ title: "リセット日を答える", brief: "x", due: null }) },
+    });
+    return Effect.gen(function* () {
+      yield* (yield* Router).route(yield* someoneElsesQuestion);
+      assert.deepStrictEqual(yield* allTasks, []);
+      assert.deepStrictEqual(yield* proposals.all(), []);
+      assert.deepStrictEqual(yield* routingStatus, Option.some("対象外"));
+      const asked = [...decisions.calls, ...generation.calls].map((call) => call.purpose);
+      assert.isFalse(asked.includes(factRequestsWorkQuestion.purpose));
+      assert.isFalse(asked.includes(extractWorkWriting.purpose));
+      assert.isFalse(asked.includes(workNeedsNewActionQuestion.purpose));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("自分宛てでない事実も、関係する開いた Task には紐づけ、その Task の計画に足す", () => {
+    const { decisions, layer } = layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+        [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }),
+        [itemEffortQuestion.purpose]: () => ({ effort: classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }) }),
+        [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }),
+      },
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }) },
+    });
+    return Effect.gen(function* () {
+      const store = yield* TaskStore;
+      const task = yield* create({ id: "t1", title: "ログインの不具合を直す", actor: { kind: "user" }, origin: "手で足した" });
+      let n = 0;
+      const { plan } = fromDrafts({ type: "serial", items: [{ title: "直す", effort: "easy", due: null, completes: true, how: { type: "human" } }] }, () => `p${++n}`);
+      yield* store.save(yield* revisePlan(task, { kind: "agent" }, plan));
+      yield* (yield* Router).route(yield* someoneElsesQuestion);
+      const saved = Option.getOrThrow(yield* store.find("t1"));
+      assert.deepStrictEqual(saved.sourceItemIds, ["s1"]);
+      assert.isTrue(itemsOf(saved.plan!).some((entry) => entry.addedFrom === "s1"));
+      assert.deepStrictEqual((yield* allTasks).map((t) => t.id), ["t1"]);
+      assert.isFalse(decisions.calls.some((call) => call.purpose === workNeedsNewActionQuestion.purpose));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("自分宛てでない事実から切り出した作業がどの Task の計画にも入らなければ、Task も提案も作らない", () => {
+    const { decisions, layer } = layerWith({
+      decisions: {
+        [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+        [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+        [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.95) }),
+        [workNeedsNewActionQuestion.purpose]: () => ({ needsAction: probability(0.95) }),
+      },
+      generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }), [taskDraftWriting.purpose]: () => answered({ title: "x", brief: "x", due: null }) },
+    });
+    return Effect.gen(function* () {
+      yield* existingTask;
+      yield* (yield* Router).route(yield* someoneElsesQuestion);
+      assert.deepStrictEqual((yield* allTasks).map((t) => t.id), ["t1"]);
+      assert.deepStrictEqual(yield* proposals.all(), []);
+      assert.isFalse(decisions.calls.some((call) => call.purpose === workNeedsNewActionQuestion.purpose));
+    }).pipe(Effect.provide(layer));
+  });
+});

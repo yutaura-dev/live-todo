@@ -7,6 +7,7 @@ export const slackClientStub = (overrides: Partial<SlackClient["Service"]> = {})
     savedList: () => Effect.succeed({ items: [], nextCursor: "", totalCount: 0 }),
     message: () => Effect.succeed(Option.none()),
     userName: () => Effect.succeed(Option.none()),
+    userApp: () => Effect.succeed(Option.none()),
     channel: () => Effect.succeed(Option.none()),
     completeSaved: () => Effect.void,
     searchMessages: () => Effect.succeed({ total: 0, pages: 1, matches: [] }),

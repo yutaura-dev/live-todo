@@ -41,6 +41,40 @@ export const isSelfSaved = (item: SourceItem) => item.latest.fact.trusted.some((
 /** 自分で残した To-do・Saved を、もう完了にしたか（routing.spec: 完了にしたものからは新しい Task を作らない） */
 export const isCompletedSaved = (item: SourceItem) => isSelfSaved(item) && item.latest.fact.trusted.some((line) => line.key === "状態" && line.value === "完了にした");
 
+const lineOf = (item: SourceItem, key: string) => item.latest.fact.trusted.find((line) => line.key === key)?.value;
+
+// 自分か自分のグループ・チャンネル全員が呼ばれた会話。スレッドへの返信だけで届いた会話も、前の姿で一度でも呼ばれていれば含める
+const SLACK_ADDRESSED_REASONS = ["あなたへのメンション", "あなたが入っているグループへのメンション", "あなた宛ての DM"];
+const SLACK_ADDRESSED_NAMING = ["あなた", "グループ・チャンネル全員（あなたを名指ししていない）"];
+const GITHUB_ADDRESSED_REASONS = ["自分が作った", "担当にされた", "メンションされた"];
+
+const mentionsYou = (reasons: string | null | undefined) => (reasons ?? "").split("・").some((reason) => SLACK_ADDRESSED_REASONS.includes(reason));
+
+const slackAddressed = (item: SourceItem) =>
+  mentionsYou(lineOf(item, "取り込んだわけ")) ||
+  SLACK_ADDRESSED_NAMING.includes(lineOf(item, "名指し") ?? "") ||
+  item.history.some((activity) => activity.changes.some((change) => change.field === "trusted" && change.key === "取り込んだわけ" && mentionsYou(change.before)));
+
+const githubLoginOf = (uri: string) => /^github:\/\/([^@/]+)@/.exec(uri)?.[1];
+
+const githubAddressed = (item: SourceItem) =>
+  GITHUB_ADDRESSED_REASONS.includes(lineOf(item, "通知の理由") ?? "") ||
+  // 「あり（チーム …）」はチームへの依頼で、自分個人への依頼ではない
+  lineOf(item, "あなたへのレビュー依頼") === "あり" ||
+  // 自分の PR を見張る取り込みには通知の理由がないので、作った人で見分ける
+  (item.latest.author !== null && item.latest.author === githubLoginOf(item.uri));
+
+/**
+ * 新しい Task を作れる、自分宛ての事実か（routing.spec 判定 3）。アプリが書いた行から規則で決め、AI には聞かない。
+ * Slack・GitHub 以外の Source は、今までどおりすべて自分宛てとして扱う
+ */
+export const isAddressedToYou = (item: SourceItem) => {
+  if (isSelfSaved(item)) return true;
+  if (item.uri.startsWith("slack://")) return slackAddressed(item);
+  if (item.uri.startsWith("github://")) return githubAddressed(item);
+  return true;
+};
+
 const NEARBY_HOURS = 1;
 const NEARBY_LIMIT = 10;
 
