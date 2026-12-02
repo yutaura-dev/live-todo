@@ -57,6 +57,17 @@ describe("TaskStore（Task と、その出来事を保存する）", () => {
       assert.deepStrictEqual((yield* store.listForBoard()).map((task) => task.id).sort(), ["t1", "t2"]);
     }).pipe(Effect.provide(layer)));
 
+  it.effect("ユーザーがやらないことにした Task だけを読み出す（AI がもう要らないと判定した・やり終えた Task は入らない）", () =>
+    Effect.gen(function* () {
+      const store = yield* TaskStore;
+      const declined = yield* dismiss(yield* newTask("t1", "片付けた"), user, "自分で片付けた", "頼んだものはない");
+      const gone = yield* dismiss(yield* newTask("t2", "もう要らない"), { kind: "agent" }, "もう要らなくなった", "頼んだものはない");
+      const done = yield* complete(yield* newTask("t3", "やり終えた"), user, "自分で完了にした", none);
+      const open = yield* newTask("t4", "開いている");
+      yield* Effect.forEach([declined, gone, done, open], store.save);
+      assert.deepStrictEqual((yield* store.listDeclined()).map((task) => task.id), ["t1"]);
+    }).pipe(Effect.provide(layer)));
+
   it.effect("事実を持つ Task は、やらないことにした Task も含めて読み出す", () =>
     Effect.gen(function* () {
       const store = yield* TaskStore;

@@ -18,6 +18,7 @@ const slack = (open: ReadonlyArray<unknown>, completed: ReadonlyArray<unknown> =
     savedList: ({ filter }) => Effect.succeed({ items: filter === "completed" ? completed : open, nextCursor: "", totalCount: undefined }),
     message: () => Effect.succeed(Option.some({ text: "請求書を送ってください", user: "U1" })),
     userName: () => Effect.succeed(Option.none()),
+    userApp: () => Effect.succeed(Option.none()),
     channel: () => Effect.succeed(Option.some({ name: "経理", isDirect: false })),
     completeSaved: () => Effect.die("書き込まない"),
     removeSaved: () => Effect.die("書き込まない"),
@@ -53,6 +54,7 @@ describe("Slack の To-do・Saved を、自分で残したメッセージの事�
             { key: "状態", value: "To-do" },
             { key: "あなたが残した", value: "あり" },
             { key: "期限", value: "2025-11-24T16:00:00.000Z" },
+            { key: "前後の会話", value: "取れた" },
           ],
         },
       );
@@ -113,12 +115,45 @@ describe("Slack の To-do・Saved を、自分で残したメッセージの事�
       assert.strictEqual(upserted(result.changes).fact.body, "");
     }));
 
+  it.effect("会話が取れなかった To-do には「前後の会話: 取り直す」と書き、次の同期でもう一度取りに行く（一度の失敗で中身のない事実のまま固めない）", () =>
+    Effect.gen(function* () {
+      const todo = [saved("1700000000.000100", "to_do")];
+      const first = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(Effect.provideService(SlackClient, slack(todo, [], { fails: true })));
+      assert.deepStrictEqual(upserted(first.changes).fact.trusted.find((line) => line.key === "前後の会話"), { key: "前後の会話", value: "取り直す" });
+      const thread = [
+        { ts: "1700000000.000100", user: "U2", text: "請求書を送ってください" },
+        { ts: "1700000000.000200", user: "U3", text: "今週中で" },
+      ];
+      const second = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", first.nextCursor).pipe(Effect.provideService(SlackClient, slack(todo, [], { thread })));
+      const retried = upserted(second.changes);
+      assert.include(retried.fact.body, "請求書を送ってください");
+      // 取れたことも行に書く（取り込みは、新しい観測にない行を前の値のまま残すので、書かないと「取り直す」が消えない）
+      assert.deepStrictEqual(retried.fact.trusted.find((line) => line.key === "前後の会話"), { key: "前後の会話", value: "取れた" });
+      const third = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", second.nextCursor).pipe(Effect.provideService(SlackClient, slack(todo, [], { thread })));
+      assert.deepStrictEqual(third.changes, []);
+    }));
+
+  it.effect("3 回の同期で会話が取れなければ「前後の会話: 取れなかった」にして、取りに行くのをやめる", () =>
+    Effect.gen(function* () {
+      const todo = [saved("1700000000.000100", "to_do")];
+      const failing = Effect.provideService(SlackClient, slack(todo, [], { fails: true }));
+      const first = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(failing);
+      const second = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", first.nextCursor).pipe(failing);
+      const third = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", second.nextCursor).pipe(failing);
+      const marks = [first, second, third].map((result) => upserted(result.changes).fact.trusted.find((line) => line.key === "前後の会話")?.value);
+      assert.deepStrictEqual(marks, ["取り直す", "取り直す", "取れなかった"]);
+      const fourth = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", third.nextCursor).pipe(failing);
+      assert.deepStrictEqual(fourth.changes, []);
+    }));
+
   it.effect("完了にした To-do は、会話を取らない（Task にならないので）", () =>
     Effect.gen(function* () {
       const result = yield* fetchSlackSaved(ORIGIN, "acme.slack.com", null).pipe(
         Effect.provideService(SlackClient, slack([], [saved("1700000000.000100", "completed")], { thread: [{ ts: "1700000000.000100", user: "U2", text: "請求書を送ってください" }] })),
       );
       assert.strictEqual(upserted(result.changes).fact.body, "");
+      // 取り直している途中で完了にしても「取り直す」が残らないよう、取らないことも行に書く
+      assert.deepStrictEqual(upserted(result.changes).fact.trusted.find((line) => line.key === "前後の会話"), { key: "前後の会話", value: "完了にしたので取らない" });
     }));
 });
 
@@ -147,6 +182,7 @@ const workspace = () => {
     saved: [] as unknown[],
     queries: [] as string[],
     names: new Map([["U2", "佐藤"]]),
+    apps: new Map<string, string>(),
   };
   const client = slackClientStub({
     authTest: Effect.succeed({ userId: "U0", user: "me", team: "acme" }),
@@ -169,6 +205,7 @@ const workspace = () => {
       }),
     savedList: ({ filter }) => Effect.sync(() => ({ items: filter === "completed" ? [] : state.saved, nextCursor: "", totalCount: undefined })),
     userName: (id) => Effect.sync(() => Option.fromUndefinedOr(state.names.get(id))),
+    userApp: (id) => Effect.sync(() => Option.fromUndefinedOr(state.apps.get(id))),
     channel: () => Effect.succeed(Option.some({ name: "dev", isDirect: false })),
     message: () => Effect.succeed(Option.some({ text: "あとで見る", user: "U2" })),
   });
@@ -291,6 +328,23 @@ describe("Slack のメンション・DM・自分が書いたスレッドへの�
         items.map((item) => [item.externalId, rowOf(item, "取り込んだわけ")]),
         [[`inbox:C2:${hoursAgo(4)}`, "あなたが入っているグループへのメンション"]],
       );
+    }));
+
+  it.effect("Slack の GitHub アプリが送ったメンションは取り込まない（GitHub の話は GitHub の取り込みで扱う）。ほかのアプリの bot からのメンションは取り込む", () =>
+    Effect.gen(function* () {
+      const ws = workspace();
+      ws.state.apps.set("B1", "A01BP7R4KNY");
+      ws.state.apps.set("B2", "A0F7YS2SX");
+      ws.state.apps.set("B3", "A0JIRA0000");
+      ws.state.mentions = [
+        m({ channel: "C2", user: "B1", ts: hoursAgo(4), text: "<@U0> Pending review on acme/app" }),
+        m({ channel: "C3", user: "B2", ts: hoursAgo(4), text: "<@U0> Pending review on acme/ghes" }),
+        m({ channel: "C4", user: "B3", ts: hoursAgo(4), text: "<@U0> 課題の担当になりました" }),
+        m({ channel: "C5", user: "U2", ts: hoursAgo(4), text: "<@U0> 承認をお願いします" }),
+      ];
+      ws.state.group = [m({ channel: "C6", user: "B1", ts: hoursAgo(4), text: "<!subteam^S1> Pending review on acme/app" })];
+      const items = observedOf((yield* run(ws, null)).changes);
+      assert.deepStrictEqual(items.map((item) => item.externalId).toSorted(), [`inbox:C4:${hoursAgo(4)}`, `inbox:C5:${hoursAgo(4)}`]);
     }));
 
   it.effect("@channel・@here では探さない（自分・自分のグループへのメンション、自分宛ての DM、自分の発言、スレッドだけを、直近 14 日で探す）", () =>

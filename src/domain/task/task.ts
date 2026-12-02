@@ -307,6 +307,9 @@ export const noteWork = Effect.fn("Task.noteWork")(function* (task: Task, actor:
   return yield* noted(task, actor, [{ field: "AI の作業", before: null, after: what, target: null }], {}, cause);
 });
 
+/** ユーザーがやらないことにした Task か（AI では戻らず、同じ件の事実が届いても作り直さない） */
+export const isDeclinedByUser = (task: Task) => task.status === "終わった" && task.closure?.outcome === "dismissed" && task.closure.reason === "自分で片付けた";
+
 const AI_FAILED_BRIEF = {
   計画: "計画を立てられなかった。もう一度頼む",
   先の計画: "選んだ選択肢の先の計画を立てられなかった。選び直すか、計画を立て直す",
@@ -330,6 +333,17 @@ export const noteAiFailed = Effect.fn("Task.noteAiFailed")(function* (task: Task
 /** 事実を持つ（振り分けが、この Task の事実にすると決めた）。事実は出来事にしない（task-activity.value.ts） */
 export const attachFact = Effect.fn("Task.attachFact")(function* (task: Task, _actor: Actor, sourceItemId: string) {
   yield* guard("attachFact")(task.status !== "終わった", "終わっていないときだけ");
+  return task.sourceItemIds.includes(sourceItemId) ? task : { ...task, sourceItemIds: [...task.sourceItemIds, sourceItemId] };
+});
+
+/**
+ * やらないことにした Task に、同じ件の事実を持たせる（戻さず、出来事も足さない）。
+ * attachFact を緩めずに分ける理由: 提案の受け入れ・手の振り分けは、閉じた Task を attachFact が断ることで「もう開いていません」と返している。緩めると、閉じた Task に足して成功したように見え、依頼が消える
+ */
+export const keepDeclinedFact = Effect.fn("Task.keepDeclinedFact")(function* (task: Task, actor: Actor, sourceItemId: string) {
+  const ensure = guard("keepDeclinedFact");
+  yield* ensure(actor.kind === "agent", "AI だけ（振り分けが決める）");
+  yield* ensure(isDeclinedByUser(task), "ユーザーがやらないことにした Task のときだけ");
   return task.sourceItemIds.includes(sourceItemId) ? task : { ...task, sourceItemIds: [...task.sourceItemIds, sourceItemId] };
 });
 

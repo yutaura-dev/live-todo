@@ -210,6 +210,8 @@ export const handleInbox = (raw: unknown) =>
           ? yield* proposals.accept(command.id)
           : command._tag === "DeclineProposal"
             ? yield* proposals.decline(command.id)
+            : command._tag === "RemoveProposalItem"
+              ? yield* proposals.removeItem(command.id, command.itemId)
             : command._tag === "RouteFact"
               ? yield* proposals.routeFact(command.id, command.to)
               : command._tag === "FinishAddAccount"

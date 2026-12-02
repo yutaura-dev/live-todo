@@ -22,7 +22,7 @@ import { AiUnreachableError } from "../../../llm/shared/errors.js";
 import { capture, remove, restore, update } from "../../../domain/source-item/source-item.js";
 import { route, startRouting } from "../../../domain/routing/routing.js";
 import { fromDrafts, itemsOf } from "../../../domain/plan/plan.js";
-import { decline, propose } from "../../../domain/proposal/task-proposal.js";
+import { addItem, decline, itemsOf as itemsOfProposal, propose } from "../../../domain/proposal/task-proposal.js";
 import { complete, create, dismiss, revisePlan, type Task } from "../../../domain/task/task.js";
 import { StoreDatabase } from "../../../store/database.js";
 import { DocumentStore } from "../../../store/document-store.js";
@@ -417,6 +417,43 @@ describe(specOf(RoutingSpec.factChanged) + "（提案に変化を伝える）", 
       yield* (yield* Receiver).receive(item);
       assert.deepStrictEqual(yield* proposalStatus, Option.some("受け入れた"));
     }).pipe(Effect.provide(scripted({ [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }) }))));
+
+  const seedTwoItems = Effect.gen(function* () {
+    const item = yield* seedProposal("提案中", "既存の Task に足す");
+    const store = yield* TaskStore;
+    const t1 = yield* create({ id: "t1", title: "ログインを直す", actor: { kind: "user" }, origin: "手で足した" });
+    const { plan } = fromDrafts({ type: "serial", items: [{ title: "直す", effort: "easy", due: null, completes: true, how: { type: "human" } }] }, () => "a1");
+    yield* store.save(yield* revisePlan(t1, { kind: "agent" }, plan));
+    const first = Option.getOrThrow(yield* proposals.find("p1"));
+    yield* proposals.save(yield* addItem(first, { kind: "agent" }, { id: "i9", title: "告知する", detail: "別の事実で頼まれた", sourceItemId: "s9" }, "j"));
+    return item;
+  });
+  const remainingItems = Effect.map(proposals.find("p1"), Option.map((p) => [p.status, itemsOfProposal(p).map((i) => i.title)]));
+
+  it.effect(specOf(ProposalSpec.autoAccept) + ": 足す提案の見直し案は、変わった事実から出た項目だけを判定し直して計画に足し、ほかの事実の項目は提案のまま置く（ADR-0028）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Receiver).receive(yield* seedTwoItems);
+      const after = Option.getOrThrow(yield* (yield* TaskStore).find("t1"));
+      assert.deepStrictEqual(itemsOf(after.plan!).filter((entry) => entry.addedFrom !== null).map((entry) => [entry.definition.title, entry.addedFrom]), [["PR #42 をレビューする", "s1"]]);
+      assert.deepStrictEqual(yield* remainingItems, Option.some(["提案中", ["告知する"]]));
+      // まだ提案中の項目の事実（s9）は、ユーザーが受け入れるまで Task に持たせない
+      assert.deepStrictEqual(after.sourceItemIds, ["s1"]);
+    }).pipe(Effect.provide(scripted({ [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }) }))));
+
+  it.effect(specOf(ProposalSpec.autoAccept) + ": 項目を持つ前に保存した足す提案は、2 件目以降の事実が変わっても判定し直す（提案の事実をすべて、その作業の事実として読む）", () =>
+    Effect.gen(function* () {
+      const item = yield* seedTwoItems;
+      const p1 = Option.getOrThrow(yield* proposals.find("p1"));
+      yield* proposals.save({ ...p1, items: null, sourceItemIds: ["s9", "s1"] });
+      yield* (yield* Receiver).receive(item);
+      assert.deepStrictEqual(yield* proposalStatus, Option.some("受け入れた"));
+    }).pipe(Effect.provide(scripted({ [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }) }))));
+
+  it.effect(specOf(ProposalSpec.withdraw) + ": 足す提案の見直し案は、もう行動を求めなくなった事実から出た項目だけを除き、ほかの事実の項目は残す（ADR-0028）", () =>
+    Effect.gen(function* () {
+      yield* (yield* Receiver).receive(yield* seedTwoItems);
+      assert.deepStrictEqual(yield* remainingItems, Option.some(["提案中", ["告知する"]]));
+    }).pipe(Effect.provide(scripted({ [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }) }))));
 
   it.effect(specOf(ProposalSpec.withdraw) + ": 事実がもう行動を求めなくなったら、提案を取り下げる", () =>
     Effect.gen(function* () {

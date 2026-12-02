@@ -7,8 +7,13 @@ import type { Observed, ObservedChange } from "../ingest/ingestor.js";
 
 const STATES: Record<SlackSavedItem["todoState"], string> = { to_do: "To-do", saved: "Saved", completed: "完了にした" };
 
+/**
+ * 前後の会話を取れたか（ADR-0010）。取れたとき・取らないときも行を書く（取り込みは、新しい観測にない行を前の値のまま残すので、書かないと「取り直す」が消えない）
+ */
+export type SavedContextMark = "取れた" | "完了にしたので取らない" | "取り直す" | "取れなかった";
+
 /** To-do・Saved の 1 件を、Source を知らない事実の形にする。自分で残したメッセージなので、そのことも行に書く（ADR-0010）。body は前後の会話（取れなければ空） */
-export function slackSavedObserved(origin: string, item: SlackSavedItem, body = ""): Observed {
+export function slackSavedObserved(origin: string, item: SlackSavedItem, body = "", contextMark: SavedContextMark | null = null): Observed {
   return {
     externalId: item.externalId,
     uri: `${origin}/archives/${item.channel}/p${item.ts.replace(".", "")}`,
@@ -23,6 +28,7 @@ export function slackSavedObserved(origin: string, item: SlackSavedItem, body = 
           { key: "状態", value: STATES[item.todoState] },
           { key: "あなたが残した", value: "あり" },
           { key: "期限", value: item.dueAt === undefined ? "なし" : DateTime.formatIso(DateTime.makeUnsafe(item.dueAt * 1000)) },
+          ...(contextMark === null ? [] : [{ key: "前後の会話", value: contextMark }]),
         ],
         body,
       },
@@ -59,13 +65,18 @@ const savedContextOf = (item: SlackSavedItem) =>
       if (length > BODY_CHARS && kept.length > 0) break;
       kept.push(message);
     }
-    return kept.toSorted(byTs).map(lineOf).join("\n---\n").slice(0, BODY_CHARS);
+    return Option.some(kept.toSorted(byTs).map(lineOf).join("\n---\n").slice(0, BODY_CHARS));
   }).pipe(
-    // 会話が見られなくても To-do は届ける（本文なしで、題だけの事実にする）
+    // 会話が見られなくても To-do は届ける（本文なしで届け、取れなかったことは呼び出し側が事実に書く）
     Effect.catchTag("SlackRequestError", (error) =>
-      Effect.logWarning("To-do の前後の会話を取れない").pipe(Effect.annotateLogs({ externalId: item.externalId, reason: error.error ?? "unknown" }), Effect.as("")),
+      Effect.logWarning("To-do の前後の会話を取れない").pipe(Effect.annotateLogs({ externalId: item.externalId, reason: error.error ?? "unknown" }), Effect.as(Option.none<string>())),
     ),
   );
+
+// 取り直す回数の上限（ADR-0010）。失敗の理由で一時的か決めないので、回数で諦める
+const CONTEXT_ATTEMPTS = 3;
+// 覚えておく指紋をこの値にすると、次の同期で変わったとして届き、会話を取り直す（指紋を消すと、Slack から消えたことを取りこぼすため）
+const RETRY_FINGERPRINT = "前後の会話を取り直す";
 
 /** Slack の To-do・Saved を全件取り、前の回と比べて変化にする（古いアプリの取り込みを使う） */
 export const fetchSlackSaved = (origin: string, workspace: string, cursor: SlackSavedCursor | null) =>
@@ -74,15 +85,37 @@ export const fetchSlackSaved = (origin: string, workspace: string, cursor: Slack
     const result = yield* binding.adapter.fetchChanges(cursor);
     // 会話を取るのは、変わって届くものだけ（変わらないものは前の本文のまま。毎回取り直すと、To-do の数だけリクエストが増える）
     const changes: ObservedChange[] = [];
+    const fingerprints = { ...result.nextCursor.fingerprints };
+    const retries: Record<string, number> = {};
+    for (const [id, count] of Object.entries(cursor?.contextRetries ?? {})) if (id in fingerprints) retries[id] = count;
     for (const change of result.changes) {
       if (change.kind !== "upserted") {
         changes.push(change);
         continue;
       }
-      const body = change.item.todoState === "completed" ? "" : yield* savedContextOf(change.item);
-      changes.push({ kind: "upserted", item: slackSavedObserved(origin, change.item, body) });
+      const id = change.item.externalId;
+      if (change.item.todoState === "completed") {
+        delete retries[id];
+        changes.push({ kind: "upserted", item: slackSavedObserved(origin, change.item, "", "完了にしたので取らない") });
+        continue;
+      }
+      const context = yield* savedContextOf(change.item);
+      if (Option.isSome(context)) {
+        delete retries[id];
+        changes.push({ kind: "upserted", item: slackSavedObserved(origin, change.item, context.value, "取れた") });
+        continue;
+      }
+      const attempts = (retries[id] ?? 0) + 1;
+      if (attempts >= CONTEXT_ATTEMPTS) {
+        delete retries[id];
+        changes.push({ kind: "upserted", item: slackSavedObserved(origin, change.item, "", "取れなかった") });
+        continue;
+      }
+      retries[id] = attempts;
+      fingerprints[id] = RETRY_FINGERPRINT;
+      changes.push({ kind: "upserted", item: slackSavedObserved(origin, change.item, "", "取り直す") });
     }
-    return { changes, nextCursor: result.nextCursor };
+    return { changes, nextCursor: { ...result.nextCursor, fingerprints, contextRetries: retries } };
   });
 
 export const SLACK_SAVED_STREAM = "To-do・Saved";
@@ -96,6 +129,8 @@ const MAX_PAGES = 3;
 // 本文は判定と Task の材料に足りるだけ持つ（Gmail と同じ）
 const BODY_CHARS = 2000;
 const KIND_ORDER: ReadonlyArray<InboxKind> = ["mention", "group_mention", "dm", "thread_reply"];
+// Slack の GitHub アプリ（GitHub.com 用・Enterprise Server 用）。表示名はだれでも変えられるので、アプリの ID で見分ける
+const GITHUB_SLACK_APPS: ReadonlyArray<string> = ["A01BP7R4KNY", "A0F7YS2SX"];
 const KIND_LABELS: Record<InboxKind, string> = {
   mention: "あなたへのメンション",
   group_mention: "あなたが入っているグループへのメンション",
@@ -239,10 +274,17 @@ export const fetchSlackInbox = (origin: string, workspace: string, cursor: Inbox
     const groups = yield* client.myUserGroups(me.userId);
     const since = DateTime.formatIso(DateTime.subtract(now, { days: LOOKBACK_DAYS })).slice(0, 10);
     const within = (query: string) => searchAll(`${query} after:${since}`);
+    // 送り主が Slack の GitHub アプリのメンションは取り込まない。Pending review のリマインダーが自分をメンションし、チームへのレビュー依頼まで自分宛てになったため（GitHub の話は GitHub の取り込みで扱う。ADR-0010）
+    const fromGitHubApp = Effect.fnUntraced(function* (match: SlackSearchMatch) {
+      if (match.user === undefined) return false;
+      const app = yield* client.userApp(match.user).pipe(Effect.catchTag("SlackRequestError", () => Effect.succeed(Option.none<string>())));
+      return Option.isSome(app) && GITHUB_SLACK_APPS.includes(app.value);
+    });
+    const notFromGitHubApp = (matches: ReadonlyArray<SlackSearchMatch>) => Effect.filter(matches, (match) => Effect.map(fromGitHubApp(match), (github) => !github));
     const sources = {
-      mentions: yield* within(`<@${me.userId}>`),
+      mentions: yield* notFromGitHubApp(yield* within(`<@${me.userId}>`)),
       // 検索の結果をそのまま使わない理由: <!subteam^ID> での検索は、そのグループへのメンションのない投稿まで返した（ADR-0010）
-      groupMentions: (yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`).pipe(Effect.map((matches) => matches.filter((match) => mentionsGroup(match.text, group.id)))))).flat(),
+      groupMentions: yield* notFromGitHubApp((yield* Effect.forEach(groups, (group) => within(`<!subteam^${group.id}>`).pipe(Effect.map((matches) => matches.filter((match) => mentionsGroup(match.text, group.id)))))).flat()),
       dms: yield* within("to:me"),
       mine: yield* within("from:me"),
       threads: yield* within("is:thread"),

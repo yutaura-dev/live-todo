@@ -68,3 +68,16 @@ describe("Slack の名前を覚えておく（取り込みのたびに users.inf
       assert.deepStrictEqual([failed._tag, name, asked.length], ["SlackRateLimitedError", Option.some("name-U1"), 2]);
     }));
 });
+
+describe("Slack の bot のアプリを覚えておく（メンションのたびに users.info を問い合わせ直さないため）", () => {
+  it.effect("同じ人のアプリは、取り込みの回をまたいでも問い合わせ直さない", () =>
+    Effect.gen(function* () {
+      const cache = makeSlackNameCache();
+      const asked: string[] = [];
+      const layer = Layer.succeed(SlackClient, slackClientStub({ userApp: (userId) => Effect.sync(() => (asked.push(userId), Option.some("A01BP7R4KNY"))) }));
+      const appOf = (userId: string) => Effect.flatMap(SlackClient, (client) => client.userApp(userId)).pipe(Effect.provide(withCachedNames(cache, "acme.slack.com", layer)));
+      const first = yield* appOf("B1");
+      const second = yield* appOf("B1");
+      assert.deepStrictEqual([first, second, asked], [Option.some("A01BP7R4KNY"), Option.some("A01BP7R4KNY"), ["B1"]]);
+    }));
+});

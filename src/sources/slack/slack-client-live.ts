@@ -37,7 +37,8 @@ const UserBody = Schema.Struct({
   user: Schema.Struct({
     name: Schema.String,
     real_name: Nullable(Schema.String),
-    profile: Nullable(Schema.Struct({ display_name: Nullable(Schema.String) })),
+    is_bot: Nullable(Schema.Boolean),
+    profile: Nullable(Schema.Struct({ display_name: Nullable(Schema.String), api_app_id: Nullable(Schema.String) })),
   }),
 });
 const ChannelBody = Schema.Struct({
@@ -315,6 +316,10 @@ export const SlackClientLive = (options: SlackClientLiveOptions) =>
         userName: (userId) =>
           orNone(call("users.info", { user: userId }, UserBody)).pipe(
             Effect.map(Option.map((body) => body.user.profile?.display_name || body.user.real_name || body.user.name)),
+          ),
+        userApp: (userId) =>
+          orNone(call("users.info", { user: userId }, UserBody)).pipe(
+            Effect.map(Option.flatMap((body) => (body.user.is_bot === true ? Option.fromNullishOr(body.user.profile?.api_app_id) : Option.none()))),
           ),
         channel: (channelId) =>
           orNone(call("conversations.info", { channel: channelId }, ChannelBody)).pipe(

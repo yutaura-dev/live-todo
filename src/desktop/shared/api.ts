@@ -190,6 +190,8 @@ export const ProposalView = Schema.Struct({
   targetNumber: Schema.NullOr(Schema.Number),
   /** 寄せ先の今の計画のうち、まだの手順と完了条件（どこに足すことになるかを見るため） */
   targetPlan: Schema.Array(Schema.Struct({ title: Schema.String, status: Schema.String, completes: Schema.Boolean })),
+  /** 足す提案の見直し案の項目（ADR-0028。項目ごとに外せる）。足す提案でなければ空 */
+  items: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String, detail: Schema.String })),
   facts: Schema.Array(FactView),
   createdAt: Schema.String,
 });
@@ -304,6 +306,8 @@ export type RecurringScreen = typeof RecurringScreen.Type;
 
 export const InboxCommand = Schema.Union([
   Schema.TaggedStruct("AcceptProposal", { id: Id }),
+  /** 足す提案の見直し案から項目を外す（task-proposal.spec の removeItem） */
+  Schema.TaggedStruct("RemoveProposalItem", { id: Id, itemId: Id }),
   Schema.TaggedStruct("DeclineProposal", { id: Id }),
   Schema.TaggedStruct("RouteFact", {
     id: Id,

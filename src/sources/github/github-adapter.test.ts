@@ -10,6 +10,7 @@ import {
   type GitHubAdapterOptions,
   type GitHubCursor,
   type GitHubItem,
+  GitHubRateLimitedError,
   GitHubRequestError,
   GitHubResponseError,
   githubTodoRules,
@@ -164,6 +165,20 @@ describe("判定の材料", () => {
       assert.strictEqual(item?.latestCommentUrl, "https://api.github.com/repos/acme/app/issues/comments/555");
     }));
 
+  it.effect("閉じた PR / issue は、閉じた時刻を Item に持たせる（最新のコメントが閉じたあとかを見分けるため）", () =>
+    Effect.gen(function* () {
+      const client = clientWith({
+        notifications,
+        subjects: { [PULL_URL]: { ...mergedPull, closed_at: "2026-11-24T09:00:00Z" }, [ISSUE_URL]: openIssue },
+      });
+
+      const { changes } = yield* fetchWith(client, null);
+
+      const items = upsertedItems(changes);
+      assert.strictEqual(items.find((item) => item.externalId === PULL_URL)?.closedAt, "2026-11-24T09:00:00Z");
+      assert.isUndefined(items.find((item) => item.externalId === ISSUE_URL)?.closedAt);
+    }));
+
   it.effect("最新のコメントの URL が対象そのものを指していたら（コメントがまだない）持たせない", () =>
     Effect.gen(function* () {
       const fresh = { ...notifications[0]!, subject: { ...notifications[0]!.subject, latest_comment_url: PULL_URL } };
@@ -172,6 +187,63 @@ describe("判定の材料", () => {
       const { changes } = yield* fetchWith(client, null);
 
       assert.isUndefined(upsertedItems(changes)[0]?.latestCommentUrl);
+    }));
+});
+
+describe("最新のコメント（fetchLatestComment のとき）", () => {
+  const COMMENT_URL = "https://api.github.com/repos/acme/app/issues/comments/555";
+  const commented = { ...notifications[1]!, subject: { ...notifications[1]!.subject, latest_comment_url: COMMENT_URL } };
+  const withComment = (getComment: GitHubClient["Service"]["getComment"]) =>
+    gitHubClientStub({
+      listNotifications: () => Effect.succeed({ notifications: [commented], truncated: false }),
+      getSubject: () => Effect.succeed(Option.some(openIssue)),
+      getComment: vi.fn(getComment),
+    });
+
+  it.effect("通知が指す最新のコメントを、書いた人・本文・書いた時刻つきで Item に持たせる", () =>
+    Effect.gen(function* () {
+      const client = withComment(() => Effect.succeed(Option.some({ body: "@me ここ直して", user: { login: "bob" }, created_at: "2026-11-24T09:00:00Z" })));
+
+      const { changes } = yield* fetchWith(client, null, { fetchLatestComment: true });
+
+      assert.deepStrictEqual(upsertedItems(changes)[0]?.latestComment, { author: "bob", body: "@me ここ直して", createdAt: "2026-11-24T09:00:00Z" });
+    }));
+
+  it.effect("書いた時刻のない応答でも、コメントは捨てずに時刻なしで持たせる", () =>
+    Effect.gen(function* () {
+      const client = withComment(() => Effect.succeed(Option.some({ body: "LGTM", user: { login: "bob" } })));
+
+      const { changes } = yield* fetchWith(client, null, { fetchLatestComment: true });
+
+      assert.deepStrictEqual(upsertedItems(changes)[0]?.latestComment, { author: "bob", body: "LGTM" });
+    }));
+
+  it.effect("コメントの取得が失敗したら、コメントなしで返さず、その通知をやり直しリストに入れる", () =>
+    Effect.gen(function* () {
+      const client = withComment(() => Effect.fail(new GitHubRequestError({ message: "GitHub API が 500 を返した", status: 500 })));
+
+      const { changes, nextCursor } = yield* fetchWith(client, null, { fetchLatestComment: true });
+
+      assert.deepStrictEqual(upsertedItems(changes), []);
+      assert.deepStrictEqual(nextCursor.retry?.map((entry) => entry.notification.id), [commented.id]);
+    }));
+
+  it.effect("コメントの取得で回数の上限に当たったら、同期全体を失敗にする（あとでやり直させるため）", () =>
+    Effect.gen(function* () {
+      const client = withComment(() => Effect.fail(new GitHubRateLimitedError({ resetAt: "2026-11-25T01:00:00Z" })));
+
+      const error = yield* Effect.flip(fetchWith(client, null, { fetchLatestComment: true }));
+
+      assert.instanceOf(error, GitHubRateLimitedError);
+    }));
+
+  it.effect("fetchLatestComment でなければ、コメントを取りに行かない", () =>
+    Effect.gen(function* () {
+      const client = withComment(() => Effect.succeed(Option.none()));
+
+      yield* fetchWith(client, null);
+
+      expect(client.getComment).not.toHaveBeenCalled();
     }));
 });
 
