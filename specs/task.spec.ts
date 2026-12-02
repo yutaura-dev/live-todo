@@ -13,6 +13,9 @@ import type { Schedule } from "./recurring-task.spec.ts";
  * 次にやることの計画（plan）と、その中の Action Item は、Task の中にある。Action Item 1 つの進み方は action-item に書く。
  * Task は Source Item の状態を写さない。Source Item に起きたこと（PR が merge された・元の項目がなくなった など）は、
  * 「やり終えた」「やらないことにした」という Task の言葉に置き換えてから、Task を終える。
+ * 画面の操作は、AI（Decisions・Generation）の答えを待たずに返す。操作そのもの（選んだ・受け入れた・外した など）を先に保存し、AI に頼む処理（計画を立てる・立て直す、選んでから考える選択肢の先を書く、事実が外れたあとの見直し、定期の Task の下書き、優先度の判定）は後から行う。
+ * 後から行っている間は、ボードと Task の画面でその Task を「処理中」と見せ（保存しない。アプリを閉じれば処理も止まるので、起動したときに残っていてはいけない）、終わったら画面に知らせる。
+ * 後から行う処理が書けなかった・AI に届かなかったときは、黙って何もしないことはせず、Task の今の状況に「できなかった。もう一度頼む」と書く（noteAiFailed。更新マークが付く。fail closed）。
  */
 export type Task = {
   /** 列。ユーザーの判断と、Task の言葉に置き換えた出来事でだけ変わる。AI の作業では変わらない */
@@ -251,6 +254,7 @@ export function complete(
  *
  * Generation が書き、決まった形で返らなければ置かない。決まりを作るのは、ユーザーが承認してから。
  * 下書きを置くのは、ユーザーが Task の画面で頼んだときだけ。AI が頼まれずに自分から置くことはしない（自分から置くと、毎回の Task の画面に下書きが出て邪魔になるため）
+ * 頼んだ操作は、下書きができるのを待たずに返す。書けなかったら置かずに、今の状況にそう書く（noteAiFailed）
  */
 export function proposeRecurring(task: Task, actor: Actor): Task {
   ensure(actor.kind === "agent", "AI だけ");
@@ -380,6 +384,7 @@ export function noteWork(task: Task, actor: Actor, what: "始まった" | "終�
  * 計画を立てるのは Generation で、Agent ではない（Generation は Structured Output なので、材料と問いの立て方を直しやすく、答えの形もそろえやすい）。Generation の呼び出しは AI の作業にしない（作業中は Agent が動いている間だけ）。
  * 調べないと決められないときは、計画に「Claude Code で調べる」の Action Item を足す。自動でやるかボタンで頼むかは、ほかの Action Item と同じく、計画の中で決める。Agent に頼むのは、この Action Item からだけ。
  * Slack の To-do・Saved の事実を持つ Task では、その To-do を付けたメッセージの時刻の前後 1 時間に届いた・変わったほかの事実も、参考として渡す（routing.spec と同じ。参考の事実は Task に紐づけない）。
+ * ユーザーの操作（計画を立て直す・やり直す・提案を受け入れて Task にする）から立てるときも、画面は計画ができるのを待たない。考えている間は Task を「処理中（計画）」と見せる。書けなかった・AI に届かなかったら、前の計画のまま置き、今の状況にそう書く（noteAiFailed）。
  */
 export function revisePlan(task: Task, actor: Actor): Task {
   ensure(actor.kind === "agent", "AI だけ");
@@ -448,17 +453,42 @@ export function receive(task: Task, actor: Actor, input: "事実" | "書き込�
 /**
  * 事実を持つ
  *
- * 振り分けが、この Task の事実にすると決めた（自動・同期の識別子・ユーザーの手）。いくつの Task が同じ事実を持ってもよい。終わった Task には持たせない（振り分けの候補は、開いている Task だけ。終わった Task に関係する事実からは、新しい Task を作る）。
+ * 振り分けが、この Task の事実にすると決めた（自動・同期の識別子・ユーザーの手）。いくつの Task が同じ事実を持ってもよい。終わった Task には持たせない（終わった Task に関係する事実からは、新しい Task を作る。やらないことにした Task と同じ件の事実は、keepDeclinedFact で持たせる）。
  */
 export function attachFact(task: Task, _actor: Actor): Task {
   ensure(task.status !== "終わった", "終わっていないときだけ");
   return { ...task };
 }
 
-/** 事実を外す（ユーザーが外した・別の Task に移した・対象外にした）。外したら、計画を見直す必要があるかを Decisions で軽く判定し、要るなら AI が計画を直す（完了したときにすることも） */
+/**
+ * やらないことにした Task に、同じ件の事実を持たせる
+ *
+ * 振り分けが、届いた事実をユーザーがやらないことにした Task と同じ件（同じ事実・同じ PR）と決めた。同じ件の催促・念押しが届くたびに、同じ Task が作り直されないため。
+ * 持たせても戻さず、出来事も足さない（更新マークを付けない）。提案の受け入れ・ユーザーの手の振り分けでは持たせない（閉じた Task に足しても、どこにも残らないため。その道は attachFact で断る）。
+ */
+export function keepDeclinedFact(task: Task, actor: Actor): Task {
+  ensure(actor.kind === "agent", "AI だけ（振り分けが決める）");
+  ensure(task.status === "終わった" && task.closure?.outcome === "dismissed" && task.closure.reason === "自分で片付けた", "ユーザーがやらないことにした Task のときだけ");
+  return { ...task };
+}
+
+/** 事実を外す（ユーザーが外した・別の Task に移した・対象外にした）。外したら、計画を見直す必要があるかを Decisions で軽く判定し、要るなら AI が計画を直す（完了したときにすることも）。外すことは先に保存して画面に返し、見直しは後から行う */
 export function detachFact(task: Task, actor: Actor): Task {
   ensure(actor.kind === "user", "ユーザーだけ");
   return { ...task };
+}
+
+/**
+ * AI に頼んだ処理ができなかったことを残す
+ *
+ * 後から行った処理（計画を立てる・立て直す、選んでから考える選択肢の先を書く、定期の Task の下書き）が、書けなかった・AI に届かなかった。
+ * 列・完了条件・計画は変えず、今の状況に「〇〇できなかった。もう一度頼む」と書く（ユーザーが待っているのに、何も起きないままにしないため）。
+ * 選んでから考える選択肢の先を書けなかったときは、枝は空のまま置く（ユーザーは選び直すか、計画を立て直せる）。
+ */
+export function noteAiFailed(task: Task, actor: Actor, what: "計画" | "先の計画" | "定期の下書き"): Task {
+  ensure(actor.kind === "app", "アプリだけ（後から行った処理の結果を受ける）");
+  const after = what === "計画" ? "計画を立てられなかった。もう一度頼む" : what === "先の計画" ? "選んだ選択肢の先の計画を立てられなかった。選び直すか、計画を立て直す" : "定期の Task の下書きを作れなかった。もう一度頼む";
+  return noted({ ...task }, actor, "変わった", [{ field: "今の状況と次の一手", before: "レビュー待ち", after, target: null }]);
 }
 
 /**
@@ -515,6 +545,7 @@ export const inputs = {
   noteProgress: { "Action Item": ["Action Item の進み"], 完了したときにすること: ["完了したときにすること"] },
   finishCompletion: { 済んだ: ["すべて済んだ"], まだ: ["まだ・書き込めなかったものがある"] },
   reopen: { 頼んだものはない: ["頼んだものはない"], 頼んだものがある: ["頼んだものがある"] },
+  noteAiFailed: { 計画: ["計画"], 先の計画: ["先の計画"], 定期の下書き: ["定期の下書き"] },
   confirmCompletion: { 見せたとおり: ["見せたとおり"], 変わった: ["変わった"] },
   dismiss: {
     自分で: ["自分で片付けた", "頼んだものはない"],
@@ -620,6 +651,11 @@ export const scenarios = {
     { do: receive, by: "アプリ", input: "AI の作業の成果", denied: "事実と AI の作業の成果は AI、書き込めなかったはアプリだけ" },
     { do: receive, by: "AI", input: "AI の作業の成果", expect: { status: "やること" } },
     { do: noteProgress, by: "同期", input: "Action Item" },
+  ],
+  "後から立てる計画を書けなかったら、列も完了条件も変えずに、今の状況にそう書く": [
+    { do: initial, by: "ユーザー", input: "受け入れた", expect: { status: "やること", completion: "未定" } },
+    { do: noteAiFailed, by: "AI", input: "計画", denied: "アプリだけ（後から行った処理の結果を受ける）" },
+    { do: noteAiFailed, by: "アプリ", input: "計画", expect: { status: "やること", completion: "未定" } },
   ],
   "事実の変化を判定できなかったら、列は変えずに「確かめる」を書く": [
     { do: initial, by: "AI", input: "自動" },
@@ -733,6 +769,15 @@ export const scenarios = {
     { do: detachFact, by: "ユーザー" },
     { do: complete, by: "ユーザー", input: "自分で" },
     { do: attachFact, by: "同期", denied: "終わっていないときだけ" },
+    { do: keepDeclinedFact, by: "AI", denied: "ユーザーがやらないことにした Task のときだけ" },
+  ],
+  "やらないことにした Task は、同じ件の事実を持っても戻らない": [
+    { do: initial, by: "AI", input: "自動" },
+    { do: dismiss, by: "ユーザー", input: "自分で", expect: { status: "終わった", closure: { outcome: "dismissed", reason: "自分で片付けた" } } },
+    { do: attachFact, by: "ユーザー", denied: "終わっていないときだけ" },
+    { do: keepDeclinedFact, by: "ユーザー", denied: "AI だけ（振り分けが決める）" },
+    { do: keepDeclinedFact, by: "AI", expect: { status: "終わった", closure: { outcome: "dismissed", reason: "自分で片付けた" } } },
+    { do: reopen, by: "AI", input: "頼んだものはない", denied: "自分で片付けた Task は、AI では戻らない" },
   ],
   "操作はそれぞれ決まった人だけが起こす": [
     { do: initial, by: "AI", input: "自動" },
@@ -781,6 +826,8 @@ export const reviewed = {
   "anytime:noteProgress": "計画の中の Action Item・完了したときにすることが進んだことは、だれが進めても（ユーザー・AI・同期・アプリ）出来事として残す。だれが進めたかは出来事の by に残り、ユーザーが進めたものは更新マークにしない",
   "ignores-input:noteProgress": "Action Item の進みか、完了したときにすることかは、出来事のどの項目かが違うだけで、Task の振る舞いは変えない",
   "same-for-similar-actors:noteProgress": "計画の中の Action Item・完了したときにすることが進んだことは、だれが進めても（ユーザー・AI・同期・アプリ）出来事として残す。だれが進めたかは出来事の by に残り、ユーザーが進めたものは更新マークにしない",
+  "anytime:noteAiFailed": "後から行った処理の結果は、Task がどの列にあっても残す（定期の Task の下書きは、終わった Task からも頼める。計画を考えている間に Task が終わることもある）",
+  "ignores-input:noteAiFailed": "何ができなかったか（計画・先の計画・定期の下書き）は、今の状況に書く文が違うだけで、Task の列・完了条件は変えない",
   "anytime:view": "Task は、どの列でもユーザーが見られる（終わった Task も、最近片付いたものから見る）",
   "anyone-can:attachFact": "事実を持たせるのは、振り分けた人（同期・AI・ユーザー）の決定の結果。誰が決めても、Task は同じように持つ",
   "same-for-similar-actors:attachFact": "事実を持たせるのは、誰が振り分けたかによらない",

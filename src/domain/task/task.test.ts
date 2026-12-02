@@ -6,7 +6,7 @@ import * as Spec from "../../../specs/task.spec.ts";
 import { fromDrafts } from "../plan/plan.js";
 import { absorbMerged, approveRecurring, dismissRecurring, mergeInto, proposeRecurring, splitOut } from "./task.js";
 import { chooseOption, completeItem, completionOf, itemsOf, reopenItem } from "../plan/plan.js";
-import { attachFact, complete, confirmCompletion, create, finishCompletion, noteProgress, noteWork, receive, revisePlan, defineCompletionByHand, detachFact, dismiss, markOf, notePriority, reopen, setDue, type Task, view } from "./task.js";
+import { attachFact, keepDeclinedFact, complete, confirmCompletion, create, finishCompletion, noteAiFailed, noteProgress, noteWork, receive, revisePlan, defineCompletionByHand, detachFact, dismiss, markOf, notePriority, reopen, setDue, type Task, view } from "./task.js";
 
 const at = (iso: string) => TestClock.setTime(DateTime.makeUnsafe(iso).epochMilliseconds);
 const user = { kind: "user" } as const;
@@ -331,6 +331,31 @@ describe(specOf(Spec.attachFact), () => {
     }));
 });
 
+describe(specOf(Spec.keepDeclinedFact), () => {
+  it.effect("ユーザーがやらないことにした Task に事実を持たせ、終わったままにして出来事も足さない", () =>
+    Effect.gen(function* () {
+      const declined = yield* dismiss(yield* byHand(), user, "自分で片付けた", "頼んだものはない");
+      const kept = yield* keepDeclinedFact(declined, ai, "s1");
+      assert.deepStrictEqual(kept.sourceItemIds, ["s1"]);
+      assert.strictEqual(kept.status, "終わった");
+      assert.deepStrictEqual(kept.closure, declined.closure);
+      assert.strictEqual(kept.history.length, declined.history.length);
+    }));
+
+  it.effect(specOf(Spec.keepDeclinedFact, "AI だけ（振り分けが決める）"), () =>
+    Effect.gen(function* () {
+      const declined = yield* dismiss(yield* byHand(), user, "自分で片付けた", "頼んだものはない");
+      assert.strictEqual(yield* denied(keepDeclinedFact(declined, user, "s1")), "AI だけ（振り分けが決める）");
+    }));
+
+  it.effect(specOf(Spec.keepDeclinedFact, "ユーザーがやらないことにした Task のときだけ"), () =>
+    Effect.gen(function* () {
+      const done = yield* complete(yield* byHand(), user, "自分で完了にした", { effects: "完了したときにすることがない", added: "足した項目はすべて済んだ" });
+      assert.strictEqual(yield* denied(keepDeclinedFact(done, ai, "s1")), "ユーザーがやらないことにした Task のときだけ");
+      assert.strictEqual(yield* denied(keepDeclinedFact(yield* byHand(), ai, "s1")), "ユーザーがやらないことにした Task のときだけ");
+    }));
+});
+
 describe(specOf(Spec.detachFact), () => {
   it.effect("事実を外す", () =>
     Effect.gen(function* () {
@@ -650,5 +675,44 @@ describe("完了条件の状態は、計画から導く（spec の makeUndetermi
       const plan = fromDrafts({ type: "serial", items: [{ title: "読む", effort: "easy", due: null, completes: false, how: { type: "human" } }] }, () => `d${++n}`).plan;
       const done = yield* completeItem(plan, itemsOf(plan)[0]!.id, user);
       assert.notStrictEqual(completionOf(done), "満たした");
+    }));
+});
+
+describe(specOf(Spec.noteAiFailed), () => {
+  it.effect(specOf(Spec.noteAiFailed, "アプリだけ（後から行った処理の結果を受ける）"), () =>
+    Effect.gen(function* () {
+      const task = yield* byHand();
+      assert.strictEqual(yield* denied(noteAiFailed(task, ai, "計画")), "アプリだけ（後から行った処理の結果を受ける）");
+      assert.strictEqual(yield* denied(noteAiFailed(task, user, "計画")), "アプリだけ（後から行った処理の結果を受ける）");
+    }));
+
+  it.effect("後から立てる計画を書けなかったら、列も完了条件も変えずに、今の状況にそう書く（更新マークが付く）", () =>
+    Effect.gen(function* () {
+      const task = yield* view(yield* byHand(), user);
+      yield* at("2026-11-28T10:00:00Z");
+      const failed = yield* noteAiFailed(task, app, "計画");
+      assert.deepStrictEqual({ status: failed.status, completion: failed.completion, brief: failed.brief }, { status: "やること", completion: "未定", brief: "計画を立てられなかった。もう一度頼む" });
+      assert.deepStrictEqual(failed.history.at(-1)?.changes, [{ field: "今の状況と次の一手", before: null, after: "計画を立てられなかった。もう一度頼む", target: null }]);
+      assert.strictEqual(markOf(failed), "更新マーク");
+    }));
+
+  it.effect("何ができなかったかで、今の状況に書く文を変える（先の計画・定期の下書き）", () =>
+    Effect.gen(function* () {
+      const task = yield* byHand();
+      assert.strictEqual((yield* noteAiFailed(task, app, "先の計画")).brief, "選んだ選択肢の先の計画を立てられなかった。選び直すか、計画を立て直す");
+      assert.strictEqual((yield* noteAiFailed(task, app, "定期の下書き")).brief, "定期の Task の下書きを作れなかった。もう一度頼む");
+    }));
+
+  it.effect("それまでの今の状況は消さずに、後ろに書き足す", () =>
+    Effect.gen(function* () {
+      const briefed = yield* receive(yield* byHand(), ai, "事実", { brief: "alice さんからレビューを頼まれた" }, "fact:s1");
+      assert.strictEqual((yield* noteAiFailed(briefed, app, "計画")).brief, "alice さんからレビューを頼まれた\n計画を立てられなかった。もう一度頼む");
+    }));
+
+  it.effect("同じ文がもう書いてあれば、出来事を増やさない（何度失敗しても履歴を埋めない）", () =>
+    Effect.gen(function* () {
+      const once = yield* noteAiFailed(yield* byHand(), app, "計画");
+      const twice = yield* noteAiFailed(once, app, "計画");
+      assert.strictEqual(twice.history.length, once.history.length);
     }));
 });

@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Option } from "effect";
 import { ImprovementLog } from "../improvement/improvement-log.js";
-import { accept, decline, itemsOf, removeItem, sourcesOf } from "../../../domain/proposal/task-proposal.js";
+import { accept, decline, itemsOf, removeItem, sourcesOf, type TaskProposal } from "../../../domain/proposal/task-proposal.js";
 import { routeByUser } from "../../../domain/routing/routing.js";
 import { attachFact, create } from "../../../domain/task/task.js";
 import { DocumentStore } from "../../../store/document-store.js";
@@ -19,6 +19,8 @@ import { addWorksToTarget } from "./add-to-target.js";
 import { withdrawProposalsOfEnded } from "./withdraw-for-ended.js";
 import { dropPlannedItems, mergeAddProposals } from "./tidy-add-proposals.js";
 import { proposalWritesOrOwn } from "./proposal-writes.js";
+import { Later, laterOf } from "../later.js";
+import { busyDuring, TaskBusy } from "../task-busy.js";
 
 const user = { kind: "user" } as const;
 
@@ -58,6 +60,17 @@ export class ProposalService extends Context.Service<
         improvement.append({ type: "correction", action, sourceItemIds: proposal.sourceItemIds, taskId, proposal: { id: proposal.id, kind: proposal.kind, targetTaskId: proposal.targetTaskId } });
       const planner = yield* Planner;
       const ai = yield* AiServices;
+      const later = laterOf(yield* Effect.serviceOption(Later), busyDuring(yield* Effect.serviceOption(TaskBusy)));
+      /** 受け入れたあとに、AI に頼む処理を後から行う（task-proposal.spec の accept: 画面は AI を待たない） */
+      const afterward = (taskId: string, effect: Effect.Effect<unknown, unknown>) =>
+        later.run(
+          [taskId],
+          "計画",
+          withDocs(effect).pipe(
+            Effect.asVoid,
+            Effect.catchCause((cause) => Effect.logWarning("受け入れた提案を後から当てられなかった").pipe(Effect.annotateLogs({ taskId, cause: String(cause) }))),
+          ),
+        );
       const writes = yield* proposalWritesOrOwn;
       const tidyAddProposals = () =>
         Effect.gen(function* () {
@@ -84,8 +97,8 @@ export class ProposalService extends Context.Service<
           const task = yield* Effect.orDie(create({ id: yield* ids.next, title: input.title, brief: input.brief, actor: user, origin: input.origin, sourceItemIds: input.sourceItemIds }));
           yield* tasks.save(task);
           yield* tasks.save(yield* prioritizer.refresh(task));
-          // 受け入れた Task は、計画を立てる（立てられなくても Task は残り、完了条件は未定のまま）
-          if (input.origin === "提案を受け入れた") yield* planner.revise(Option.getOrElse(yield* tasks.find(task.id), () => task));
+          // 受け入れた Task は、計画を後から立てる（立てられなくても Task は残り、完了条件は未定のまま。今の状況にそう書く）
+          if (input.origin === "提案を受け入れた") yield* afterward(task.id, Effect.flatMap(tasks.find(task.id), (found) => planner.revise(Option.getOrElse(found, () => task))));
           return task.id;
         });
 
@@ -155,25 +168,39 @@ export class ProposalService extends Context.Service<
             taskId = split.value;
           } else {
             const target = yield* tasks.find(proposal.targetTaskId);
-            if (Option.isNone(target)) return { ok: false, reason: "寄せ先の Task が、もう開いていません" } as const;
-            if (target.value.plan === null) {
-              // 計画のない寄せ先には足す場所がないので、事実を持たせて計画を立て直す（新しい Task として受け入れたときと同じ）
-              if (!(yield* attachTo(proposal.targetTaskId, proposal.sourceItemIds))) return { ok: false, reason: "寄せ先の Task が、もう開いていません" } as const;
-              yield* planner.revise(Option.getOrElse(yield* tasks.find(proposal.targetTaskId), () => target.value));
-            } else {
-              const targetTaskId = proposal.targetTaskId;
-              // 見直し案の項目を、それぞれの事実から足した項目として、まとめて 1 回で足す（ADR-0028。外した項目は残っていない）
-              const works = itemsOf(proposal).map((item) => ({ title: item.title, sources: sourcesOf(item) }));
-              const attempt = (decisions: Decisions["Service"] | null) => addWorksToTarget({ store: tasks, items, prioritizer, ids }, { targetTaskId, works, actor: user, decisions });
-              // ユーザーが決めた受け入れは、AI に届かなくても止めない（手間は重いほうに倒す。Decisions を渡さなければ聞かない）
-              const added = yield* attempt(Option.getOrNull(yield* ai.decisions)).pipe(Effect.catchTag("AiUnreachableError", () => attempt(null).pipe(Effect.catchTag("AiUnreachableError", Effect.die))));
-              if (!added) return { ok: false, reason: "寄せ先の Task が、もう開いていません" } as const;
-            }
+            if (Option.isNone(target) || target.value.status === "終わった") return { ok: false, reason: "寄せ先の Task が、もう開いていません" } as const;
             taskId = proposal.targetTaskId;
+            yield* proposals.save(accepted.value);
+            yield* decidedOn(proposal, "提案を受け入れた", taskId);
+            // 寄せ先の計画に足すのは後から行う（足す作業の手間を Decisions に聞くので、画面を待たせない）
+            yield* afterward(taskId, addToTargetLater(proposal, taskId));
+            return { ok: true, value: { taskId } } as const;
           }
           yield* proposals.save(accepted.value);
           yield* decidedOn(proposal, "提案を受け入れた", taskId);
           return { ok: true, value: { taskId } } as const;
+        });
+
+      /**
+       * 受け入れた足す提案を、寄せ先に足す。計画のない寄せ先には足す場所がないので、事実を持たせて計画を立て直す（新しい Task として受け入れたときと同じ）。
+       * 受け入れたあと足すまでの間に寄せ先が終わっていたら、足すはずだった作業で新しい Task を作る（受け入れた作業を、黙って消さないため。task-proposal.spec の accept）
+       */
+      const addToTargetLater = (proposal: TaskProposal, targetTaskId: string) =>
+        Effect.gen(function* () {
+          const target = yield* tasks.find(targetTaskId);
+          // 見直し案の項目を、それぞれの事実から足した項目として、まとめて 1 回で足す（ADR-0028。外した項目は残っていない）
+          const works = itemsOf(proposal).map((item) => ({ title: item.title, sources: sourcesOf(item) }));
+          let added = false;
+          if (Option.isSome(target) && target.value.plan === null) {
+            added = yield* attachTo(targetTaskId, proposal.sourceItemIds);
+            if (added) yield* planner.revise(Option.getOrElse(yield* tasks.find(targetTaskId), () => target.value));
+          } else if (Option.isSome(target)) {
+            const attempt = (decisions: Decisions["Service"] | null) => addWorksToTarget({ store: tasks, items, prioritizer, ids }, { targetTaskId, works, actor: user, decisions });
+            // ユーザーが決めた受け入れは、AI に届かなくても止めない（手間は重いほうに倒す。Decisions を渡さなければ聞かない）
+            added = yield* attempt(Option.getOrNull(yield* ai.decisions)).pipe(Effect.catchTag("AiUnreachableError", () => attempt(null).pipe(Effect.catchTag("AiUnreachableError", Effect.die))));
+          }
+          // 足せなかったら、項目ごとに新しい Task を作る（計画への書き込みは 1 回なので、一部だけ足した計画は残らない）
+          if (!added) for (const work of works) yield* newTask({ title: work.title, brief: proposal.brief, sourceItemIds: work.sources, origin: "提案を受け入れた" });
         });
 
       const declineOne = (id: string) =>

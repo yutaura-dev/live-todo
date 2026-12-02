@@ -132,6 +132,26 @@ describe("ProposalService（提案を受け入れる・見送る、決められ�
     }).pipe(Effect.provide(layer)));
 });
 
+describe("やらないことにした Task へは、提案の受け入れ・手の振り分けでは事実を持たせない（task.spec の attachFact）", () => {
+  it.effect("計画のない寄せ先をやらないことにしたあとに足す提案を受け入れると、もう開いていないと断る", () =>
+    Effect.gen(function* () {
+      yield* seed("既存の Task に足す");
+      const store = yield* TaskStore;
+      yield* store.save(yield* dismiss(Option.getOrThrow(yield* store.find("t0")), { kind: "user" }, "自分で片付けた", "頼んだものはない"));
+      assert.deepStrictEqual(yield* (yield* ProposalService).accept("p1"), { ok: false, reason: "寄せ先の Task が、もう開いていません" });
+      assert.deepStrictEqual(Option.getOrThrow(yield* store.find("t0")).sourceItemIds, []);
+    }).pipe(Effect.provide(layer)));
+
+  it.effect("決められなかった事実を、やらないことにした Task へ手で振り分けると、もう開いていないと断る", () =>
+    Effect.gen(function* () {
+      yield* seed("新しい Task");
+      const store = yield* TaskStore;
+      yield* store.save(yield* dismiss(Option.getOrThrow(yield* store.find("t0")), { kind: "user" }, "自分で片付けた", "頼んだものはない"));
+      yield* routings.save({ ...(yield* route(yield* startRouting("s1", { kind: "sync" }), { kind: "agent" }, "判断できなかった", "j")), id: "s1" });
+      assert.deepStrictEqual(yield* (yield* ProposalService).routeFact("s1", { _tag: "AttachTo", taskId: "t0" }), { ok: false, reason: "その Task は、もう開いていません" });
+    }).pipe(Effect.provide(layer)));
+});
+
 describe(specOf(ProposalSpec.withdraw) + "（アプリを起動したとき）", () => {
   it.effect("前から終わっている（やらないことにした・やり終えた・まとめた）Task を寄せ先にした提案を取り下げ、開いている Task の提案は残す", () =>
     Effect.gen(function* () {
@@ -226,7 +246,7 @@ describe("足す提案の見直し案（ADR-0028）", () => {
   // 2 つ目の項目の手間を聞いているあいだに、寄せ先の Task が終わる（受け入れの途中で寄せ先に足せなくなる）
   const asking = Deferred.makeUnsafe<void>();
   const released = Deferred.makeUnsafe<void>();
-  it.effect("見直し案を受け入れる途中で寄せ先に足せなくなったら、どの項目も足さずに提案のまま置く（一部だけ足して、もう一度受け入れると二重に入らないように）", () =>
+  it.effect("見直し案を受け入れたあと、足す途中で寄せ先が終わったら、計画には 1 項目も足さず、項目ごとに新しい Task を作る（一部だけ足した計画を残さず、受け入れた作業も消さない）", () =>
     Effect.gen(function* () {
       yield* seed("既存の Task に足す", { planned: true });
       const first = Option.getOrThrow(yield* proposals.find("p1"));
@@ -239,8 +259,13 @@ describe("足す提案の見直し案（ADR-0028）", () => {
       const reply = yield* Fiber.join(accepting);
       const task = Option.getOrThrow(yield* store.find("t0"));
       assert.deepStrictEqual(
-        { ok: reply.ok, added: itemsOf(task.plan!).filter((item) => item.addedFrom !== null).map((item) => item.definition.title), status: Option.map(yield* proposals.find("p1"), (p) => p.status) },
-        { ok: false, added: [] as string[], status: Option.some("提案中") },
+        {
+          ok: reply.ok,
+          added: itemsOf(task.plan!).filter((item) => item.addedFrom !== null).map((item) => item.definition.title),
+          status: Option.map(yield* proposals.find("p1"), (p) => p.status),
+          created: (yield* store.listForBoard()).filter((t) => t.id !== "t0").map((t) => t.title).toSorted(),
+        },
+        { ok: true, added: [] as string[], status: Option.some("受け入れた"), created: ["PR #42 をレビューする", "直したことを告知する"] },
       );
     }).pipe(
       Effect.provide(

@@ -248,6 +248,8 @@ export function reopen(item: ActionItem, actor: Actor): ActionItem {
  * 分かれ道で選ぶ
  *
  * 先の計画が決まっている選択肢なら、その中身から Action Item を作って差し込む。選んでから考える選択肢なら、AI にその方針で先の計画を考えさせる。
+ * 選んでから考える選択肢でも、選んだことを先に保存して画面に返す（AI が先の計画を書くのを待たない）。書くまでは枝を空のまま「AI が先の計画を考えています」と見せ、書けたら枝に入れる。
+ * 書けなかった・AI に届かなかったら、枝は空のまま置き、Task の今の状況にそう書く（task の noteAiFailed）。ユーザーは選び直すか、計画を立て直せる。
  */
 export function choose(item: ActionItem, actor: Actor, turn: Turn): ActionItem {
   ensure(actor.kind === "user", "ユーザーだけ");
@@ -262,6 +264,7 @@ export function choose(item: ActionItem, actor: Actor, turn: Turn): ActionItem {
  *
  * 前に選んだ枝は取りやめる。枝の中の済んだ Action Item は残し、まだのものはやらなくなる。新しく選んだ選択肢の先を差し込む。
  * 前に選んだ枝で AI が作業中でも選び直せる。画面では「作業を止めますか」と確かめ、選び直したらアプリが作業をやめる（理由はやらなくなった）。
+ * 先の計画がまだ空の枝（AI が考えている・書けなかった）からも選び直せる。考えている途中で選び直したら、あとから届いた先の計画は、取りやめた枝には入れない。
  */
 export function rechoose(item: ActionItem, actor: Actor): ActionItem {
   ensure(actor.kind === "user", "ユーザーだけ");

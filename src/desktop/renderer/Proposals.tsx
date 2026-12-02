@@ -1,10 +1,11 @@
+import { useState } from "react";
 import { FactTitle } from "./FactTitle.js";
 import { ScreenHead } from "../../design/AppShell.js";
 import { Button, Icon, SourceMarks } from "../../design/components.js";
 import type { BoardCard, FactView, InboxCommand, InboxView, ProposalView } from "../shared/api.js";
 
 /** 提案。AI が決めきれなかったもの（提案）と、どの Task のものか決められなかった事実を、ユーザーが決める */
-export function Proposals(props: { inbox: InboxView; openTasks: ReadonlyArray<BoardCard>; onCommand: (command: InboxCommand) => void; onOpenTask?: (taskId: string) => void }) {
+export function Proposals(props: { inbox: InboxView; openTasks: ReadonlyArray<BoardCard>; onCommand: (command: InboxCommand) => unknown; onOpenTask?: (taskId: string) => void }) {
   const open = props.inbox.proposals.filter((p) => p.status === "提案中");
   const declined = props.inbox.proposals.filter((p) => p.status === "見送った");
   return (
@@ -81,7 +82,18 @@ function LinkedText({ text }: { text: string }) {
   );
 }
 
-function ProposalCard({ proposal, onCommand, onOpenTask }: { proposal: ProposalView; onCommand: (command: InboxCommand) => void; onOpenTask?: (taskId: string) => void }) {
+function ProposalCard({ proposal, onCommand, onOpenTask }: { proposal: ProposalView; onCommand: (command: InboxCommand) => unknown; onOpenTask?: (taskId: string) => void }) {
+  // 送っている間は押せなくする（押しても反応がないように見えて押し直すと、同じ提案を二度送るため）
+  const [sending, setSending] = useState(false);
+  const send = async (command: InboxCommand) => {
+    if (sending) return;
+    setSending(true);
+    try {
+      await onCommand(command);
+    } finally {
+      setSending(false);
+    }
+  };
   const headingId = `proposal-${proposal.id}`;
   const targetName = `${proposal.targetNumber === null ? "" : `#${proposal.targetNumber} `}${proposal.targetTitle ?? "既存の Task"}`;
   // 足す提案は寄せ先ごとに 1 つの見直し案で、項目を並べて 1 つずつ外せる（ADR-0028）
@@ -153,12 +165,17 @@ function ProposalCard({ proposal, onCommand, onOpenTask }: { proposal: ProposalV
       )}
       <Facts facts={proposal.facts} />
       <div className="ui-row">
-        <Button tone="primary" size="sm" onClick={() => onCommand({ _tag: "AcceptProposal", id: proposal.id })}>
+        <Button tone="primary" size="sm" disabled={sending} onClick={() => void send({ _tag: "AcceptProposal", id: proposal.id })}>
           {proposal.kind === "新しい Task" ? "Task にする" : "計画に足す"}
         </Button>
-        <Button tone="quiet" size="sm" onClick={() => onCommand({ _tag: "DeclineProposal", id: proposal.id })}>
+        <Button tone="quiet" size="sm" disabled={sending} onClick={() => void send({ _tag: "DeclineProposal", id: proposal.id })}>
           見送る
         </Button>
+        {sending && (
+          <span className="ui-sub" role="status">
+            送っています
+          </span>
+        )}
       </div>
     </article>
   );

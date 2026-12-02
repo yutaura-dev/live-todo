@@ -1,6 +1,6 @@
-import { Effect, Layer, Option, Redacted, Schema } from "effect";
+import { DateTime, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { GitHubClient, type GitHubItem, GitHubResponseError, makeGitHubAdapter } from "../../../sources/github/github-adapter.js";
+import { BODY_EXCERPT_LENGTH, GitHubClient, type GitHubItem, GitHubResponseError, makeGitHubAdapter } from "../../../sources/github/github-adapter.js";
 import { GitHubClientLive } from "../../../sources/github/github-client-live.js";
 import type { SourceChange } from "../../../core/sync/source-change.js";
 import type { Observed, ObservedChange } from "../ingest/ingestor.js";
@@ -27,8 +27,42 @@ const reviewRequest = (item: GitHubItem, viewer: GitHubViewer) => {
   return team === undefined ? "なし" : `あり（チーム ${team}）`;
 };
 
+const epochOf = (iso: string) => Option.match(DateTime.make(iso), { onNone: () => null, onSome: DateTime.toEpochMillis });
+
+const isBot = (login: string) => login.endsWith("[bot]");
+
+/**
+ * 閉じたあとに、ほかの人が書いたコメントか。本人や bot のコメントは数えない（本人がほかの人に頼んだこと・bot の通知を、本人への依頼と取り違えないため）。
+ * 閉じた時刻か書いた時刻が読めなければ、閉じたあとと見る（閉じたあとの依頼を見落とすより、閉じる前の依頼を判定に読ませるほうが害が小さいため）
+ */
+const commentedAfterClose = (item: GitHubItem, viewer: GitHubViewer) => {
+  const comment = item.latestComment;
+  if (comment === undefined || comment.author === viewer.login || isBot(comment.author)) return false;
+  const closed = item.closedAt === undefined ? null : epochOf(item.closedAt);
+  const written = comment.createdAt === undefined ? null : epochOf(comment.createdAt);
+  return closed === null || written === null || written >= closed;
+};
+
+/**
+ * 先に最新のコメントの分を取る（判定に効くのは最新の依頼のほうが多いため）。
+ * コメントがなければ説明文のまま返し、前から取り込んでいる事実の本文を変えない（取り込み直すのは新しい通知が来た件だけなので、一斉には変わらない）
+ */
+const COMMENT_SHARE = BODY_EXCERPT_LENGTH / 2;
+const bodyOf = (item: GitHubItem) => {
+  const description = item.bodyExcerpt ?? "";
+  const comment = item.latestComment;
+  if (comment === undefined) return description;
+  const commentPart = `${comment.author}: ${comment.body}`.slice(0, description === "" ? BODY_EXCERPT_LENGTH : COMMENT_SHARE);
+  if (description === "") return commentPart;
+  const separator = "\n---\n";
+  const head = `${item.author ?? "unknown"}: `;
+  const room = Math.max(0, BODY_EXCERPT_LENGTH - commentPart.length - separator.length - head.length);
+  return `${head}${description.slice(0, room)}${separator}${commentPart}`;
+};
+
 /** GitHub の 1 件を、Source を知らない事実の形にする。自分に関わる結論（レビュー依頼があるか）はアプリが決めて 1 行で書く */
 export function githubObserved(item: GitHubItem, origin: string, viewer: GitHubViewer): Observed {
+  const closed = item.state === "merged" || item.state === "closed";
   const path = item.htmlUrl.replace(/^https:\/\/github\.com/, "");
   return {
     externalId: item.externalId,
@@ -45,8 +79,9 @@ export function githubObserved(item: GitHubItem, origin: string, viewer: GitHubV
           { key: "通知の理由", value: REASONS[item.reason] ?? item.reason },
           { key: "リポジトリ", value: item.repository },
           { key: "あなたへのレビュー依頼", value: reviewRequest(item, viewer) },
+          ...(closed ? [{ key: "閉じたあとのコメント", value: commentedAfterClose(item, viewer) ? "あり" : "なし" }] : []),
         ],
-        body: item.bodyExcerpt ?? "",
+        body: bodyOf(item),
       },
       sourceUpdatedAt: item.updatedAt,
     },
@@ -89,10 +124,13 @@ export const githubRepositories = (token: string) =>
   }).pipe(Effect.provide(clientLayer(token)), Effect.orElseSucceed(() => Option.none<ReadonlyArray<string>>()));
 
 /** repositories: 取り込むリポジトリの形（owner/repo・owner/*）。なければ、自分が関わるものすべて */
-export const fetchGitHub = (input: { token: string; origin: string; viewer: GitHubViewer; cursor: unknown; repositories?: ReadonlyArray<string> | undefined }) =>
+export const fetchGitHubWith = (input: { origin: string; viewer: GitHubViewer; cursor: unknown; repositories?: ReadonlyArray<string> | undefined }) =>
   Effect.gen(function* () {
-    const adapter = yield* makeGitHubAdapter({ initialLookbackDays: 7, ...(input.repositories === undefined ? {} : { repositoryFilter: { include: input.repositories } }) });
+    const adapter = yield* makeGitHubAdapter({ initialLookbackDays: 7, fetchLatestComment: true, ...(input.repositories === undefined ? {} : { repositoryFilter: { include: input.repositories } }) });
     const result = yield* adapter.fetchChanges((input.cursor ?? null) as never);
     const changes = result.changes.map((change) => observedChangeOf(change, input.origin, input.viewer));
     return { changes, nextCursor: result.nextCursor as unknown };
-  }).pipe(Effect.provide(clientLayer(input.token)));
+  });
+
+export const fetchGitHub = (input: { token: string; origin: string; viewer: GitHubViewer; cursor: unknown; repositories?: ReadonlyArray<string> | undefined }) =>
+  fetchGitHubWith(input).pipe(Effect.provide(clientLayer(input.token)));

@@ -4,7 +4,8 @@ import { Effect, Layer } from "effect";
 import { StoreDatabase } from "../../store/database.js";
 import { StoreCorrupted } from "../../store/task-store.js";
 import { AgentService } from "./agent/agent-service.js";
-import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, opensExternally, routeOnce, syncOnce } from "./ipc.js";
+import { handleAccount, handleAiCommand, handleCommand, handleInbox, handleQuery, handleRecurring, opensExternally, routeOnce, settleAfterward, syncOnce } from "./ipc.js";
+import { Later } from "./later.js";
 import { capture } from "../../domain/source-item/source-item.js";
 import { SourceItemStore } from "../../store/source-item-store.js";
 import { WatchService } from "./watch/watch-service.js";
@@ -31,6 +32,24 @@ const aiActive = Effect.gen(function* () {
 });
 
 describe("IPC（renderer から届いたものを、形を確かめてから TaskService に渡す）", () => {
+  it.effect("後から行った処理（計画を立てる など）が終わったら、その Task の Claude Code の作業を片付け、自動でやる作業を始めに行く", () =>
+    Effect.gen(function* () {
+      const agents = yield* AgentService;
+      const settled: string[] = [];
+      let started = 0;
+      yield* settleAfterward.pipe(
+        Effect.provideService(
+          AgentService,
+          AgentService.of({ ...agents, settleFinished: (id) => Effect.sync(() => void settled.push(id)), autoStart: () => Effect.sync(() => ((started += 1), [])) }),
+        ),
+      );
+      const later = yield* Later;
+      yield* later.run(["t1"], "計画", Effect.void);
+      yield* later.whenIdle;
+      assert.deepStrictEqual({ settled, started }, { settled: ["t1"], started: 1 });
+    }).pipe(Effect.provide(layer)));
+
+
   it.effect("形の正しい操作は、そのまま当てる", () =>
     Effect.gen(function* () {
       const reply = yield* handleCommand({ _tag: "CreateTask", title: "請求書を送る", brief: null });

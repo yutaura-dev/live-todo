@@ -16,6 +16,8 @@ import { AiServices } from "../ai/ai-services.js";
 import { Calendar, Prioritizer } from "../prioritizer.js";
 import { sequentialIds } from "../task-service.js";
 import { RecurringService } from "./recurring-service.js";
+import { Later } from "../later.js";
+import { TaskBusy } from "../task-busy.js";
 
 const monthly = {
   rule: { type: "毎月", day: 1 },
@@ -55,18 +57,19 @@ describe("Task から定期の Task の下書きを書く（task.spec の propos
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("Generation が答えない・決まりの形になっていない下書きは置かない（fail closed）", () => {
+  it.effect(specOf(TaskSpec.noteAiFailed) + "（Generation が答えない・決まりの形になっていない下書きは置かず、今の状況にそう書く。fail closed）", () => {
     const refused = layerWith(() => unanswered("Refused"));
     const broken = layerWith(() => answered({ ...monthly, rule: { type: "毎月", day: 40 } }));
     const tryDraft = (layer: Layer.Layer<RecurringService | TaskStore>) =>
       Effect.gen(function* () {
         yield* seed;
         const reply = yield* (yield* RecurringService).draftFrom("t1");
-        return [reply.ok, (yield* taskOf("t1")).recurringDraft];
+        const task = yield* taskOf("t1");
+        return [reply.ok, task.recurringDraft, task.brief];
       }).pipe(Effect.provide(layer));
     return Effect.gen(function* () {
-      assert.deepStrictEqual(yield* tryDraft(refused.layer), [false, null]);
-      assert.deepStrictEqual(yield* tryDraft(broken.layer), [false, null]);
+      assert.deepStrictEqual(yield* tryDraft(refused.layer), [true, null, "定期の Task の下書きを作れなかった。もう一度頼む"]);
+      assert.deepStrictEqual(yield* tryDraft(broken.layer), [true, null, "定期の Task の下書きを作れなかった。もう一度頼む"]);
     });
   });
 
@@ -105,6 +108,27 @@ describe("Task から定期の Task の下書きを書く（task.spec の propos
       assert.strictEqual((yield* taskOf("t1")).recurringDraft, null);
       assert.deepStrictEqual(yield* recurring.list(), []);
     }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(specOf(TaskSpec.proposeRecurring) + "（頼んだ操作は、下書きができるのを待たずに返し、その間は処理中（下書き）と見せる）", () => {
+    const reached = Deferred.makeUnsafe<void>();
+    const gate = Deferred.makeUnsafe<void>();
+    const { layer } = layerWith(() =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(reached, undefined);
+        yield* Deferred.await(gate);
+        return answered(monthly);
+      }),
+    );
+    return Effect.gen(function* () {
+      yield* seed;
+      assert.deepStrictEqual(yield* (yield* RecurringService).draftFrom("t1"), { ok: true, value: { taskId: "t1" } });
+      yield* Deferred.await(reached);
+      assert.deepStrictEqual([...(yield* (yield* TaskBusy).current)], [["t1", "下書き"]]);
+      yield* Deferred.succeed(gate, undefined);
+      yield* (yield* Later).whenIdle;
+      assert.strictEqual((yield* taskOf("t1")).recurringDraft?.title, "請求書を送る");
+    }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Later.forked), Layer.provideMerge(TaskBusy.layer))));
   });
 
   it.effect("下書きを書いているあいだに完了にした Task は、下書きを置いたあとも完了のまま", () => {

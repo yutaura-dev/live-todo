@@ -7,13 +7,15 @@ import { RuleForm } from "./Recurring.js";
 export function RecurringDraftSection(props: { task: TaskView; send: (command: RecurringCommand) => Promise<RecurringScreen | string> }) {
   const { task, send } = props;
   // 待っているあいだに押し直すと、そのたびに Generation を呼ぶ（課金される）ので、答えが返るまで押せなくする
-  const [drafting, setDrafting] = useState(false);
+  const [sending, setSending] = useState(false);
+  // 下書きは main が後から書くので、応答が返ったあとも、書いている間（処理中が「下書き」）は押せなくする
+  const drafting = sending || task.processing === "下書き";
   const draft = async () => {
-    setDrafting(true);
+    setSending(true);
     try {
       await send({ _tag: "DraftRecurringFromTask", taskId: task.id });
     } finally {
-      setDrafting(false);
+      setSending(false);
     }
   };
   return (
