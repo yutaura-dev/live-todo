@@ -121,6 +121,15 @@ export class Delivery extends Context.Service<
           yield* routings.save({ ...next, id: item.id });
         });
 
+      // 消えた事実は振り分けないので、閉じないと未振り分けのまま残り、振り分け待ちに数え続ける（routing.spec。また現れたら factChanged で振り分け直す）
+      const closeVanished = (itemId: string) =>
+        Effect.gen(function* () {
+          const found = yield* routings.find(itemId);
+          if (Option.isNone(found) || found.value.status !== "未振り分け") return;
+          const next = yield* Effect.orDie(route(found.value, sync, "対象外", "振り分ける前に Source から消えた"));
+          yield* routings.save({ ...next, id: itemId });
+        });
+
       // 振り分ける枠が空くたびに、待ち行列でいちばん先の事実を 1 件取る。
       // 回の初めに全件を並べて順に流すのでは、数千件を振り分けるあいだ（何時間も）、新しく届いた事実が回の終わりまで待たされるため、待ち行列はときどき作り直す
       const routePending = (onRouted: (changedTaskIds: ReadonlyArray<string>) => Effect.Effect<void>) =>
@@ -133,7 +142,9 @@ export class Delivery extends Context.Service<
           let unreachable = false;
           const rebuild = Effect.gen(function* () {
             const pending = (yield* routings.all()).filter((routing) => routing.status === "未振り分け" && !taken.has(routing.id));
-            queue = (yield* items.findMany(pending.map((routing) => routing.id)))
+            const found = yield* items.findMany(pending.map((routing) => routing.id));
+            for (const item of found) if (item.presence !== "あり") yield* closeVanished(item.id);
+            queue = found
               .filter((item) => item.presence === "あり")
               .map((item) => ({ item, at: lastMovedAt(item) }))
               .sort((a, b) => Number(unreachableIds.has(a.item.id)) - Number(unreachableIds.has(b.item.id)) || b.at - a.at)

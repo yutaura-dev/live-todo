@@ -1,7 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import { specOf } from "@yutaura/live-spec/testing";
+import * as RoutingSpec from "../../../../specs/routing.spec.ts";
 import { DateTime, type Duration, Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
-import { capture } from "../../../domain/source-item/source-item.js";
+import { capture, remove as removeItem } from "../../../domain/source-item/source-item.js";
 import { route as routeRouting, startRouting } from "../../../domain/routing/routing.js";
 import { create as createTask } from "../../../domain/task/task.js";
 import { StoreDatabase } from "../../../store/database.js";
@@ -73,6 +75,19 @@ const runRound = Effect.gen(function* () {
 });
 
 describe("Delivery.routePending（未振り分けの事実を、いくつか並べて振り分ける）", () => {
+  it.effect(specOf(RoutingSpec, { scenario: "未振り分けのまま消えた事実は対象外で閉じ、また現れたら振り分け直す" }) + ": 未振り分けのまま Source から消えた事実は、AI に聞かずに対象外で閉じる", () => {
+    const { log, layer } = layerWith();
+    return Effect.gen(function* () {
+      yield* seed(2);
+      const store = yield* SourceItemStore;
+      const [gone] = yield* store.findMany(["s01"]);
+      yield* store.save(yield* Effect.orDie(removeItem(gone!, { kind: "sync" }, "範囲の外になった")), { accountId: "github-work", externalId: "s01" });
+      yield* runRound;
+      const statuses = Object.fromEntries((yield* routings.all()).map((r) => [r.id, r.status]));
+      assert.deepStrictEqual([log.attempts, statuses], [["s02"], { s01: "対象外", s02: "対象外" }]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("同時に 4 件まで並べて振り分け、残りも同じ回で振り分ける", () => {
     const { log, layer } = layerWith();
     return Effect.gen(function* () {

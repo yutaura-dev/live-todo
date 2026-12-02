@@ -982,12 +982,12 @@ describe(specOf(RoutingSpec.factChanged) + "（取り込みの繰り返しから
       assert.deepStrictEqual(yield* statusOf("x1"), Option.some("対象外"));
     }).pipe(Effect.provide(layerWith(rounds([pr], [merged]), undefined, { decisions: { [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.05) }) }, generation: {} }))));
 
-  it.effect("消えた事実は、持ち主の Task がすべて終わっていても、振り分けない（決めていない問いを聞くと落ちる）", () =>
+  it.effect("消えた事実は、持ち主の Task がすべて終わっていても、AI に聞かずに対象外で閉じる（決めていない問いを聞くと落ちる）", () =>
     Effect.gen(function* () {
       yield* owned(false);
       yield* round;
       yield* nextRound;
-      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("未振り分け"));
+      assert.deepStrictEqual(yield* statusOf("x1"), Option.some("対象外"));
     }).pipe(Effect.provide(layerWith(rounds([pr], [gone]), undefined, { decisions: {}, generation: {} }))));
 });
 
