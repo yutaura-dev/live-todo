@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { specOf } from "@yutaura/live-spec/testing";
 import { Effect, Option, Schema } from "effect";
 import * as Spec from "../../../specs/action-item.spec.ts";
-import { type Definition, DefinitionSchema, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, insertAfter, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, type PlanGroup, reopenItem, setItemDue, skipItem, turnOf, withVersions } from "./plan.js";
+import { type Definition, DefinitionSchema, observeCondition, finishByCondition, resetCondition, conditionOf, agentRunOf, appendItem, autoStartAgent, requestAgent, succeedByAgent, chooseOption, rechooseOption, fillBranch, autoRequestWrite, insertAfter, itemsOf, completeByWrite, completeItem, completionOf, effectsOf, fromDrafts, hasCompletionCriteria, type PlanGroup, reopenItem, setItemDue, skipItem, turnOf, withVersions } from "./plan.js";
 
 const user = { kind: "user" } as const;
 const ai = { kind: "agent" } as const;
@@ -38,6 +38,21 @@ const decisionPlan = (): PlanGroup =>
     },
     nextId,
   ).plan;
+
+describe("計画に完了条件の印の付いた項目があるか（routing.spec の判定 2）", () => {
+  it("分かれ道の先が未定でも、印の付いた項目があればある", () => {
+    const later = (label: string) => ({ label, then: { type: "planLater" as const, direction: label } });
+    const plan = fromDrafts(
+      { type: "serial", items: [{ title: "どう直すか決める", effort: "easy", due: null, completes: false, how: { type: "decision", kind: "選ぶ", question: "どう直すか", howToCheck: null, options: [later("調べる"), later("聞く")] } }, human("直す", true)] },
+      nextId,
+    ).plan;
+    assert.deepStrictEqual([completionOf(plan), hasCompletionCriteria(plan)], ["未定", true]);
+    assert.isFalse(hasCompletionCriteria(decisionPlan()));
+  });
+  it("計画がない・印の付いた項目をやらなくなったなら、ない", () => {
+    assert.isFalse(hasCompletionCriteria(null));
+  });
+});
 
 describe("計画の番", () => {
   it("前から順の並びは、まだのものの先頭にだけ番が来る", () => {

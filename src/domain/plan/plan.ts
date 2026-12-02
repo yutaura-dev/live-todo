@@ -289,6 +289,14 @@ export function completionOf(plan: PlanGroup | null): "未定" | "まだ" | "満
   return pending ? "まだ" : "満たした";
 }
 
+/**
+ * 計画に、やらなくなったものを除いて、完了条件の印の付いた Action Item があるか（routing.spec の判定 2）。
+ * completionOf が未定でも（先に選んでから考える分かれ道がある）、印の付いた項目があれば、届いた作業をその完了条件と比べられる
+ */
+export function hasCompletionCriteria(plan: PlanGroup | null): boolean {
+  return plan !== null && itemsOf(plan).some((item) => item.definition.completes && item.status !== "やらなくなった");
+}
+
 const draftHasCriteria = (tree: DraftTree): boolean => tree.items.some((entry) => (isTree(entry) ? draftHasCriteria(entry) : !isEffectDraft(entry) && entry.completes));
 
 const fulfilledByHand = (item: ActionItem) => item.definition.how.type === "human" || item.definition.how.type === "claude";

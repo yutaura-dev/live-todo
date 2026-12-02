@@ -277,6 +277,41 @@ describe("Router（届いた事実を振り分ける）", () => {
       ),
     ));
 
+  it.effect("先に選んでから考える分かれ道が残っていても、計画に完了条件があれば、その完了条件と比べて作業を計画に足す（提案を溢れさせない）", () =>
+    Effect.gen(function* () {
+      const later = (label: string) => ({ label, then: { type: "planLater" as const, direction: label } });
+      let n = 0;
+      const { plan } = fromDrafts(
+        {
+          type: "serial",
+          items: [
+            { title: "どう進めるか決める", effort: "easy", due: null, completes: false, how: { type: "decision", kind: "選ぶ", question: "どう進めるか", howToCheck: null, options: [later("調べる"), later("聞く")] } },
+            { title: "直したことを確かめる", effort: "easy", due: null, completes: true, how: { type: "human" } },
+          ],
+        },
+        () => `p${++n}`,
+      );
+      const task = yield* create({ id: "t1", title: "ログインの不具合を直す", actor: { kind: "user" }, origin: "手で足した" });
+      const planned = yield* revisePlan(task, { kind: "agent" }, plan);
+      assert.strictEqual(planned.completion, "未定");
+      yield* (yield* TaskStore).save(planned);
+      yield* (yield* Router).route(yield* arrive);
+      const titles = itemsOf(Option.getOrThrow(yield* (yield* TaskStore).find("t1")).plan!).map((item) => item.definition.title);
+      assert.deepStrictEqual([titles.includes(work.title), (yield* proposals.all()).length], [true, 0]);
+    }).pipe(
+      Effect.provide(
+        layerWith({
+          decisions: {
+            [factBelongsToTaskQuestion.purpose]: () => ({ belongs: probability(0.9) }),
+            [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }),
+            [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.1) }),
+            [itemEffortQuestion.purpose]: () => ({ effort: classified({ easy: 0.9, normal: 0.05, hard: 0.03, tedious: 0.02 }) }),
+          },
+          generation: { [extractWorkWriting.purpose]: () => answered({ works: [work] }) },
+        }).layer,
+      ),
+    ));
+
   it.effect("AI が答えなかったら、黙って決めずにユーザー待ちにする（fail closed）", () =>
     Effect.gen(function* () {
       yield* (yield* Router).route(yield* arrive);
@@ -1168,11 +1203,11 @@ describe(specOf(RoutingSpec.route) + "（紐づけた Task の計画にすでに
       const task = yield* existingTask;
       let n = 0;
       const { plan } = fromDrafts(
-        { type: "serial", items: [...inPlan.map((title) => ({ title, effort: "normal" as const, due: null, completes: false, how: { type: "human" as const } })), { title: "配信を始める", effort: "normal" as const, due: null, completes: true, how: { type: "human" as const } }] },
+        { type: "serial", items: [...inPlan.map((title) => ({ title, effort: "normal" as const, due: null, completes: false, how: { type: "human" as const } })), { title: "配信を始める", effort: "normal" as const, due: null, completes: completion !== "未定", how: { type: "human" as const } }] },
         () => `p${++n}`,
       );
       const planned = yield* revisePlan(task, { kind: "agent" }, plan);
-      // 計画を持ちながら完了条件が未定の Task（実データの Task と同じ形）は、計画を立て直した Task を未定に戻して作る
+      // 計画を持ちながら完了条件が未定の Task は、計画を立て直した Task を未定に戻して作る。完了条件の印の付いた行があると「決まっている」として扱うので、未定のときは印を付けない
       yield* (yield* TaskStore).save(completion === "未定" ? { ...planned, completion: "未定" } : planned);
     });
 

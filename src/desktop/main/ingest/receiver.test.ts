@@ -394,6 +394,30 @@ describe(specOf(RoutingSpec.factChanged) + "（提案に変化を伝える）", 
       );
     }).pipe(Effect.provide(scripted({ [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }) }))));
 
+  it.effect(specOf(ProposalSpec.autoAccept) + ": 寄せ先に先に選んでから考える分かれ道が残っていても、完了条件の印があれば判定し直して計画に足す", () =>
+    Effect.gen(function* () {
+      const item = yield* seedProposal("提案中", "既存の Task に足す");
+      const store = yield* TaskStore;
+      const t1 = yield* create({ id: "t1", title: "ログインを直す", actor: { kind: "user" }, origin: "手で足した" });
+      const later = (label: string) => ({ label, then: { type: "planLater" as const, direction: label } });
+      let n = 0;
+      const { plan } = fromDrafts(
+        {
+          type: "serial",
+          items: [
+            { title: "どう直すか決める", effort: "easy", due: null, completes: false, how: { type: "decision", kind: "選ぶ", question: "どう直すか", howToCheck: null, options: [later("調べる"), later("聞く")] } },
+            { title: "直す", effort: "easy", due: null, completes: true, how: { type: "human" } },
+          ],
+        },
+        () => `a${++n}`,
+      );
+      const planned = yield* revisePlan(t1, { kind: "agent" }, plan);
+      assert.strictEqual(planned.completion, "未定");
+      yield* store.save(planned);
+      yield* (yield* Receiver).receive(item);
+      assert.deepStrictEqual(yield* proposalStatus, Option.some("受け入れた"));
+    }).pipe(Effect.provide(scripted({ [factRequestsWorkQuestion.purpose]: () => ({ requestsWork: probability(0.9) }), [workOutlivesTaskQuestion.purpose]: () => ({ outlives: probability(0.05) }) }))));
+
   const seedTwoItems = Effect.gen(function* () {
     const item = yield* seedProposal("提案中", "既存の Task に足す");
     const store = yield* TaskStore;
