@@ -182,6 +182,19 @@ describe("見通し", () => {
     assert.isNotNull(within(band).getByRole("button", { name: /請求書を送る/ }));
   });
 
+  it("アプリや AI が考えている Task の行に、何をしているかの印を付ける（AI の作業中なら、そちらを見せる）", async () => {
+    const busy = [
+      { ...cards[0]!, id: "a", title: "計画づくり", processing: "計画" as const },
+      { ...cards[0]!, id: "b", title: "振り分け", processing: "振り分け" as const },
+      { ...cards[0]!, id: "c", title: "両方", working: true, processing: "計画" as const },
+      { ...cards[0]!, id: "d", title: "何もしていない" },
+    ];
+    render(<App api={fakeApi(busy).api} />);
+    const band = await screen.findByRole("region", { name: /3 日以内/ });
+    const badgeOf = (title: string) => within(within(band).getByText(title).closest("li")!).queryAllByText(/AI 作業中|計画を考え中|振り分け中/).map((badge) => badge.textContent);
+    assert.deepStrictEqual([badgeOf("計画づくり"), badgeOf("振り分け"), badgeOf("両方"), badgeOf("何もしていない")], [["計画を考え中"], ["振り分け中"], ["AI 作業中"], []]);
+  });
+
   it("カードに Task の番号を出す", async () => {
     render(<App api={fakeApi(cards).api} />);
     const band = await screen.findByRole("region", { name: /3 日以内/ });

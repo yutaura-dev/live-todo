@@ -1,6 +1,6 @@
 import { TaskNumber } from "./TaskNumber.js";
 import { FactTitle } from "./FactTitle.js";
-import { Button, Icon, Pill, SourceMarks } from "../../design/components.js";
+import { BusyPill, Button, Icon, Pill, SourceMarks } from "../../design/components.js";
 import type { PriorityLevel } from "../../llm/shared/vocabulary.js";
 import type { DueDate } from "../../domain/values.js";
 import type { BoardCard, Command, RecurringCommand, RecurringScreen, TaskView } from "../shared/api.js";
@@ -56,6 +56,7 @@ export function TaskPanel(props: {
           <span className="ui-row">
             <TaskNumber number={task.number} />
             {task.closure ? <Pill tone="outline">{CLOSURE_LABELS[task.closure.outcome]}</Pill> : task.status !== "やること" && <Pill tone="outline">{task.status}</Pill>}
+            <BusyPill working={task.agentRuns.some((run) => run.status === "やっている" || run.status === "判断中")} processing={task.processing} />
           </span>
           <Button tone="quiet" size="sm" className="ui-button--icon" onClick={props.onClose} aria-label="詳細を閉じる">
             <Icon name="close" />

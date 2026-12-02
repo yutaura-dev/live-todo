@@ -65,6 +65,12 @@ export function ProcessingPill({ kind }: { kind: "振り分け" | "計画" | "�
   );
 }
 
+/** 考えている Task に付ける印。AI の作業中なら、アプリの処理よりそちらを見せる（カンバン・見通し・詳細で同じ印にする） */
+export function BusyPill({ working, processing }: { working: boolean; processing: "振り分け" | "計画" | "下書き" | null }) {
+  if (working) return <WorkingPill />;
+  return processing === null ? null : <ProcessingPill kind={processing} />;
+}
+
 export function WorkingPill() {
   return (
     <Pill tone="seiji" live>
