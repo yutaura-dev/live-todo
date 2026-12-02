@@ -18,6 +18,8 @@ export type CasePick = {
   readonly kind?: "target" | "trap" | "regression" | "adversarial";
   readonly variation?: ReadonlyArray<string>;
   readonly distinctive?: ReadonlyArray<string>;
+  /** 呼び出しの問いではなく、同じ入力の形の別の問いのケースにする（新しく足した問いを、前からある問いの記録で測るため） */
+  readonly benchmark?: string;
 };
 
 /**
@@ -35,7 +37,7 @@ export function caseFromDecisionInput(kept: KeptDecisionInput, pick: CasePick, a
   return {
     ok: true,
     value: {
-      benchmark: call.purpose,
+      benchmark: pick.benchmark ?? call.purpose,
       case: {
         id: pick.id,
         difficulty: pick.difficulty ?? "medium",
@@ -49,7 +51,7 @@ export function caseFromDecisionInput(kept: KeptDecisionInput, pick: CasePick, a
         acceptable: [pick.expected],
         rationale: pick.rationale,
       },
-      appAnswers: call.answers,
+      appAnswers: pick.benchmark === undefined || pick.benchmark === call.purpose ? call.answers : null,
     },
   };
 }

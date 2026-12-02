@@ -3,6 +3,7 @@ import {
   factBelongsToTaskQuestion,
   factRequestsWorkQuestion,
   routingBand,
+  workAlreadyPlannedQuestion,
   workNeedsNewActionQuestion,
   workOutlivesTaskQuestion,
 } from "../../llm/decision/questions/routing.js";
@@ -15,6 +16,8 @@ import { factRequestsWorkCases, factRequestsWorkTraps } from "../datasets/routin
 import { factRequestsWorkHardCases } from "../datasets/routing/fact-requests-work.hard.js";
 import { factRequestsWorkYouCases } from "../datasets/routing/fact-requests-work.you.js";
 import { factRequestsWorkMediumCases } from "../datasets/routing/fact-requests-work.medium.js";
+import { workAlreadyPlannedCases } from "../datasets/routing/work-already-planned.js";
+import { workAlreadyPlannedRealPatternCases } from "../datasets/routing/work-already-planned.real-patterns.js";
 import { workNeedsNewActionCases } from "../datasets/routing/work-needs-new-action.js";
 import { workNeedsNewActionHardCases } from "../datasets/routing/work-needs-new-action.hard.js";
 import { workNeedsNewActionMediumCases } from "../datasets/routing/work-needs-new-action.medium.js";
@@ -40,6 +43,11 @@ export function factBelongsOutcome(answers: DecisionAnswers<ReturnType<typeof fa
 export function workOutlivesOutcome(answers: DecisionAnswers<ReturnType<typeof workOutlivesTaskQuestion.decisions>>): string {
   const band = routingBand(workOutlivesTaskQuestion, answers.outlives);
   return band === "判断できなかった" ? band : band === "低い" ? "計画に足す" : band === "中間" ? "足す提案にする" : "新しい Task の候補にする";
+}
+
+export function workAlreadyPlannedOutcome(answers: DecisionAnswers<ReturnType<typeof workAlreadyPlannedQuestion.decisions>>): string {
+  const band = routingBand(workAlreadyPlannedQuestion, answers.planned);
+  return band === "判断できなかった" ? band : band === "高い" ? "計画にある" : "計画にない";
 }
 
 export function workNeedsActionOutcome(answers: DecisionAnswers<ReturnType<typeof workNeedsNewActionQuestion.decisions>>): string {
@@ -80,6 +88,15 @@ export function routingBenchmarks(options: { readonly real: ReadonlyArray<RealCa
         labels: { decisive: ["計画に足す", "新しい Task の候補にする"], deferred: "足す提案にする" },
         outcomeOf: workOutlivesOutcome,
         cases: [...workOutlivesTaskCases, ...workOutlivesTaskMediumCases, ...workOutlivesTaskHardCases, ...workOutlivesTaskHardExtraCases, ...workOutlivesTaskHardHeldoutExtraCases, ...realFor<(typeof workOutlivesTaskCases)[number]["input"]>(options.real, workOutlivesTaskQuestion.purpose)],
+      }),
+    ),
+    eraseBenchmark(
+      defineBenchmark({
+        name: workAlreadyPlannedQuestion.purpose,
+        question: workAlreadyPlannedQuestion,
+        labels: { decisive: ["計画にある", "計画にない"], deferred: null },
+        outcomeOf: workAlreadyPlannedOutcome,
+        cases: [...workAlreadyPlannedCases, ...workAlreadyPlannedRealPatternCases, ...realFor<(typeof workAlreadyPlannedCases)[number]["input"]>(options.real, workAlreadyPlannedQuestion.purpose)],
       }),
     ),
     eraseBenchmark(
